@@ -68,7 +68,11 @@ jobs:
           "$hash  $name" | Set-Content "target/release/SHA256SUMS.txt" -Encoding utf8NoBOM
           "version=$env:SORAHK_VER bytes=$size sha256=$hash commit=$env:GITHUB_SHA opt-level=z" | Set-Content "target/release/build-info.txt" -Encoding utf8NoBOM
           Get-Content "target/release/build-info.txt"
-          if ($size -ge 10000000) { throw "EXE exceeds byte limit: $size (must be < 10000000)" }
+          # ★R2.16: 体积红线 10 MB → 11 MB。
+          # 起因: 全局分配器换 mimalloc 后实测 10,007,552 B (+98 KB), 撞旧阈值。
+          # 用户决策 (2026-12-01): 体积略增可接受, 优先保证轻量运行 (内存/CPU 占用)。
+          # 注意这是"上限"不是"目标" —— 当前约 10.01 MB, 留 ~1 MB 余量给后续改动。
+          if ($size -ge 11000000) { throw "EXE exceeds byte limit: $size (must be < 11000000)" }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

@@ -34,9 +34,25 @@ R2.16 — 内存与待机占用优化：字体瘦身 / 帧率分级 / 托盘态�
   一次隐藏只调一次；恢复瞬间不调（避免"点托盘先卡一下"）。
 - **样式不再每帧克隆**：`ctx.set_style(style.clone())` 每帧整份克隆 Style
   （含 text_styles 表/visuals/spacing），改为主题变化时才应用。
+- **字体缺失/损坏的健壮性（本轮重点补强）**：
+  ① 每个语言的主字体改成**候选链**（雅黑→黑体→宋体 / JhengHei→細明體 /
+  BIZ UDGothic→Yu Gothic→Meiryo→MS Gothic），"第一个命中就停"——正常机器仍只加载
+  1 份，内存收益不变，但主字体缺失时不会再直接掉到"全是方框"。
+  ② 字体字节交给 egui 之前先用 **ab_glyph 预检**（与 epaint 同一个解析器）——
+  epaint 解析失败会 `panic!`（`epaint-0.33.3/src/text/fonts.rs:212`），而 `set_fonts`
+  跑在 UI 线程上，一个损坏字体 = 启动即崩。现在坏文件只跳过、走候选链下一项。
+  ③ **粗体族空绑定兜底**：epaint 在 `FontFamily::Name(..)` 没绑字体时会
+  `panic!("is not bound to any fonts")`（同文件 :809）。两个粗体文件都加载不到时，
+  现在回退成常规字重（界面可用），而不是一画标题就崩。
+  ④ 缺字体不再只 `eprintln!`（`windows_subsystem = "windows"` 下没人看得见），
+  一律写 `SorahkDFO_crash.log`，便于用户回报时定位。
 - **全局分配器换 mimalloc**（`Cargo.toml` + `main.rs`）：Windows 系统堆在多线程
   小对象场景下碎片重、空闲不归还，是「217 MB 慢慢涨到 265 MB」的来源。
-  回退方式：删掉 `mimalloc` 依赖行 + `main.rs` 三行 `#[global_allocator]`。
+  体积代价实测 +98 KB（MSVC + opt-level=z）；回退方式：删掉 `mimalloc` 依赖行 +
+  `main.rs` 三行 `#[global_allocator]`。
+- **CI 体积红线 10 MB → 11 MB**（`build-windows.yml`）：mimalloc 让 exe 到
+  10,007,552 B（+98 KB），撞旧阈值。用户决策 2026-12-01：体积略增可接受，
+  优先保证轻量运行（内存/CPU）。当前留约 1 MB 余量。
 - **未纳入本轮**：每帧配置克隆（13 处 `with_config(|c| ..clone())`）与
   「游戏运行时让路」（降优先级/降帧）—— 前者不降峰值只降抖动、且要动
   `AppConfig` 字段类型（面大风险高）；后者必须在真实游戏环境实测，

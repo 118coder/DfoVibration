@@ -68,6 +68,7 @@ impl SorahkGui {
         ui: &mut egui::Ui,
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
+        tele: &Option<AudioTelemetry>,
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
         use crate::state::audio_state::{
@@ -82,6 +83,34 @@ impl SorahkGui {
             mode == AUDIO_ALGO_C,
         );
         th.card(ui, Some("震动模式"), |ui| {
+            /* 分段选择器: 与极简模式共用 widgets::mode_segment, 三段互斥一眼可见。
+             * 宽度自适应 (最多 420), 窄窗口下也不会挤成一团。 */
+            let seg_w = ui.available_width().min(420.0).max(240.0);
+            let sel = if is_a { 0 } else if is_b { 1 } else { 2 };
+            if let Some(picked) = widgets::mode_segment(
+                ui,
+                th,
+                sel,
+                &["A 经典", "B 智能", "C 事件"],
+                &[
+                    "原手感：声音直接映射成震动，和老版本逐字节一致。没有专属参数。",
+                    "智能：判断声音远近与高低，近的更猛更脆、远的更轻。不装模型、不联网。",
+                    "事件：在 B 上再分出「一记一记」的冲击，纯算法压低 BGM 背景。",
+                ],
+                "audio_page_mode",
+                seg_w,
+            ) {
+                let next = match picked {
+                    0 => AUDIO_ALGO_A,
+                    1 => AUDIO_ALGO_B,
+                    _ => AUDIO_ALGO_C,
+                };
+                self.backend.set_audio_algorithm_mode(next);
+                dirty = true;
+            }
+
+            // 选中档的一句话说明放在按钮下方 (先选模式再看解释, 符合操作顺序)
+            ui.add_space(SP_XS);
             let one_liner = if is_a {
                 "原手感：声音怎么响，手柄就怎么震。想细调在「更多设置」里。"
             } else if is_b {
@@ -90,30 +119,7 @@ impl SorahkGui {
                 "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
             };
             ui.label(th.hint_text(one_liner));
-            ui.add_space(SP_S);
-            ui.horizontal(|ui| {
-                let a = ui.selectable_label(is_a, "A 经典（原手感）").on_hover_text(
-                    "和老版本一模一样的手感：不判断远近高低，声音直接映射成震动。\n这一档没有专属参数，想调手感请用「更多设置 → 手感调节」。",
-                );
-                if a.clicked() && !is_a {
-                    self.backend.set_audio_algorithm_mode(AUDIO_ALGO_A);
-                    dirty = true;
-                }
-                let b = ui.selectable_label(is_b, "B 智能（远近高低）").on_hover_text(
-                    "纯算法判断声音远近与高低：近的更猛更脆、收得快；远的更轻、拖尾长。\n专属参数在「更多设置 → 模式参数」。不装模型、不联网。",
-                );
-                if b.clicked() && !is_b {
-                    self.backend.set_audio_algorithm_mode(AUDIO_ALGO_B);
-                    dirty = true;
-                }
-                let c = ui.selectable_label(is_c, "C 事件（BGM+事件）").on_hover_text(
-                    "B 的下一代：再拆出「一记一记」的事件，纯算法压低 BGM 背景。\n专属参数在「更多设置 → 模式参数」。不装模型、不联网。",
-                );
-                if c.clicked() && !is_c {
-                    self.backend.set_audio_algorithm_mode(AUDIO_ALGO_C);
-                    dirty = true;
-                }
-            });
+            ui.add_space(SP_XS);
             /* 首屏只留一行状态: 运行/等待一句话, 详细判定在下面「实时监测」卡片,
              * 详细参数在「更多设置 → 模式参数」。 */
             if let Some(t) = tele {
@@ -298,7 +304,7 @@ impl SorahkGui {
         // ① 开不开
         self.audio_hero(ui, &th, &tele, status, enabled);
         // ② 模式 (精简: 三档 + 一句话 + 一行状态)
-        self.audio_smart_card(ui, &th, &audio);
+        self.audio_smart_card(ui, &th, &audio, &tele);
         // 校准建议条 (有建议才出现, 属于"下一步该干什么", 留首屏)
         self.audio_calib_strip(ui, &th, calib);
         // ③ 听谁的声音（白名单开关）: 决定"这个功能对哪个游戏生效"

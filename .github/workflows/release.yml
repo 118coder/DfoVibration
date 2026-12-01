@@ -93,8 +93,13 @@ jobs:
     - name: Run full test suite
       run: cargo test --profile iter --tests --no-fail-fast -- --skip poller_captures_synthesized_keys --skip stuck_key
 
+    # ★ 与 build-windows.yml 完全一致：Cargo.toml 默认 opt-level=3，
+    #   正式发行包用环境变量覆盖成 z（保留 fat LTO / 1 CGU / strip / unwind）。
+    #   漏了这行 = 体积从 ~10 MB 涨到 ~13 MB（R2.16 实测 13,095,424 B）。
     - name: Build (release)
-      run: cargo build --release
+      env:
+        CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+      run: cargo build --release --locked
 
     - name: Assemble package
       shell: pwsh
@@ -107,6 +112,10 @@ jobs:
         $bytes = (Get-Item "pkg/$exe").Length
         $sha = (Get-FileHash "pkg/$exe" -Algorithm SHA256).Hash.ToLower()
         Write-Host "exe = $bytes bytes, sha256 = $sha"
+
+        # 体积红线 11 MB（与 build-windows.yml 同口径）：这是上限不是目标，
+        # 当前约 10.01 MB。超过说明构建参数退化了（比如漏掉 opt-level=z）。
+        if ($bytes -ge 11000000) { throw "EXE exceeds byte limit: $bytes (must be < 11000000)" }
 
         "$sha  $exe" | Out-File "pkg/SHA256SUMS.txt" -Encoding utf8
         "version=$ver bytes=$bytes sha256=$sha commit=$($env:GITHUB_SHA) opt-level=z" |

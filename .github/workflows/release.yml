@@ -49,11 +49,19 @@ jobs:
         run: |
           echo "version is: $VERSION"
 
-      - name: Check that tag version and Cargo.toml version are the same
+      # ★R2.16 修复: 项目真实版本单一来源是 src/update/mod.rs 的 APP_VERSION
+      # (R2.x 格式), Cargo.toml 的 0.4.0 是 crate 版本、与发行版号无关。
+      # 旧校验要求 tag == Cargo.toml version, 导致 R2.15/R2.16 这类 tag 全部发版失败。
+      - name: Check that tag version matches APP_VERSION
         shell: bash
         run: |
-          if ! grep -q -E "^version[[:space:]]*=[[:space:]]*\"$VERSION\"" Cargo.toml; then
-            echo "version does not match Cargo.toml" >&2
+          app_version="$(grep -m1 -E '^pub const APP_VERSION: &str = "[^"]+"' src/update/mod.rs | sed -E 's/.*= "([^"]+)".*/\1/')"
+          if [ -z "$app_version" ]; then
+            echo "Failed to extract APP_VERSION from src/update/mod.rs" >&2
+            exit 1
+          fi
+          if [ "$VERSION" != "$app_version" ]; then
+            echo "version does not match APP_VERSION: tag=$VERSION app=$app_version" >&2
             exit 1
           fi
 

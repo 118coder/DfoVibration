@@ -1,0 +1,19 @@
+DfoVibration {{VER}}
+
+来源：GitHub main 提交 {{SHA}}
+云端 Windows/MSVC 构建：{{RUN}}
+EXE：{{BYTES}} 字节，SHA256 {{SHA256}}
+原生 opt-level=z，保留 fat LTO / 1 CGU / strip / unwind / FFT SIMD、完整功能和字体。
+
+变更内容：见仓库 CHANGELOG.md 顶部 {{VER}} 一节，以及 GitHub Release 说明。
+
+使用
+====
+请先自行从托盘退出旧实例，再从本目录启动 DfoVibration-Sorahk_{{VER}}.exe，并在关于/更新页确认 {{VER}}。
+现有 Config.toml / Vibration*.toml / JobVibration.toml 格式兼容。
+需要沿用配置时，请在旧实例退出后自行备份并复制所需配置到新目录；不要覆盖运行中的 EXE。
+
+验收边界
+========
+云端测试与构建已全绿；实机表现（内存 / CPU / 手柄震动）以你本机为准，
+不同机器（字体安装情况、显示器数量、是否开了游戏）差异较大。

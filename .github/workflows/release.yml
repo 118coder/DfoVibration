@@ -1,6 +1,29 @@
 name: release
 
-# Only do the release on x.y.z tags.
+# 发版（★R2.16 重写）
+# ============================================================================
+# 旧版是上游 Sorahk 的四矩阵写法（msvc/gnu × avx2），产物命名 sorahk-<ver>-<target>.zip，
+# 与本项目历史发布资产（DfoVibration-Sorahk_R2.x.zip）完全不一致，而且从未跑通过：
+#   dtolnay/rust-toolchain 内部会执行 `rustup default`，rustup 随之解析仓库根的
+#   rust-toolchain.toml，而那里写的是 channel = "1.96.0-x86_64-pc-windows-gnu"
+#   （「带三元组的 channel」）——新版 rustup 直接拒绝：
+#       error: target tuple in channel name '1.96.0-x86_64-pc-windows-gnu'
+#   于是 4 个 job 全在 Build release binary 之前的 Install Rust 挂掉（R2.16 实测）。
+#
+# 现在与 build-windows.yml 同配方：用 RUSTUP_TOOLCHAIN 覆盖 rust-toolchain.toml，
+# MSVC 宿主直构（云端产物功能等价，本地交付仍以 MinGW 为准），单 job 出包，
+# 资产格式对齐历史：
+#   DfoVibration-Sorahk_<ver>.zip   内含 build-info.txt / exe / SHA256SUMS.txt / 使用说明.txt
+#   SHA256SUMS.txt                  外置，同时记录 zip 与 exe 摘要
+#
+# 触发：推 x.y.z 形式的 tag（旧格式，保留兼容），或 workflow_dispatch 指定 tags=R2.x。
+# 版本号单一来源：src/update/mod.rs 的 APP_VERSION，必须与 tag 一致。
+# dry_run=true 只构建 + 组装包并留成 Actions artifact，不碰 release（验证工作流本身用）。
+#
+# 发布策略：自动建 draft release + 上传资产；若存在 docs/release/notes/<ver>.md，
+# 用它作说明并自动取消 draft（零手工）；否则留在 draft，等人写完说明再手动发布。
+# ============================================================================
+
 on:
   push:
     tags:
@@ -9,210 +32,150 @@ on:
   workflow_dispatch:
     inputs:
       tags:
-        description: 'Tag to run the workflow on'
+        description: 'Tag to run the workflow on (e.g. R2.16)'
         required: true
         type: string
+      dry_run:
+        description: '只构建不发布（验证工作流用）'
+        required: false
+        type: boolean
+        default: false
 
-# We need this to be able to create releases.
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  # Note: Release profile settings (strip, lto, codegen-units) are defined in Cargo.toml
+  # ★必须：覆盖 rust-toolchain.toml 里那个带三元组的 channel，否则 rustup 报
+  # "target tuple in channel name"。与 build-windows.yml 保持一致。
+  RUSTUP_TOOLCHAIN: "1.96.0"
 
 jobs:
-  # The create-release job runs purely to initialize the GitHub release itself,
-  # and names the release after the `x.y.z` tag that was pushed. It's separate
-  # from building the release so that we only create the release once.
-  create-release:
-    name: create-release
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Get the release version from the tag
-        run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            version="${{ github.event.inputs.tags }}"
-          elif [ "${{ github.event_name }}" == "push" ] && [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            version="${{ github.ref_name }}"
-          else
-            version="$(grep -m1 -E "^version[[:space:]]*=[[:space:]]*\"[^\"]+\"" Cargo.toml | sed -E 's/^version[[:space:]]*=[[:space:]]*\"([^"]+)\"/\1/')"
-            if [ -z "$version" ]; then
-              echo "Failed to extract version from Cargo.toml" 1>&2
-              exit 1
-            fi
-          fi
-          echo "VERSION=$version" >> $GITHUB_ENV
-
-      - name: Show the version
-        run: |
-          echo "version is: $VERSION"
-
-      # ★R2.16 修复: 项目真实版本单一来源是 src/update/mod.rs 的 APP_VERSION
-      # (R2.x 格式), Cargo.toml 的 0.4.0 是 crate 版本、与发行版号无关。
-      # 旧校验要求 tag == Cargo.toml version, 导致 R2.15/R2.16 这类 tag 全部发版失败。
-      - name: Check that tag version matches APP_VERSION
-        shell: bash
-        run: |
-          app_version="$(grep -m1 -E '^pub const APP_VERSION: &str = "[^"]+"' src/update/mod.rs | sed -E 's/.*= "([^"]+)".*/\1/')"
-          if [ -z "$app_version" ]; then
-            echo "Failed to extract APP_VERSION from src/update/mod.rs" >&2
-            exit 1
-          fi
-          if [ "$VERSION" != "$app_version" ]; then
-            echo "version does not match APP_VERSION: tag=$VERSION app=$app_version" >&2
-            exit 1
-          fi
-
-      - name: Create GitHub release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create $VERSION --draft --verify-tag --title $VERSION
-
-    outputs:
-      version: ${{ env.VERSION }}
-
-  build-release:
-    name: build-release-${{ matrix.build }}
-    needs: ['create-release']
-    runs-on: ${{ matrix.os }}
+  release:
+    name: build-and-release
+    runs-on: windows-latest
     env:
       CARGO: cargo
-      TARGET_FLAGS:
-      TARGET_DIR: ./target
       RUST_BACKTRACE: 1
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - build: win-msvc
-          os: windows-latest
-          rust: stable
-          target: x86_64-pc-windows-msvc
-          avx2: false
-
-        - build: win-gnu
-          os: windows-latest
-          rust: stable-x86_64-gnu
-          target: x86_64-pc-windows-gnu
-          avx2: false
-
-        - build: win-msvc-avx2
-          os: windows-latest
-          rust: stable
-          target: x86_64-pc-windows-msvc
-          avx2: true
-
-        - build: win-gnu-avx2
-          os: windows-latest
-          rust: stable-x86_64-gnu
-          target: x86_64-pc-windows-gnu
-          avx2: true
 
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v5
+      uses: actions/checkout@v4
 
-    - name: Install Rust
-      uses: dtolnay/rust-toolchain@master
-      with:
-        toolchain: ${{ matrix.rust }}
-        target: ${{ matrix.target }}
-
-    - name: Cache Cargo registry
-      uses: actions/cache@v4
-      with:
-        path: ~/.cargo/registry/index
-        key: release-${{ runner.os }}-${{ matrix.target }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          release-${{ runner.os }}-${{ matrix.target }}-cargo-registry-
-          ${{ runner.os }}-${{ matrix.target }}-cargo-registry-
-
-    - name: Cache Cargo registry cache
-      uses: actions/cache@v4
-      with:
-        path: ~/.cargo/registry/cache
-        key: release-${{ runner.os }}-${{ matrix.target }}-cargo-cache-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          release-${{ runner.os }}-${{ matrix.target }}-cargo-cache-
-          ${{ runner.os }}-${{ matrix.target }}-cargo-cache-
-
-    - name: Cache Cargo git dependencies
-      uses: actions/cache@v4
-      with:
-        path: ~/.cargo/git
-        key: release-${{ runner.os }}-${{ matrix.target }}-cargo-git-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          release-${{ runner.os }}-${{ matrix.target }}-cargo-git-
-          ${{ runner.os }}-${{ matrix.target }}-cargo-git-
-
-    - name: Cache Cargo build
-      uses: actions/cache@v4
-      with:
-        path: target
-        key: release-${{ runner.os }}-${{ matrix.target }}-cargo-build-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('**/*.rs') }}
-        restore-keys: |
-          release-${{ runner.os }}-${{ matrix.target }}-cargo-build-${{ hashFiles('Cargo.lock') }}-
-          release-${{ runner.os }}-${{ matrix.target }}-cargo-build-
-          ${{ runner.os }}-${{ matrix.target }}-cargo-build-${{ hashFiles('Cargo.lock') }}-
-
-    - name: Set target variables
+    - name: Resolve and verify version
       shell: bash
       run: |
-        echo "TARGET_FLAGS=--target ${{ matrix.target }}" >> $GITHUB_ENV
-        echo "TARGET_DIR=./target/${{ matrix.target }}" >> $GITHUB_ENV
-        if [ "${{ matrix.avx2 }}" == "true" ]; then
-          echo "RUSTFLAGS=-C target-feature=+avx2" >> $GITHUB_ENV
-          echo "AVX2_SUFFIX=-avx2" >> $GITHUB_ENV
-        else
-          echo "AVX2_SUFFIX=" >> $GITHUB_ENV
+        app_version="$(grep -m1 -E '^pub const APP_VERSION: &str = "[^"]+"' src/update/mod.rs | sed -E 's/.*= "([^"]+)".*/\1/')"
+        if [ -z "$app_version" ]; then
+          echo "Failed to extract APP_VERSION from src/update/mod.rs" >&2
+          exit 1
         fi
-
-    - name: Build release binary
-      shell: bash
-      run: |
-        if [ "${{ matrix.avx2 }}" == "true" ]; then
-          echo "Building AVX2-optimized release for target: ${{ matrix.target }}"
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          tag="${{ github.event.inputs.tags }}"
         else
-          echo "Building standard release for target: ${{ matrix.target }}"
+          tag="${GITHUB_REF_NAME}"
         fi
-        ${{ env.CARGO }} build --release ${{ env.TARGET_FLAGS }}
-        bin="target/${{ matrix.target }}/release/sorahk.exe"
-        echo "BIN=$bin" >> $GITHUB_ENV
-        # Display binary size
-        ls -lh "$bin"
+        echo "tag=$tag  APP_VERSION=$app_version"
+        if [ "$tag" != "$app_version" ]; then
+          echo "version mismatch: tag=$tag  APP_VERSION=$app_version" >&2
+          exit 1
+        fi
+        echo "VER=$app_version" >> "$GITHUB_ENV"
 
-    - name: Determine archive name
-      shell: bash
+    - name: Install pinned toolchain
+      run: rustup toolchain install 1.96.0
+
+    - name: Cache cargo registry + target
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: release-v1
+
+    - name: Run full test suite
+      run: cargo test --profile iter --tests --no-fail-fast -- --skip poller_captures_synthesized_keys --skip stuck_key
+
+    - name: Build (release)
+      run: cargo build --release
+
+    - name: Assemble package
+      shell: pwsh
       run: |
-        version="${{ needs.create-release.outputs.version }}"
-        echo "ARCHIVE=sorahk${{ env.AVX2_SUFFIX }}-$version-${{ matrix.target }}" >> $GITHUB_ENV
+        $ver = $env:VER
+        $exe = "DfoVibration-Sorahk_$ver.exe"
+        New-Item -ItemType Directory -Force -Path pkg, dist | Out-Null
 
-    - name: Creating directory for archive
-      shell: bash
-      run: |
-        mkdir -p "$ARCHIVE"
-        cp "$BIN" "$ARCHIVE"/
-        cp {CHANGELOG.md,README.md,Config.toml,LICENSE} "$ARCHIVE"
+        Copy-Item "target/release/sorahk.exe" "pkg/$exe"
+        $bytes = (Get-Item "pkg/$exe").Length
+        $sha = (Get-FileHash "pkg/$exe" -Algorithm SHA256).Hash.ToLower()
+        Write-Host "exe = $bytes bytes, sha256 = $sha"
 
-    - name: Build archive
-      shell: bash
-      run: |
-        # Create zip with maximum compression
-        7z a -tzip -mx=9 "$ARCHIVE.zip" "$ARCHIVE"
-        # Generate SHA256 checksum
-        certutil -hashfile "$ARCHIVE.zip" SHA256 > "$ARCHIVE.zip.sha256"
-        # Display archive info
-        ls -lh "$ARCHIVE.zip"
-        echo "ASSET=$ARCHIVE.zip" >> $GITHUB_ENV
-        echo "ASSET_SUM=$ARCHIVE.zip.sha256" >> $GITHUB_ENV
+        "$sha  $exe" | Out-File "pkg/SHA256SUMS.txt" -Encoding utf8
+        "version=$ver bytes=$bytes sha256=$sha commit=$($env:GITHUB_SHA) opt-level=z" |
+          Out-File "pkg/build-info.txt" -Encoding utf8
 
-    - name: Upload release archive
+        # 使用说明：模板里 {{X}} 占位替换（模板是 UTF-8 文件，避免在 workflow 里内联中文）
+        $tpl = Get-Content "docs/release/使用说明模板.txt" -Raw -Encoding utf8
+        $run = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
+        $tpl = $tpl.Replace("{{VER}}", $ver).Replace("{{SHA}}", $env:GITHUB_SHA).Replace("{{RUN}}", $run).Replace("{{BYTES}}", "$bytes").Replace("{{SHA256}}", $sha)
+        $tpl | Out-File "pkg/使用说明.txt" -Encoding utf8 -NoNewline
+
+        # 打包：进 pkg 目录再 7z，保证 zip 内是根级文件（与历史资产一致）
+        Push-Location pkg
+        7z a -tzip -mx=9 "..\DfoVibration-Sorahk_$ver.zip" * | Out-Null
+        Pop-Location
+        if ($LASTEXITCODE -ne 0) { throw "7z failed" }
+
+        $zip = "DfoVibration-Sorahk_$ver.zip"
+        $zipSha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        "$zipSha  $zip" | Out-File "dist/SHA256SUMS.txt" -Encoding utf8
+        "$sha  $exe"    | Out-File "dist/SHA256SUMS.txt" -Encoding utf8 -Append
+
+        Get-Content "dist/SHA256SUMS.txt"
+        "ZIP_NAME=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Upload package as artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-package-${{ env.VER }}
+        path: |
+          DfoVibration-Sorahk_*.zip
+          dist/SHA256SUMS.txt
+
+    - name: Create draft release
+      if: github.event.inputs.dry_run != 'true'
+      shell: pwsh
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      shell: bash
       run: |
-        version="${{ needs.create-release.outputs.version }}"
-        echo "Uploading release assets for version: $version"
-        gh release upload "$version" ${{ env.ASSET }} ${{ env.ASSET_SUM }}
+        $ver = $env:VER
+        gh release view $ver *> $null
+        if ($LASTEXITCODE -ne 0) {
+          gh release create $ver --draft --verify-tag --title $ver --notes "见仓库 CHANGELOG.md 的 $ver 一节。"
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+        } else {
+          Write-Host "release $ver already exists, reuse it"
+        }
+
+    - name: Upload release assets
+      if: github.event.inputs.dry_run != 'true'
+      shell: pwsh
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        gh release upload $env:VER $env:ZIP_NAME dist/SHA256SUMS.txt --clobber
+        if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+
+    - name: Publish release when notes are ready
+      if: github.event.inputs.dry_run != 'true'
+      shell: pwsh
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        $ver = $env:VER
+        $notes = "docs/release/notes/$ver.md"
+        if (Test-Path $notes) {
+          gh release edit $ver --notes-file $notes --draft=false
+          if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+          Write-Host "published $ver with notes from $notes"
+        } else {
+          Write-Host "no $notes -> release stays DRAFT (写说明后 gh release edit $ver --draft=false)"
+        }

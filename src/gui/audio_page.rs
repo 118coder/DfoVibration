@@ -851,7 +851,7 @@ impl SorahkGui {
                                     th.badge(ui, "命中 · 正在读这个游戏", th.good, th.good_soft);
                                 }
                                 (true, Some(t)) if t.wl_entries == 0 => {
-                                    th.badge(ui, "名单是空的", th.warn, th.warn_soft);
+                                    th.badge(ui, "暂未过滤", th.hint, th.card_alt);
                                 }
                                 (true, Some(_)) => {
                                     th.badge(ui, "拦截中 · 前台不在名单", th.warn, th.warn_soft);
@@ -902,9 +902,9 @@ impl SorahkGui {
                             if t.wl_entries == 0 {
                                 ui.label(
                                     egui::RichText::new(
-                                        "名单还是空的：去左边「白名单修改」加一个游戏，或上面切到「单独填一份」直接填进程名。",
+                                        "名单还是空的，现在先听整个电脑（不会没声音）。想只对游戏生效：去左边「白名单修改」加一个游戏，或切到「单独填一份」。",
                                     )
-                                    .color(th.warn)
+                                    .color(th.hint)
                                     .size(11.5),
                                 );
                             } else if !t.wl_matched {

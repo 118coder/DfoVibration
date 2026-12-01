@@ -69,6 +69,7 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
         tele: &Option<AudioTelemetry>,
+        enabled: bool,
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
         use crate::state::audio_state::{
@@ -122,7 +123,10 @@ impl SorahkGui {
             ui.add_space(SP_XS);
             /* 首屏只留一行状态: 运行/等待一句话, 详细判定在下面「实时监测」卡片,
              * 详细参数在「更多设置 → 模式参数」。 */
-            if let Some(t) = tele {
+            if !enabled {
+                // 总开关关着就不能说"运行中" —— 之前这里会自相矛盾
+                ui.label(th.hint_text("总开关未开启 —— 选好模式后打开上面的开关即可生效"));
+            } else if let Some(t) = tele {
                 let line = if is_c {
                     let music_txt = match t.c_music_state {
                         MUSIC_LOCK => "BGM 锁定",
@@ -304,7 +308,7 @@ impl SorahkGui {
         // ① 开不开
         self.audio_hero(ui, &th, &tele, status, enabled);
         // ② 模式 (精简: 三档 + 一句话 + 一行状态)
-        self.audio_smart_card(ui, &th, &audio, &tele);
+        self.audio_smart_card(ui, &th, &audio, &tele, enabled);
         // 校准建议条 (有建议才出现, 属于"下一步该干什么", 留首屏)
         self.audio_calib_strip(ui, &th, calib);
         // ③ 听谁的声音（白名单开关）: 决定"这个功能对哪个游戏生效"

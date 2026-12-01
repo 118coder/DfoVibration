@@ -209,7 +209,7 @@ impl SorahkGui {
         };
         if let Some(picked) = widgets::mode_segment(
             ui,
-            th,
+            &th,
             mode_idx,
             &["A 经典", "B 智能", "C 事件"],
             &[

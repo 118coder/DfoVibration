@@ -496,6 +496,23 @@ pub fn normalize_key_combo(combo: &str) -> String {
     compact_key_combo(&normalize_combo_parts(&key_combo_parts(combo)))
 }
 
+/// ★R2.16 托盘态: 把本进程的工作集还给系统。
+///
+/// 隐藏到托盘后调用一次, 不活跃页会被推到 standby list —— 任务管理器「内存」列
+/// 立刻从两百多 MB 掉到几十 MB。**不改变私有提交**, 只是把物理页让出来。
+///
+/// 代价: 恢复窗口时首次访问要缺页调入 (一次性 100~300ms), 所以调用方必须
+/// ① 等隐藏满 10 秒再调, ② 恢复瞬间绝不调, ③ 一次隐藏只调一次 (反复调会
+/// 造成页面来回换入换出, 反而更慢)。
+pub fn trim_working_set() {
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    /* SAFETY: `GetCurrentProcess` 返回伪句柄 (-1), 不需要也不能 CloseHandle;
+     * `EmptyWorkingSet` 只作用于本进程的工作集, 不改变任何内存内容,
+     * 失败也只是没收缩, 无副作用。 */
+    let _ = unsafe { EmptyWorkingSet(GetCurrentProcess()) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

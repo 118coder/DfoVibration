@@ -36,12 +36,83 @@ impl eframe::App for SorahkGui {
 }
 
 impl SorahkGui {
+    /// ★R2.16 托盘隐藏态的一帧: 只判断「该不该恢复 / 该不该收缩工作集」, 不构建 UI。
+    ///
+    /// 与 `update_ctx` 的分工: 本函数绝不碰任何页面/弹窗/主题, 因此隐藏期间的每帧
+    /// 成本 ≈ 一次 clear+swap。UI 状态 (选中页、编辑草稿、弹窗) 全部原样保留在
+    /// `self` 里, 恢复后接着用。
+    fn update_ctx_while_hidden(&mut self, ctx: &egui::Context) {
+        use std::time::Duration;
+
+        // 退出请求优先 (退出 = 全进程退出)
+        if self.backend.should_exit() {
+            self.backend.flush_all();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        /* 首次进入隐藏态: 放掉两张 SVG 纹理
+         * (键盘 2240×840×4B = 7.5 MiB, 手柄 1090×802×4B = 3.5 MiB)。
+         * `tex_prewarm_dark` 置空后, 恢复时 `ensure_texture_prewarm` 会在后台重渲染;
+         * 且 usvg 解析树与系统字体库都是进程级 OnceLock 缓存, 重渲染只需 ~12ms,
+         * 用户感知不到。 */
+        if self.keyboard_texture.is_some() || self.gamepad_texture.is_some() {
+            self.keyboard_texture = None;
+            self.gamepad_texture = None;
+            self.tex_prewarm_dark = None;
+            self.tex_prewarm_rx = None;
+        }
+
+        /* 恢复入口: 托盘图标点击 → backend.take_show_window_request() */
+        if self.backend.take_show_window_request() {
+            self.restore_from_tray(ctx);
+            return;
+        }
+
+        /* 隐藏满 10 秒 → 把工作集还给系统 (一次隐藏只做一次)。
+         * 恢复时首次访问需要缺页调入 (一次性 100~300ms), 所以必须等满 10 秒;
+         * 且恢复瞬间绝不调用, 免得"点托盘图标先卡一下"。 */
+        if !self.tray_ws_trimmed
+            && self
+                .tray_hidden_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.tray_ws_trimmed = true;
+            crate::util::trim_working_set();
+        }
+
+        // 空转轮询: 恢复延迟 ≤200ms, 单帧成本只有一次 clear+swap
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// ★R2.16 从托盘隐藏态恢复主窗。
+    fn restore_from_tray(&mut self, ctx: &egui::Context) {
+        self.hidden_to_tray = false;
+        self.tray_hidden_at = None;
+        self.tray_ws_trimmed = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
     /// 一帧 UI 的完整驱动逻辑, **不依赖 `eframe::Frame`**。
     ///
     /// `eframe::App::update` 直接转调这里; 无头渲染 (`gui::headless`) 也调用它,
     /// 因此截图路径与真实运行路径**是同一段代码** —— 不存在"截图版和真机版不一致"。
     /// ⚠ 新增 UI 逻辑请一律写在这个函数体内, 不要写回 `update`。
     pub(crate) fn update_ctx(&mut self, ctx: &egui::Context) {
+        /* ★R2.16 托盘态门: 隐藏后**不构建任何 UI** —— 字体/图集/纹理都不再被触摸,
+         * 每帧的布局/镶嵌/绘制整体跳过 (旧实现隐藏后照样 30fps 跑完整帧, 白烧 CPU)。
+         *
+         * 恢复入口只有一个: 托盘图标 → backend.take_show_window_request(),
+         * 在该分支里消费。所以**不能**把重绘循环彻底停掉: 保留 200ms 空转轮询,
+         * 恢复延迟 ≤200ms, 而空转一帧的成本只有一次 clear+swap (不构建 UI)。 */
+        if self.hidden_to_tray {
+            self.update_ctx_while_hidden(ctx);
+            return;
+        }
+
         // Cache frame state at the beginning to avoid repeated atomic operations
         let snap = self.backend.snapshot();
         let frame_state = FrameState {
@@ -156,20 +227,40 @@ impl SorahkGui {
             }
         }
 
-        // Apply cached style (visuals + type scale + spacing) based on theme
-        let style = if self.dark_mode {
-            &self.cached_dark_style
-        } else {
-            &self.cached_light_style
-        };
-        ctx.set_style(style.clone());
+        /* ★R2.16: 样式只在主题变化时应用一次。
+         * `ctx.set_style` 会整份克隆 Style (含 text_styles 表 / visuals / spacing),
+         * 旧写法每帧克隆一次纯属浪费。页面里的 `ui.style_mut()` 只改该 Ui 的局部副本,
+         * 不会污染 ctx 的全局样式, 所以这里缓存住是安全的。 */
+        if self.applied_style_dark != Some(self.dark_mode) {
+            let style = if self.dark_mode {
+                &self.cached_dark_style
+            } else {
+                &self.cached_light_style
+            };
+            ctx.set_style(style.clone());
+            self.applied_style_dark = Some(self.dark_mode);
+        }
 
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        /* ★R2.16 待机降频 (三档, 只降「没人看」的档):
+         *   聚焦            → 100ms  (与旧版完全一致, 手感/刷新率不变)
+         *   失焦但可见      → 250ms  (数字仍在跳, 但不再 10fps 白烧 CPU)
+         *   最小化到任务栏  → 500ms  (窗口根本看不见)
+         * 隐藏到托盘另有专门分支 (update_ctx_while_hidden), 走不到这里。
+         * 旧写法无条件 100ms, 是空闲 CPU 22.5% 的第二大来源。 */
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let interval_ms = if focused {
+            100
+        } else if minimized {
+            500
+        } else {
+            250
+        };
+        ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
 
         // 上游 eframe/glow 偶发问题: 窗口在遮挡状态下启动/停留后, 重新可见时
         // DWM 无合成内容 (半透明/白帧), 需点击一次才恢复。
         // 检测后台→前台聚焦跳变, 强制重新展示窗口重建合成内容。
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         if focused && !self.was_focused {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.request_repaint();
@@ -512,6 +603,11 @@ impl SorahkGui {
                         // set_minimized(false) 在 Win11 上恢复经常静默失效。
                         // 隐藏/显示 (Visible) 是 winit 可靠路径; 恢复另有托盘侧
                         // Win32 直连 (TrayIcon::restore_main_window) 双保险。
+                        /* ★R2.16: 记账 + 计时。egui 的 ViewportInfo 没有 visible 字段,
+                         * 不自己记的话下一帧根本不知道已经藏起来了 (会继续 30fps 跑完整帧)。*/
+                        self.hidden_to_tray = true;
+                        self.tray_hidden_at = Some(std::time::Instant::now());
+                        self.tray_ws_trimmed = false;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                     }
 

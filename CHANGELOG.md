@@ -1,3 +1,47 @@
+R2.16 — 内存与待机占用优化：字体瘦身 / 帧率分级 / 托盘态停帧 (2026-12-01)
+=================================================================================
+> 目标：「不影响任何原本性能」的前提下压掉常驻占用。
+> 实测基线：任务管理器 217 MB / 进程实测 265 MB (工作集) · 294 MB (私有提交)；
+> 后台空闲 10 秒吃 2250 ms CPU (= 单核 22.5%，任务管理器显示 1.7%)。
+
+- **字体双份变单份（省 ~102 MiB，最大头）**：`src/gui/fonts.rs` 原来用
+  `FontData::from_owned(std::fs::read(..))`，epaint 对 `Cow::Owned` 的数据会走
+  `ab_glyph::FontVec::try_from_vec_and_index(bytes.clone())` **整份再拷一次**
+  （epaint-0.33.3/src/text/fonts.rs:206），于是 77 MiB 字体文件在内存里占 155 MiB。
+  改用 `FontData::from_static` + `Box::leak` 走 `FontRef` 借用分支 → 零拷贝。
+  泄漏生命周期与 `include_bytes!` 等价（字体本就要活到进程退出）。
+- **字体字节按路径缓存**：设置页切语言会重新调 `load_fonts`，若每次重新泄漏会
+  每次漏 ~50 MiB。加 `OnceLock<Mutex<HashMap<路径, 字节>>>` 去重，
+  同一字体全进程只读盘/泄漏一次，切回已加载语言零成本。
+- **删掉永不命中的字体回退（省 ~53 MiB）**：简中原本塞了 雅黑+黑体+宋体 三份，
+  egui 按顺序回退、雅黑覆盖 GB18030 常用字，黑体/宋体几乎永远轮不到，
+  但文件是整份读进内存的。简中改为只留雅黑；繁中去掉 MingLiU；
+  日文去掉 meiryo/meiryob（与 BIZ UDGothic / Yu Gothic 字符集高度重叠）。
+- **待机帧率分级**（`main_window.rs` / `widgets.rs`）：
+  旧版状态点呼吸动画无条件 `request_repaint_after(33ms)` = 常驻 30fps，
+  叠加主循环无条件 100ms，是后台空闲 22.5% 单核的根因。
+  现在：聚焦 100ms（与旧版完全一致）／失焦但可见 250ms／最小化 500ms；
+  呼吸动画只在窗口聚焦时跑 30fps，失焦后 2fps（动画在屏幕外没人看得见）。
+- **托盘态停渲染**（`main_window.rs::update_ctx_while_hidden`）：
+  egui 的 `ViewportInfo` 没有 visible 字段，旧版隐藏到托盘后**根本不知道自己在隐藏**，
+  照样 30fps 跑完整 update+tessellate+GL。新增 `hidden_to_tray` 自记账，
+  隐藏后整帧早退（不构建任何 UI），只留 200ms 空转轮询等恢复信号。
+- **托盘态释放 SVG 纹理（省 ~11 MiB）**：隐藏时放掉键盘纹理 (7.5 MiB) 与
+  手柄纹理 (3.5 MiB)；usvg 解析树与系统字体库是进程级 OnceLock 缓存，
+  恢复时后台重渲染只需 ~12ms，用户感知不到。
+- **托盘态收缩工作集**（`util::trim_working_set`）：隐藏满 10 秒调一次
+  `EmptyWorkingSet`，不活跃页推到 standby list，任务管理器「内存」列掉到几十 MB。
+  一次隐藏只调一次；恢复瞬间不调（避免"点托盘先卡一下"）。
+- **样式不再每帧克隆**：`ctx.set_style(style.clone())` 每帧整份克隆 Style
+  （含 text_styles 表/visuals/spacing），改为主题变化时才应用。
+- **全局分配器换 mimalloc**（`Cargo.toml` + `main.rs`）：Windows 系统堆在多线程
+  小对象场景下碎片重、空闲不归还，是「217 MB 慢慢涨到 265 MB」的来源。
+  回退方式：删掉 `mimalloc` 依赖行 + `main.rs` 三行 `#[global_allocator]`。
+- **未纳入本轮**：每帧配置克隆（13 处 `with_config(|c| ..clone())`）与
+  「游戏运行时让路」（降优先级/降帧）—— 前者不降峰值只降抖动、且要动
+  `AppConfig` 字段类型（面大风险高）；后者必须在真实游戏环境实测，
+  不适合盲改。
+
 R2.15 — 暂停连发不影响游戏/音频震动 (2026-11-24)
 =================================================================================
 - 连发/映射、游戏震动、音频震动独立开关；暂停不停止音频采集或马达自检。

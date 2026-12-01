@@ -67,6 +67,15 @@ smallvec = { version = "1.15.1", features = ["serde"] }
 wasapi = "0.27.0"
 rustfft = "6.4.1"
 
+# ★R2.16 内存: 全局分配器换 mimalloc。
+# Windows 默认系统堆在多线程小对象场景下碎片重、空闲后不归还, 表现为
+# 「用着用着内存往上涨」(实测同一进程 217 MB → 265 MB)。mimalloc 在同样负载下
+# RSS 更低、曲线更平, 是 Windows 上 Rust 桌面程序的标准选择。
+# libmimalloc-sys 用 cc 编 C 源, MinGW / MSVC 两套工具链均支持。
+# ⚠ 万一本地 MinGW 链接报错: 删掉本行 + src/main.rs 里那三行 #[global_allocator]
+#   即可完整回退, 其余改动不受影响。
+mimalloc = { version = "0.1", default-features = false }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

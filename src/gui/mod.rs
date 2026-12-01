@@ -323,6 +323,19 @@ pub struct SorahkGui {
     pub edit_mapping_is_new: bool,
     /// 上一帧窗口聚焦状态 (用于检测后台→前台跳变, 驱动白帧 workaround)
     was_focused: bool,
+    /* ═══════ ★R2.16 待机/托盘态优化 ═══════ */
+    /// 是否已隐藏到托盘 (Visible(false))。
+    ///
+    /// egui 的 `ViewportInfo` **没有 visible 字段** (只有 minimized/focused), 所以
+    /// "自己已经藏起来了"这件事只能自己记账 —— 不记的话隐藏后照样 30fps 跑完整帧。
+    hidden_to_tray: bool,
+    /// 进入托盘隐藏的时刻 (用于"隐藏满 N 秒后收缩工作集")
+    tray_hidden_at: Option<std::time::Instant>,
+    /// 本轮隐藏是否已收缩过工作集 (一次隐藏只收缩一次, 避免反复换页)
+    tray_ws_trimmed: bool,
+    /// 当前已应用的样式主题 (None = 还没应用过)。
+    /// `ctx.set_style(style.clone())` 每帧克隆整个 Style 纯属浪费, 只在主题变化时应用。
+    applied_style_dark: Option<bool>,
     /// Cached dark theme style (visuals + type scale + spacing)
     cached_dark_style: egui::Style,
     /// Cached light theme style
@@ -503,6 +516,10 @@ impl SorahkGui {
             edit_mapping_snapshot: None,
             edit_mapping_is_new: false,
             was_focused: false,
+            hidden_to_tray: false,
+            tray_hidden_at: None,
+            tray_ws_trimmed: false,
+            applied_style_dark: None,
             was_paused_before_settings: None,
             duplicate_mapping_error: None,
             duplicate_process_error: None,

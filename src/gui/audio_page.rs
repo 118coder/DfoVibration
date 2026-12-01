@@ -779,22 +779,41 @@ impl SorahkGui {
             ui,
             Some("听哪些声音"),
             |ui| {
-                // 标题行本身是 right_to_left, 先放开关 (最右), 再放说明
-                let mut v = on;
-                if widgets::switch(ui, th, &mut v).changed() {
-                    toggle = Some(v);
-                }
-                ui.add_space(SP_XS);
-                ui.label(th.hint_text(if on { "只听名单里的" } else { "听整个电脑" }));
+                /* ★R2.16c: 卡头不再放含义模糊的开关。
+                 * 旧版一个开关 + "听整个电脑/只听名单里的"两句话, 用户分不清
+                 * 开到底是听白名单还是听全部。改成正文里两个明确选项。 */
+                ui.label(th.hint_text(if on { "当前：只听白名单" } else { "当前：听整个电脑" }));
             },
             |ui| {
+                /* ★R2.16c 二选一: 明确写出两个选项本身, 而不是让用户猜开关的含义。
+                 * 默认（首次运行）= 只听白名单。名单为空时引擎自动不过滤, 不会静音。 */
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(on, egui::RichText::new("只听白名单").size(13.0).strong())
+                        .on_hover_text("推荐：只有当白名单里的游戏在前台时才读它的声音，QQ 音乐/网页视频/语音一律不理。名单为空时自动不过滤。")
+                        .clicked()
+                        && !on
+                    {
+                        toggle = Some(true);
+                    }
+                    ui.add_space(SP_S);
+                    if ui
+                        .selectable_label(!on, egui::RichText::new("听整个电脑").size(13.0).strong())
+                        .on_hover_text("任何程序在放声音都读：游戏 + 音乐 + 视频 + 语音通话。适合只有一个游戏、懒得填名单的情况。")
+                        .clicked()
+                        && on
+                    {
+                        toggle = Some(false);
+                    }
+                });
+                ui.add_space(SP_S);
                 ui.label(th.hint_text(if on {
-                    "只在名单里的应用跑到前台时才读声音：QQ 音乐、网页视频、语音通话的声音一律不理。"
+                    "只听白名单里的游戏；名单是空的就先听整个电脑，不会没声音。"
                 } else {
-                    "现在听整个电脑的声音（音乐、视频、语音全算）。只想对某个游戏生效，就打开右上角的开关。"
+                    "现在听整个电脑的声音（音乐、视频、语音全算）。想只对游戏生效，点上面的「只听白名单」。"
                 }));
 
-                // ★R2.16b: 开关关闭时细节全部收起 —— 用户只需要知道开关本身
+                // ★R2.16b: 选了"听整个电脑"时细节全部收起
                 if on {
                     // 条目来源: 默认复用连发白名单 (玩家只维护一份)
                     let src_macro = !audio.whitelist_source.eq_ignore_ascii_case("custom");

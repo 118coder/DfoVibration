@@ -1503,9 +1503,10 @@ pub struct AudioHapticsConfig {
     /// 真实开关请用 whitelist_enabled。两者取或。
     #[serde(default)]
     pub whitelist_filter: bool,
-    /// ★v24.51 音频专属白名单总开关 (默认关 = 全局听; 玩家可自行选择是否开启)
+    /// ★R2.16c 音频专属白名单总开关 (默认**开** = 只听白名单; 玩家可切"听整个电脑")
     /// 与连发白名单 `process_whitelist` 完全独立, 不读写、不修改连发语义。
-    #[serde(default)]
+    /// 名单为空时引擎自动不过滤 (fail-open), 所以默认开不会让新用户没声音。
+    #[serde(default = "default_ah_whitelist_enabled")]
     pub whitelist_enabled: bool,
     /// ★v24.52 白名单条目来源: "macro" = 直接复用连发白名单 (默认, 玩家只维护一份);
     /// "custom" = 只用下面的 whitelist_processes。
@@ -1583,7 +1584,7 @@ impl Default for AudioHapticsConfig {
             vocal_high_hz: 3600,
             presets: Vec::new(),
             whitelist_filter: false,
-            whitelist_enabled: false,
+            whitelist_enabled: default_ah_whitelist_enabled(),
             whitelist_source: default_ah_whitelist_source(),
             whitelist_processes: Vec::new(),
             whitelist_mode: default_ah_whitelist_mode(),
@@ -1602,6 +1603,11 @@ impl Default for AudioHapticsConfig {
 fn default_ah_preset() -> String { "人声清晰".to_string() }
 fn default_ah_whitelist_source() -> String { "macro".to_string() }
 fn default_ah_whitelist_mode() -> String { "process".to_string() }
+
+/// ★R2.16c 音频白名单默认**开启**（只听白名单）。
+/// 名单为空时引擎 fail-open（不过滤），所以新用户开箱即有声音；
+/// 老用户 Config.toml 里已写死 false 的不受影响（尊重既有选择）。
+fn default_ah_whitelist_enabled() -> bool { true }
 fn default_ah_whitelist_tree() -> bool { true }
 fn default_ah_smart_strength() -> u32 { 70 }
 fn default_ah_smart_duration() -> u32 { 70 }

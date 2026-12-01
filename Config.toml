@@ -99,7 +99,8 @@ vocal_low_hz = 650
 vocal_high_hz = 3600
 presets = []
 whitelist_filter = false
-whitelist_enabled = false
+# ★R2.16c: 默认只听白名单（名单为空时引擎自动不过滤，不会没声音）
+whitelist_enabled = true
 whitelist_source = "macro"
 whitelist_processes = []
 whitelist_mode = "process"

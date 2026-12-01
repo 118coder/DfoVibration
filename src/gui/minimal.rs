@@ -201,70 +201,34 @@ impl SorahkGui {
         ui.add_space(theme::SP_XS);
 
         // A/B/C 三段选择 (定宽 300, 与上面两个大开关同宽域)
-        let seg_id = egui::Id::new("minimal_audio_mode");
-        let labels = ["A 经典", "B 智能", "C 事件"];
-        let seg_w = 300.0_f32;
-        let seg_h = 26.0_f32;
-        let (seg_rect, _) =
-            ui.allocate_exact_size(egui::vec2(seg_w, seg_h), egui::Sense::hover());
-        let third = seg_rect.width() / 3.0;
-        let mut picked: Option<u8> = None;
-        for i in 0..labels.len() {
-            let rect = egui::Rect::from_x_y_ranges(
-                (seg_rect.left() + third * i as f32)
-                    ..=(seg_rect.left() + third * (i + 1) as f32),
-                seg_rect.top()..=seg_rect.bottom(),
-            );
-            let resp = ui
-                .interact(rect, seg_id.with(i), egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(match i {
-                    0 => "A 经典：原手感",
-                    1 => "B 智能：远近高低自适应",
-                    _ => "C 事件：BGM 筛选 + 事件包络",
-                });
-            if resp.clicked() {
-                picked = Some(match i {
-                    0 => AUDIO_ALGO_A,
-                    1 => AUDIO_ALGO_B,
-                    _ => AUDIO_ALGO_C,
-                });
-            }
-        }
-        if let Some(next) = picked {
-            if next != mode {
-                self.backend.set_audio_algorithm_mode(next);
-                mode = next;
-            }
-        }
+        // ★R2.16b: 抽到 widgets::mode_segment, 与音频震动页共用同一视觉语言
         let mode_idx = match mode {
             AUDIO_ALGO_B => 1,
             AUDIO_ALGO_C => 2,
             _ => 0,
         };
-        ui.painter().rect_filled(seg_rect, 8, th.faint);
-        let thumb_w = third - 4.0;
-        let thumb_x = seg_rect.left() + 2.0 + third * mode_idx as f32;
-        let thumb = egui::Rect::from_min_size(
-            egui::pos2(thumb_x, seg_rect.top() + 3.0),
-            egui::vec2(thumb_w, seg_h - 6.0),
-        );
-        ui.painter().rect_filled(thumb, 6, th.accent);
-        for (i, label) in labels.iter().enumerate() {
-            ui.painter().text(
-                egui::pos2(
-                    seg_rect.left() + third * (i as f32 + 0.5),
-                    seg_rect.center().y,
-                ),
-                egui::Align2::CENTER_CENTER,
-                label.to_string(),
-                egui::FontId::proportional(12.0),
-                if i == mode_idx {
-                    egui::Color32::WHITE
-                } else {
-                    th.text_weak
-                },
-            );
+        if let Some(picked) = widgets::mode_segment(
+            ui,
+            &th,
+            mode_idx,
+            &["A 经典", "B 智能", "C 事件"],
+            &[
+                "A 经典：原手感",
+                "B 智能：远近高低自适应",
+                "C 事件：BGM 筛选 + 事件包络",
+            ],
+            "minimal_audio_mode",
+            300.0,
+        ) {
+            let next = match picked {
+                0 => AUDIO_ALGO_A,
+                1 => AUDIO_ALGO_B,
+                _ => AUDIO_ALGO_C,
+            };
+            if next != mode {
+                self.backend.set_audio_algorithm_mode(next);
+                mode = next;
+            }
         }
         ui.add_space(theme::SP_XS);
         ui.label(th.hint_text(match mode_idx {

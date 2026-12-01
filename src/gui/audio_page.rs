@@ -58,16 +58,18 @@ macro_rules! audio_check {
 }
 
 impl SorahkGui {
-    /// ★ 智能模式卡片: A 经典 / B 智能增强 / C 事件模式 一键切换 + 滑条 + 实时反馈。
+    /// ★R2.16b 模式卡（首屏精简版）: 只留 A/B/C 三档 + 一句话说明。
+    ///
+    /// 旧版这里一上来就摊 4 个滑杆 + 一大段小字, 新用户根本不知道该看哪。
+    /// 现在参数全部收进「更多设置 → 模式参数」, 按当前模式只显示用得上的那几项。
     /// 纯算法, 无模型。A 模式 (smart_enabled=false) 输出与旧版逐字节一致。
-    /// ★C 模式轮: 增加 C 选项 (B 下一代: 事件颗粒度 + 纯算法 BGM 筛选) 与 C 专属
-    /// 滑条; B 的强度/持续时间滑条语义不变 (C 内部先跑 B 核心)。
     fn audio_smart_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
         tele: &Option<AudioTelemetry>,
+        enabled: bool,
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
         use crate::state::audio_state::{
@@ -81,48 +83,104 @@ impl SorahkGui {
             mode == AUDIO_ALGO_B,
             mode == AUDIO_ALGO_C,
         );
-        th.card(ui, Some("智能模式（A 经典 · B 智能增强 · C 事件模式）"), |ui| {
-            ui.label(th.hint_text(
-                "A = 原手感。B = 纯算法判断声音远近与高低：近的更猛更脆、收得快；远的更轻、拖尾长。C = B 的下一代：再拆出「一记一记」的事件，纯算法压低 BGM 背景（锁定后压持续声、规律鼓点中压、技能音宽带逃逸），换曲/静音快速重收敛。全部不装模型、不联网。",
-            ));
-            ui.add_space(SP_S);
-            ui.horizontal(|ui| {
-                let a = ui.selectable_label(is_a, "A 经典模式（原手感，逐字节不变）");
-                if a.clicked() && !is_a {
-                    self.backend.set_audio_algorithm_mode(AUDIO_ALGO_A);
-                    dirty = true;
-                }
-                let b = ui.selectable_label(is_b, "B AI 智能模式（远近高低自适应）");
-                if b.clicked() && !is_b {
-                    self.backend.set_audio_algorithm_mode(AUDIO_ALGO_B);
-                    dirty = true;
-                }
-                let c = ui.selectable_label(is_c, "C 事件模式（BGM 筛选 + 事件包络）");
-                if c.clicked() && !is_c {
-                    self.backend.set_audio_algorithm_mode(AUDIO_ALGO_C);
-                    dirty = true;
-                }
-            });
+        th.card(ui, Some("震动模式"), |ui| {
+            /* 分段选择器: 与极简模式共用 widgets::mode_segment, 三段互斥一眼可见。
+             * 宽度自适应 (最多 420), 窄窗口下也不会挤成一团。 */
+            let seg_w = ui.available_width().min(420.0).max(240.0);
+            let sel = if is_a { 0 } else if is_b { 1 } else { 2 };
+            if let Some(picked) = widgets::mode_segment(
+                ui,
+                th,
+                sel,
+                &["A 经典", "B 智能", "C 事件"],
+                &[
+                    "原手感：声音直接映射成震动，和老版本逐字节一致。没有专属参数。",
+                    "智能：判断声音远近与高低，近的更猛更脆、远的更轻。不装模型、不联网。",
+                    "事件：在 B 上再分出「一记一记」的冲击，纯算法压低 BGM 背景。",
+                ],
+                "audio_page_mode",
+                seg_w,
+            ) {
+                let next = match picked {
+                    0 => AUDIO_ALGO_A,
+                    1 => AUDIO_ALGO_B,
+                    _ => AUDIO_ALGO_C,
+                };
+                self.backend.set_audio_algorithm_mode(next);
+                dirty = true;
+            }
+
+            // 选中档的一句话说明放在按钮下方 (先选模式再看解释, 符合操作顺序)
             ui.add_space(SP_XS);
-            if !is_c {
-                let mut smart = audio.smart_enabled;
-                let changed = check_row(
-                    ui,
-                    th,
-                    &mut smart,
-                    "AI 智能增强开关（与上方 A/B 等价）",
-                    "关 = A 经典；开 = B 智能",
-                    "这个开关和上面的 A/B 是同一个设置。关掉后输出和老版本完全一样，可以放心来回对比。",
-                );
-                if changed {
-                    self.backend.set_audio_algorithm_mode(if smart {
-                        AUDIO_ALGO_B
-                    } else {
-                        AUDIO_ALGO_A
-                    });
-                    dirty = true;
+            let one_liner = if is_a {
+                "原手感：声音怎么响，手柄就怎么震。想调整体力度，展开「更多设置 → 手感调节」。"
+            } else if is_b {
+                "智能：近的声音更猛更脆、收得快；远的更轻、拖尾长。"
+            } else {
+                "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
+            };
+            ui.label(th.hint_text(one_liner));
+            ui.add_space(SP_XS);
+            /* 首屏只留一行状态: 运行/等待一句话, 详细判定在下面「实时监测」卡片,
+             * 详细参数在「更多设置 → 模式参数」。
+             * 总开关关着时这里干脆不显示状态 —— 上面 hero 卡已经说了"未开启",
+             * 再说一遍既重复又容易和旧版的"运行中"文案打架。 */
+            if enabled {
+                if let Some(t) = tele {
+                let line = if is_c {
+                    let music_txt = match t.c_music_state {
+                        MUSIC_LOCK => "BGM 锁定",
+                        MUSIC_UNKNOWN => "过渡中",
+                        _ => "未锁定",
+                    };
+                    format!(
+                        "运行中 · {}（置信 {:.2}）{}",
+                        music_txt,
+                        t.c_conf,
+                        if t.c_degraded { " · 已降级到 B" } else { "" }
+                    )
+                } else if t.smart_active {
+                    format!("运行中 · 左/右马达 {:.0}% / {:.0}%", t.level_l * 100.0, t.level_r * 100.0)
+                } else {
+                    "运行中 · 智能层未参与输出".to_string()
+                };
+                ui.label(th.hint_text(line));
                 }
             }
+        });
+        dirty
+    }
+
+    /// ★R2.16b 模式专属参数（收进「更多设置」）: 按当前模式只显示用得上的滑杆。
+    ///
+    /// - A 经典 = 没有专属参数, 只给一句人话, 不再白占版面
+    /// - B 智能 = 智能增强强度 / 持续时间影响
+    /// - C 事件 = B 的两项 + 事件层增强 / BGM 节奏抑制
+    /// 参数语义与写入路径完全不变（仍走 audio_slider! → backend）。
+    fn audio_mode_params_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        th: &Theme,
+        audio: &crate::config::AudioHapticsConfig,
+        tele: &Option<AudioTelemetry>,
+    ) -> bool {
+        use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
+        use crate::state::audio_state::{
+            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_C,
+        };
+        let mut dirty = false;
+        let mode =
+            resolve_algorithm_mode(audio.audio_algorithm_mode.as_deref(), audio.smart_enabled);
+
+        th.card(ui, Some("模式参数（当前模式专属）"), |ui| {
+            if mode == AUDIO_ALGO_A {
+                ui.label(th.hint_text(
+                    "A 经典模式没有专属参数 —— 声音怎么响就怎么震。这是刻意的：调到 0 的智能层就等于 A。想调整体力度请用本折叠区里的「手感调节」。",
+                ));
+                return;
+            }
+
+            // B、C 共用的两项
             split_cols(ui, 2, SP_L, |ui, i| {
                 if i == 0 {
                     dirty |= audio_slider!(self, ui, th, audio, smart_strength_pct, 0..=100u32, 5.0, "%",
@@ -138,7 +196,11 @@ impl SorahkGui {
                     );
                 }
             });
-            if is_c {
+
+            // C 专属两项: 只有切到 C 才出现
+            if mode == AUDIO_ALGO_C {
+                ui.add_space(SP_S);
+                group_head(ui, th, "C 事件模式专属");
                 split_cols(ui, 2, SP_L, |ui, i| {
                     if i == 0 {
                         dirty |= audio_slider!(self, ui, th, audio, c_upgrade_pct, 0..=100u32, 5.0, "%",
@@ -155,8 +217,10 @@ impl SorahkGui {
                     }
                 });
             }
-            if let Some(t) = tele {
-                if is_c {
+
+            /* 详细实时判定也收进来: 想看的人才看, 首屏不再堆两行技术数字 */
+            if mode == AUDIO_ALGO_C {
+                if let Some(t) = tele {
                     let music_txt = match t.c_music_state {
                         MUSIC_LOCK => "BGM 锁定",
                         MUSIC_UNKNOWN => "过渡中",
@@ -167,27 +231,15 @@ impl SorahkGui {
                         3 => "收尾",
                         _ => "空闲",
                     };
-                    let line = format!(
+                    ui.add_space(SP_S);
+                    ui.label(th.hint_text(format!(
                         "C 实时：{}（置信 {:.2}） · 节拍锁 {} · 事件 {}{}",
                         music_txt,
                         t.c_conf,
                         if t.c_beat_lock { "✓" } else { "—" },
                         evt_txt,
-                        if t.c_degraded { " · ⚠ 已降级到 B" } else { "" }
-                    );
-                    ui.label(th.hint_text(line));
-                }
-                if t.smart_active {
-                    use crate::audio_haptics::smart::{distance_label, pitch_label};
-                    let line = format!(
-                        "实时判定：距离 {}（{:.2}） · 音高 {}（{:.2}） · 预计持续 {:.0} ms · 左/右马达 {:.0}% / {:.0}%",
-                        distance_label(t.smart_proximity), t.smart_proximity,
-                        pitch_label(t.smart_pitch), t.smart_pitch,
-                        t.smart_duration_ms, t.level_l * 100.0, t.level_r * 100.0
-                    );
-                    ui.label(th.hint_text(line));
-                } else if !is_c {
-                    ui.label(th.hint_text("当前 A 经典模式 / 静音中 —— 智能层未参与输出。"));
+                        if t.c_degraded { " · 已降级到 B" } else { "" }
+                    )));
                 }
             }
         });
@@ -249,30 +301,52 @@ impl SorahkGui {
         let calib = self.backend.snapshot().audio.calib_result;
         let tele: Option<AudioTelemetry> = self.backend.audio_telemetry();
 
+        /* ★R2.16b 分级排版 (用户拍板): 首屏只留 5 块 ——
+         *   总开关 / A·B·C 模式 / 白名单开关 / 预设宫格 / 实时监测。
+         * 其余 (模式参数、预设管理、手感调节、屏蔽、高级、说明) 全部收进
+         * 一个「更多设置」折叠区, 默认收起。折叠状态由 egui 按 id_salt 记忆,
+         * 不额外存字段; 所有写入路径与引擎逻辑零改动。 */
         // ① 开不开
         self.audio_hero(ui, &th, &tele, status, enabled);
-        // ①.5 AI 智能增强 (A 经典 / B 智能) + 实时远近高低反馈
-        self.audio_smart_card(ui, &th, &audio, &tele);
+        // ② 模式 (精简: 三档 + 一句话 + 一行状态)
+        self.audio_smart_card(ui, &th, &audio, &tele, enabled);
+        // 校准建议条 (有建议才出现, 属于"下一步该干什么", 留首屏)
         self.audio_calib_strip(ui, &th, calib);
-        // ② 听谁的声音（白名单）: 决定"这个功能对哪个游戏生效", 排在预设之前
+        // ③ 听谁的声音（白名单开关）: 决定"这个功能对哪个游戏生效"
         self.audio_whitelist_card(ui, &th, &audio, &tele);
-        // ③ 什么场景
+        // ④ 预设宫格
         self.audio_presets_card(ui, &th, &audio);
-        // ④ 预设管理 (我的预设 / 备份分享) 紧跟宫格, 并排两块
-        split_cols(ui, 2, SP_L, |ui, i| {
-            if i == 0 {
-                self.audio_user_presets_card(ui, &th, &audio);
-            } else {
-                self.audio_backup_card(ui, &th, &audio);
-            }
-        });
-        // ⑤ 现在震得怎么样
+        // ⑤ 实时监测
         self.audio_monitor_card(ui, &th, &tele, enabled, &audio);
-        // ⑥ 细调 → ⑦ 屏蔽 → ⑧ 高级 → ⑨ 说明
-        self.audio_tuning_card(ui, &th, &audio);
-        self.audio_mask_card(ui, &th, &audio);
-        self.audio_advanced_card(ui, &th, &audio);
-        self.audio_notes_card(ui, &th);
+
+        ui.add_space(SP_M);
+        egui::CollapsingHeader::new(
+            egui::RichText::new("更多设置　（模式参数 · 手感调节 · 白名单细节 · 高级）")
+                .size(13.0)
+                .color(th.text_weak),
+        )
+        .id_salt("audio_more_settings")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.add_space(SP_S);
+            // 模式专属参数 (A 无 / B 两项 / C 四项)
+            self.audio_mode_params_card(ui, &th, &audio, &tele);
+            ui.add_space(SP_M);
+            // 预设管理: 我的预设 / 备份分享, 并排两块
+            split_cols(ui, 2, SP_L, |ui, i| {
+                if i == 0 {
+                    self.audio_user_presets_card(ui, &th, &audio);
+                } else {
+                    self.audio_backup_card(ui, &th, &audio);
+                }
+            });
+            ui.add_space(SP_M);
+            // 手感调节 → 屏蔽 → 高级 → 说明
+            self.audio_tuning_card(ui, &th, &audio);
+            self.audio_mask_card(ui, &th, &audio);
+            self.audio_advanced_card(ui, &th, &audio);
+            self.audio_notes_card(ui, &th);
+        });
 
         let _ = ctx; // 状态点呼吸动画已负责请求重绘
     }
@@ -441,7 +515,7 @@ impl SorahkGui {
             },
             |ui| {
                 ui.label(th.hint_text(
-                    "先点一个场景，再到下面「手感调节」按自己的口味微调。实测推荐「人声清晰」——打游戏、看剧情都合适。",
+                    "先点一个场景就能用。想按口味微调，展开下面的「更多设置 → 手感调节」。实测推荐「人声清晰」——打游戏、看剧情都合适。",
                 ));
                 ui.add_space(SP_M);
 
@@ -705,173 +779,195 @@ impl SorahkGui {
             ui,
             Some("听哪些声音"),
             |ui| {
-                // 标题行本身是 right_to_left, 先放开关 (最右), 再放说明
-                let mut v = on;
-                if widgets::switch(ui, th, &mut v).changed() {
-                    toggle = Some(v);
-                }
-                ui.add_space(SP_XS);
-                ui.label(th.hint_text(if on { "只听名单里的" } else { "听整个电脑" }));
+                /* ★R2.16c: 卡头不再放含义模糊的开关。
+                 * 旧版一个开关 + "听整个电脑/只听名单里的"两句话, 用户分不清
+                 * 开到底是听白名单还是听全部。改成正文里两个明确选项。 */
+                ui.label(th.hint_text(if on { "当前：只听白名单" } else { "当前：听整个电脑" }));
             },
             |ui| {
+                /* ★R2.16c 二选一: 明确写出两个选项本身, 而不是让用户猜开关的含义。
+                 * 默认（首次运行）= 只听白名单。名单为空时引擎自动不过滤, 不会静音。 */
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(on, egui::RichText::new("只听白名单").size(13.0).strong())
+                        .on_hover_text("推荐：只有当白名单里的游戏在前台时才读它的声音，QQ 音乐/网页视频/语音一律不理。名单为空时自动不过滤。")
+                        .clicked()
+                        && !on
+                    {
+                        toggle = Some(true);
+                    }
+                    ui.add_space(SP_S);
+                    if ui
+                        .selectable_label(!on, egui::RichText::new("听整个电脑").size(13.0).strong())
+                        .on_hover_text("任何程序在放声音都读：游戏 + 音乐 + 视频 + 语音通话。适合只有一个游戏、懒得填名单的情况。")
+                        .clicked()
+                        && on
+                    {
+                        toggle = Some(false);
+                    }
+                });
+                ui.add_space(SP_S);
                 ui.label(th.hint_text(if on {
-                    "只在名单里的应用跑到前台时才读声音：QQ 音乐、网页视频、语音通话的声音一律不理。"
+                    "只听白名单里的游戏；名单是空的就先听整个电脑，不会没声音。"
                 } else {
-                    "现在听整个电脑的声音（音乐、视频、语音全算）。只想对某个游戏生效，就打开右上角的开关。"
+                    "现在听整个电脑的声音（音乐、视频、语音全算）。想只对游戏生效，点上面的「只听白名单」。"
                 }));
 
-                // 条目来源: 默认复用连发白名单 (玩家只维护一份)
-                let src_macro = !audio.whitelist_source.eq_ignore_ascii_case("custom");
-                ui.add_space(if on { SP_M } else { SP_S });
-                ui.horizontal(|ui| {
-                    ui.label(th.hint_text("名单用"));
-                    if ui
-                        .selectable_label(src_macro, egui::RichText::new("连发白名单那份").size(12.5))
-                        .on_hover_text("与「连发映射」页的白名单共用同一份列表（只读，不会改它）。推荐。")
-                        .clicked()
-                        && !src_macro
-                    {
-                        self.backend
-                            .update_audio_config(|a| a.whitelist_source = "macro".to_string());
-                        dirty = true;
-                    }
-                    if ui
-                        .selectable_label(!src_macro, egui::RichText::new("单独填一份").size(12.5))
-                        .on_hover_text("音频震动单独一份名单，和连发白名单互不影响。")
-                        .clicked()
-                        && src_macro
-                    {
-                        self.backend
-                            .update_audio_config(|a| a.whitelist_source = "custom".to_string());
-                        dirty = true;
-                    }
-
-                    // 右侧: 命中判定 (开名单后"到底有没有生效"一眼可见)
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        match (on, tele.as_ref()) {
-                            (false, _) => {
-                                th.badge(ui, "未启用 · 全局听", th.text_weak, th.card_alt);
-                            }
-                            (true, Some(t)) if t.wl_matched => {
-                                th.badge(ui, "命中 · 正在读这个游戏", th.good, th.good_soft);
-                            }
-                            (true, Some(t)) if t.wl_entries == 0 => {
-                                th.badge(ui, "名单是空的", th.warn, th.warn_soft);
-                            }
-                            (true, Some(_)) => {
-                                th.badge(ui, "拦截中 · 前台不在名单", th.warn, th.warn_soft);
-                            }
-                            (true, None) => {}
-                        }
-                    });
-                });
-
-                // 单独填一份时才给输入框; 复用连发那份就不用重复维护
-                if !src_macro {
-                    ui.add_space(SP_S);
-                    let r = th.text_input(
-                        ui,
-                        &mut self.audio_whitelist_edit,
-                        "DNF.exe, E:\\Games\\DFO.exe（逗号分隔，可填完整路径）",
-                        ui.available_width().max(160.0),
-                        egui::Id::new("audio_whitelist_input"),
-                    );
-                    if r.changed() {
-                        /* ★R2.14: 编辑框缓冲留在 GUI, 条目整表替换走 backend */
-                        let entries: Vec<String> = self
-                            .audio_whitelist_edit
-                            .split([',', '\n'])
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        let _ = self.backend.audio_whitelist_set(entries);
-                        dirty = true;
-                    }
-                }
-
-                // 细节行: 来源 / 条目 / 前台 (只有开了名单才有意义)
+                // ★R2.16b: 选了"听整个电脑"时细节全部收起
                 if on {
-                    if let Some(t) = tele {
-                        ui.add_space(SP_S);
-                        ui.label(th.hint_text(format!(
-                            "来源 {} · 条目 {} · 前台 {}",
-                            if t.wl_source.is_empty() { "-" } else { &t.wl_source },
-                            t.wl_entries,
-                            if t.wl_foreground.is_empty() {
-                                "(未取到)"
-                            } else {
-                                &t.wl_foreground
-                            },
-                        )));
-                        // 下一步该干什么, 直接说, 别让玩家自己猜
-                        if t.wl_entries == 0 {
-                            ui.label(
-                                egui::RichText::new(
-                                    "名单还是空的：去左边「白名单修改」加一个游戏，或上面切到「单独填一份」直接填进程名。",
-                                )
-                                .color(th.warn)
-                                .size(11.5),
-                            );
-                        } else if !t.wl_matched {
-                            ui.label(th.hint_text("把游戏切到前台，这里就会变成「命中」。"));
+                    // 条目来源: 默认复用连发白名单 (玩家只维护一份)
+                    let src_macro = !audio.whitelist_source.eq_ignore_ascii_case("custom");
+                    ui.add_space(SP_M);
+                    ui.horizontal(|ui| {
+                        ui.label(th.hint_text("名单用"));
+                        if ui
+                            .selectable_label(src_macro, egui::RichText::new("连发白名单那份").size(12.5))
+                            .on_hover_text("与「连发映射」页的白名单共用同一份列表（只读，不会改它）。推荐。")
+                            .clicked()
+                            && !src_macro
+                        {
+                            self.backend
+                                .update_audio_config(|a| a.whitelist_source = "macro".to_string());
+                            dirty = true;
                         }
-                        if !t.wl_error.is_empty() {
-                            ui.label(
-                                egui::RichText::new(format!("进程信息获取提示：{}", t.wl_error))
+                        if ui
+                            .selectable_label(!src_macro, egui::RichText::new("单独填一份").size(12.5))
+                            .on_hover_text("音频震动单独一份名单，和连发白名单互不影响。")
+                            .clicked()
+                            && src_macro
+                        {
+                            self.backend
+                                .update_audio_config(|a| a.whitelist_source = "custom".to_string());
+                            dirty = true;
+                        }
+
+                        // 右侧: 命中判定 (开名单后"到底有没有生效"一眼可见)
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            match (on, tele.as_ref()) {
+                                (false, _) => {
+                                    th.badge(ui, "未启用 · 全局听", th.text_weak, th.card_alt);
+                                }
+                                (true, Some(t)) if t.wl_matched => {
+                                    th.badge(ui, "命中 · 正在读这个游戏", th.good, th.good_soft);
+                                }
+                                (true, Some(t)) if t.wl_entries == 0 => {
+                                    th.badge(ui, "暂未过滤", th.hint, th.card_alt);
+                                }
+                                (true, Some(_)) => {
+                                    th.badge(ui, "拦截中 · 前台不在名单", th.warn, th.warn_soft);
+                                }
+                                (true, None) => {}
+                            }
+                        });
+                    });
+
+                    // 单独填一份时才给输入框; 复用连发那份就不用重复维护
+                    if !src_macro {
+                        ui.add_space(SP_S);
+                        let r = th.text_input(
+                            ui,
+                            &mut self.audio_whitelist_edit,
+                            "DNF.exe, E:\\Games\\DFO.exe（逗号分隔，可填完整路径）",
+                            ui.available_width().max(160.0),
+                            egui::Id::new("audio_whitelist_input"),
+                        );
+                        if r.changed() {
+                            /* ★R2.14: 编辑框缓冲留在 GUI, 条目整表替换走 backend */
+                            let entries: Vec<String> = self
+                                .audio_whitelist_edit
+                                .split([',', '\n'])
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            let _ = self.backend.audio_whitelist_set(entries);
+                            dirty = true;
+                        }
+                    }
+
+                    // 细节行: 来源 / 条目 / 前台 (只有开了名单才有意义)
+                    if on {
+                        if let Some(t) = tele {
+                            ui.add_space(SP_S);
+                            ui.label(th.hint_text(format!(
+                                "来源 {} · 条目 {} · 前台 {}",
+                                if t.wl_source.is_empty() { "-" } else { &t.wl_source },
+                                t.wl_entries,
+                                if t.wl_foreground.is_empty() {
+                                    "(未取到)"
+                                } else {
+                                    &t.wl_foreground
+                                },
+                            )));
+                            // 下一步该干什么, 直接说, 别让玩家自己猜
+                            if t.wl_entries == 0 {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "名单还是空的，现在先听整个电脑（不会没声音）。想只对游戏生效：去左边「白名单修改」加一个游戏，或切到「单独填一份」。",
+                                    )
+                                    .color(th.hint)
+                                    .size(11.5),
+                                );
+                            } else if !t.wl_matched {
+                                ui.label(th.hint_text("把游戏切到前台，这里就会变成「命中」。"));
+                            }
+                            if !t.wl_error.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("进程信息获取提示：{}", t.wl_error))
+                                        .color(th.warn)
+                                        .size(11.5),
+                                );
+                            }
+                            if t.wl_degraded {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "按进程精确监听不可用，已降级为听整个设备（仍按前台判断）。\n游戏以管理员运行时，请也以管理员身份启动本工具。",
+                                    )
                                     .color(th.warn)
                                     .size(11.5),
-                            );
-                        }
-                        if t.wl_degraded {
-                            ui.label(
-                                egui::RichText::new(
-                                    "按进程精确监听不可用，已降级为听整个设备（仍按前台判断）。\n游戏以管理员运行时，请也以管理员身份启动本工具。",
-                                )
-                                .color(th.warn)
-                                .size(11.5),
-                            );
+                                );
+                            }
                         }
                     }
-                }
 
-                // 监听方式属于排障项, 收起, 不占版面
-                ui.add_space(SP_S);
-                egui::CollapsingHeader::new(
-                    egui::RichText::new("监听方式（默认就够用）")
-                        .size(12.0)
-                        .color(th.text_weak),
-                )
-                .id_salt("audio_wl_advanced")
-                .show(ui, |ui| {
-                    ui.add_space(SP_XS);
-                    let mut process_mode = audio.whitelist_mode.eq_ignore_ascii_case("process");
-                    if ui
-                        .checkbox(&mut process_mode, "只监听名单进程的声音（Win10 2004+）")
-                        .on_hover_text(
-                            "开 = 只收名单里那个游戏的声音，别的程序的声音根本不进采集。\n关 = 只要前台在名单里就听整个设备的声音（兼容旧系统）。",
-                        )
-                        .changed()
-                    {
-                        self.backend.update_audio_config(|a| {
-                            a.whitelist_mode = if process_mode {
-                                "process".to_string()
-                            } else {
-                                "foreground".to_string()
-                            };
-                        });
-                        dirty = true;
-                    }
-                    let mut tree = audio.whitelist_include_tree;
-                    if ui
-                        .checkbox(&mut tree, "含子进程")
-                        .on_hover_text("游戏启动器拉起的子进程（登录器/反作弊）也一起算。")
-                        .changed()
-                    {
-                        self.backend
-                            .update_audio_config(|a| a.whitelist_include_tree = tree);
-                        dirty = true;
-                    }
-                });
+                    // 监听方式属于排障项, 收起, 不占版面
+                    ui.add_space(SP_S);
+                    egui::CollapsingHeader::new(
+                        egui::RichText::new("监听方式（默认就够用）")
+                            .size(12.0)
+                            .color(th.text_weak),
+                    )
+                    .id_salt("audio_wl_advanced")
+                    .show(ui, |ui| {
+                        ui.add_space(SP_XS);
+                        let mut process_mode = audio.whitelist_mode.eq_ignore_ascii_case("process");
+                        if ui
+                            .checkbox(&mut process_mode, "只监听名单进程的声音（Win10 2004+）")
+                            .on_hover_text(
+                                "开 = 只收名单里那个游戏的声音，别的程序的声音根本不进采集。\n关 = 只要前台在名单里就听整个设备的声音（兼容旧系统）。",
+                            )
+                            .changed()
+                        {
+                            self.backend.update_audio_config(|a| {
+                                a.whitelist_mode = if process_mode {
+                                    "process".to_string()
+                                } else {
+                                    "foreground".to_string()
+                                };
+                            });
+                            dirty = true;
+                        }
+                        let mut tree = audio.whitelist_include_tree;
+                        if ui
+                            .checkbox(&mut tree, "含子进程")
+                            .on_hover_text("游戏启动器拉起的子进程（登录器/反作弊）也一起算。")
+                            .changed()
+                        {
+                            self.backend
+                                .update_audio_config(|a| a.whitelist_include_tree = tree);
+                            dirty = true;
+                        }
+                    });
+                }
             },
         );
 
@@ -1005,7 +1101,7 @@ impl SorahkGui {
         th.card(ui, Some("我的预设"), |ui| {
             if audio.presets.is_empty() {
                 ui.label(th.hint_text(
-                    "还没有自定义预设。调好上面的滑条后，在这一行起个名字保存 —— 以后一键切回来。",
+                    "还没有自定义预设。在「手感调节」里调好后，在这一行起个名字保存 —— 以后一键切回来。",
                 ));
             } else {
                 for (i, e) in audio.presets.iter().enumerate() {

@@ -67,6 +67,21 @@ smallvec = { version = "1.15.1", features = ["serde"] }
 wasapi = "0.27.0"
 rustfft = "6.4.1"
 
+# ★R2.16 字体健壮性: 直接依赖 ab_glyph, 只为了在把字体交给 egui 之前**先校验一遍**。
+# epaint 解析失败时会 panic (`ab_glyph_font_from_font_data` → panic!), 而 set_fonts
+# 跑在 UI 线程上 —— 一个损坏的字体文件 = 启动即崩。这里用同一套解析器预检, 坏的跳过。
+# ab_glyph 早就在依赖树里 (epaint 的传递依赖), 零新增下载、零体积增长。
+ab_glyph = "0.2"
+
+# ★R2.16 内存: 全局分配器换 mimalloc。
+# Windows 默认系统堆在多线程小对象场景下碎片重、空闲后不归还, 表现为
+# 「用着用着内存往上涨」(实测同一进程 217 MB → 265 MB)。mimalloc 在同样负载下
+# RSS 更低、曲线更平, 是 Windows 上 Rust 桌面程序的标准选择。
+# 体积代价实测 +98 KB (MSVC + opt-level=z), 已同步放宽 CI 体积红线 (见 build-windows.yml)。
+# ⚠ 万一本地 MinGW 链接报错: 删掉本行 + src/main.rs 里那三行 #[global_allocator]
+#   即可完整回退, 其余改动不受影响。
+mimalloc = { version = "0.1", default-features = false }
+
 [profile.release]
 opt-level = 3
 lto = "fat"

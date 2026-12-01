@@ -1,6 +1,14 @@
 // Hide console window in release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// ★R2.16 内存: 全局分配器 = mimalloc。
+///
+/// Windows 默认系统堆在多线程小对象场景下碎片重、空闲后不归还, 表现为
+/// 「用着用着内存往上涨」。mimalloc 在同样负载下 RSS 更低、曲线更平。
+/// 体积代价实测 +98 KB; 回退方式: 删掉这三行 + Cargo.toml 里的 mimalloc 依赖。
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod audio_haptics;
 /// ★R2.14 前后端分离: 后端服务门面 (与 lib.rs 同步声明)
 mod backend;

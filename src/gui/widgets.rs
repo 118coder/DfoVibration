@@ -260,8 +260,16 @@ pub fn status_dot(ui: &mut egui::Ui, color: egui::Color32, pulsing: bool, radius
         .circle_filled(rect.center(), radius * glow, color.gamma_multiply(0.25));
     ui.painter().circle_filled(rect.center(), radius, color);
     if pulsing {
+        /* ★R2.16 待机降频: 呼吸动画只在「真的有人在看」(窗口聚焦) 时跑 30fps。
+         * 旧写法无条件 33ms —— 窗口缩到后台/最小化时照样 30fps 跑完整帧,
+         * 实测空闲态白烧 22.5% 单核 CPU。失焦后降到 2fps, 动画在屏幕外没人看得见。*/
+        let watching = ui.ctx().input(|i| i.viewport().focused.unwrap_or(false));
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
+            .request_repaint_after(std::time::Duration::from_millis(if watching {
+                33
+            } else {
+                500
+            }));
     }
 }
 

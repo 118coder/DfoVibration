@@ -58,16 +58,16 @@ macro_rules! audio_check {
 }
 
 impl SorahkGui {
-    /// ★ 智能模式卡片: A 经典 / B 智能增强 / C 事件模式 一键切换 + 滑条 + 实时反馈。
+    /// ★R2.16b 模式卡（首屏精简版）: 只留 A/B/C 三档 + 一句话说明。
+    ///
+    /// 旧版这里一上来就摊 4 个滑杆 + 一大段小字, 新用户根本不知道该看哪。
+    /// 现在参数全部收进「更多设置 → 模式参数」, 按当前模式只显示用得上的那几项。
     /// 纯算法, 无模型。A 模式 (smart_enabled=false) 输出与旧版逐字节一致。
-    /// ★C 模式轮: 增加 C 选项 (B 下一代: 事件颗粒度 + 纯算法 BGM 筛选) 与 C 专属
-    /// 滑条; B 的强度/持续时间滑条语义不变 (C 内部先跑 B 核心)。
     fn audio_smart_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
-        tele: &Option<AudioTelemetry>,
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
         use crate::state::audio_state::{
@@ -81,48 +81,95 @@ impl SorahkGui {
             mode == AUDIO_ALGO_B,
             mode == AUDIO_ALGO_C,
         );
-        th.card(ui, Some("智能模式（A 经典 · B 智能增强 · C 事件模式）"), |ui| {
-            ui.label(th.hint_text(
-                "A = 原手感。B = 纯算法判断声音远近与高低：近的更猛更脆、收得快；远的更轻、拖尾长。C = B 的下一代：再拆出「一记一记」的事件，纯算法压低 BGM 背景（锁定后压持续声、规律鼓点中压、技能音宽带逃逸），换曲/静音快速重收敛。全部不装模型、不联网。",
-            ));
+        th.card(ui, Some("震动模式"), |ui| {
+            let one_liner = if is_a {
+                "原手感：声音怎么响，手柄就怎么震。想细调在「更多设置」里。"
+            } else if is_b {
+                "智能：近的声音更猛更脆、收得快；远的更轻、拖尾长。"
+            } else {
+                "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
+            };
+            ui.label(th.hint_text(one_liner));
             ui.add_space(SP_S);
             ui.horizontal(|ui| {
-                let a = ui.selectable_label(is_a, "A 经典模式（原手感，逐字节不变）");
+                let a = ui.selectable_label(is_a, "A 经典（原手感）").on_hover_text(
+                    "和老版本一模一样的手感：不判断远近高低，声音直接映射成震动。\n这一档没有专属参数，想调手感请用「更多设置 → 手感调节」。",
+                );
                 if a.clicked() && !is_a {
                     self.backend.set_audio_algorithm_mode(AUDIO_ALGO_A);
                     dirty = true;
                 }
-                let b = ui.selectable_label(is_b, "B AI 智能模式（远近高低自适应）");
+                let b = ui.selectable_label(is_b, "B 智能（远近高低）").on_hover_text(
+                    "纯算法判断声音远近与高低：近的更猛更脆、收得快；远的更轻、拖尾长。\n专属参数在「更多设置 → 模式参数」。不装模型、不联网。",
+                );
                 if b.clicked() && !is_b {
                     self.backend.set_audio_algorithm_mode(AUDIO_ALGO_B);
                     dirty = true;
                 }
-                let c = ui.selectable_label(is_c, "C 事件模式（BGM 筛选 + 事件包络）");
+                let c = ui.selectable_label(is_c, "C 事件（BGM+事件）").on_hover_text(
+                    "B 的下一代：再拆出「一记一记」的事件，纯算法压低 BGM 背景。\n专属参数在「更多设置 → 模式参数」。不装模型、不联网。",
+                );
                 if c.clicked() && !is_c {
                     self.backend.set_audio_algorithm_mode(AUDIO_ALGO_C);
                     dirty = true;
                 }
             });
-            ui.add_space(SP_XS);
-            if !is_c {
-                let mut smart = audio.smart_enabled;
-                let changed = check_row(
-                    ui,
-                    th,
-                    &mut smart,
-                    "AI 智能增强开关（与上方 A/B 等价）",
-                    "关 = A 经典；开 = B 智能",
-                    "这个开关和上面的 A/B 是同一个设置。关掉后输出和老版本完全一样，可以放心来回对比。",
-                );
-                if changed {
-                    self.backend.set_audio_algorithm_mode(if smart {
-                        AUDIO_ALGO_B
-                    } else {
-                        AUDIO_ALGO_A
-                    });
-                    dirty = true;
-                }
+            /* 首屏只留一行状态: 运行/等待一句话, 详细判定在下面「实时监测」卡片,
+             * 详细参数在「更多设置 → 模式参数」。 */
+            if let Some(t) = tele {
+                let line = if is_c {
+                    let music_txt = match t.c_music_state {
+                        MUSIC_LOCK => "BGM 锁定",
+                        MUSIC_UNKNOWN => "过渡中",
+                        _ => "未锁定",
+                    };
+                    format!(
+                        "运行中 · {}（置信 {:.2}）{}",
+                        music_txt,
+                        t.c_conf,
+                        if t.c_degraded { " · 已降级到 B" } else { "" }
+                    )
+                } else if t.smart_active {
+                    format!("运行中 · 左/右马达 {:.0}% / {:.0}%", t.level_l * 100.0, t.level_r * 100.0)
+                } else {
+                    "运行中 · 智能层未参与输出".to_string()
+                };
+                ui.label(th.hint_text(line));
             }
+        });
+        dirty
+    }
+
+    /// ★R2.16b 模式专属参数（收进「更多设置」）: 按当前模式只显示用得上的滑杆。
+    ///
+    /// - A 经典 = 没有专属参数, 只给一句人话, 不再白占版面
+    /// - B 智能 = 智能增强强度 / 持续时间影响
+    /// - C 事件 = B 的两项 + 事件层增强 / BGM 节奏抑制
+    /// 参数语义与写入路径完全不变（仍走 audio_slider! → backend）。
+    fn audio_mode_params_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        th: &Theme,
+        audio: &crate::config::AudioHapticsConfig,
+        tele: &Option<AudioTelemetry>,
+    ) -> bool {
+        use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
+        use crate::state::audio_state::{
+            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_C,
+        };
+        let mut dirty = false;
+        let mode =
+            resolve_algorithm_mode(audio.audio_algorithm_mode.as_deref(), audio.smart_enabled);
+
+        th.card(ui, Some("模式参数（当前模式专属）"), |ui| {
+            if mode == AUDIO_ALGO_A {
+                ui.label(th.hint_text(
+                    "A 经典模式没有专属参数 —— 声音怎么响就怎么震。想调整体手感请用上面的「手感调节」。",
+                ));
+                return;
+            }
+
+            // B、C 共用的两项
             split_cols(ui, 2, SP_L, |ui, i| {
                 if i == 0 {
                     dirty |= audio_slider!(self, ui, th, audio, smart_strength_pct, 0..=100u32, 5.0, "%",
@@ -138,7 +185,11 @@ impl SorahkGui {
                     );
                 }
             });
-            if is_c {
+
+            // C 专属两项: 只有切到 C 才出现
+            if mode == AUDIO_ALGO_C {
+                ui.add_space(SP_S);
+                group_head(ui, th, "C 事件模式专属");
                 split_cols(ui, 2, SP_L, |ui, i| {
                     if i == 0 {
                         dirty |= audio_slider!(self, ui, th, audio, c_upgrade_pct, 0..=100u32, 5.0, "%",
@@ -155,8 +206,10 @@ impl SorahkGui {
                     }
                 });
             }
-            if let Some(t) = tele {
-                if is_c {
+
+            /* 详细实时判定也收进来: 想看的人才看, 首屏不再堆两行技术数字 */
+            if mode == AUDIO_ALGO_C {
+                if let Some(t) = tele {
                     let music_txt = match t.c_music_state {
                         MUSIC_LOCK => "BGM 锁定",
                         MUSIC_UNKNOWN => "过渡中",
@@ -167,27 +220,15 @@ impl SorahkGui {
                         3 => "收尾",
                         _ => "空闲",
                     };
-                    let line = format!(
+                    ui.add_space(SP_S);
+                    ui.label(th.hint_text(format!(
                         "C 实时：{}（置信 {:.2}） · 节拍锁 {} · 事件 {}{}",
                         music_txt,
                         t.c_conf,
                         if t.c_beat_lock { "✓" } else { "—" },
                         evt_txt,
-                        if t.c_degraded { " · ⚠ 已降级到 B" } else { "" }
-                    );
-                    ui.label(th.hint_text(line));
-                }
-                if t.smart_active {
-                    use crate::audio_haptics::smart::{distance_label, pitch_label};
-                    let line = format!(
-                        "实时判定：距离 {}（{:.2}） · 音高 {}（{:.2}） · 预计持续 {:.0} ms · 左/右马达 {:.0}% / {:.0}%",
-                        distance_label(t.smart_proximity), t.smart_proximity,
-                        pitch_label(t.smart_pitch), t.smart_pitch,
-                        t.smart_duration_ms, t.level_l * 100.0, t.level_r * 100.0
-                    );
-                    ui.label(th.hint_text(line));
-                } else if !is_c {
-                    ui.label(th.hint_text("当前 A 经典模式 / 静音中 —— 智能层未参与输出。"));
+                        if t.c_degraded { " · 已降级到 B" } else { "" }
+                    )));
                 }
             }
         });
@@ -249,30 +290,50 @@ impl SorahkGui {
         let calib = self.backend.snapshot().audio.calib_result;
         let tele: Option<AudioTelemetry> = self.backend.audio_telemetry();
 
+        /* ★R2.16b 分级排版 (用户拍板): 首屏只留 5 块 ——
+         *   总开关 / A·B·C 模式 / 白名单开关 / 预设宫格 / 实时监测。
+         * 其余 (模式参数、预设管理、手感调节、屏蔽、高级、说明) 全部收进
+         * 一个「更多设置」折叠区, 默认收起。折叠状态由 egui 按 id_salt 记忆,
+         * 不额外存字段; 所有写入路径与引擎逻辑零改动。 */
         // ① 开不开
         self.audio_hero(ui, &th, &tele, status, enabled);
-        // ①.5 AI 智能增强 (A 经典 / B 智能) + 实时远近高低反馈
-        self.audio_smart_card(ui, &th, &audio, &tele);
+        // ② 模式 (精简: 三档 + 一句话 + 一行状态)
+        self.audio_smart_card(ui, &th, &audio);
+        // 校准建议条 (有建议才出现, 属于"下一步该干什么", 留首屏)
         self.audio_calib_strip(ui, &th, calib);
-        // ② 听谁的声音（白名单）: 决定"这个功能对哪个游戏生效", 排在预设之前
+        // ③ 听谁的声音（白名单开关）: 决定"这个功能对哪个游戏生效"
         self.audio_whitelist_card(ui, &th, &audio, &tele);
-        // ③ 什么场景
+        // ④ 预设宫格
         self.audio_presets_card(ui, &th, &audio);
-        // ④ 预设管理 (我的预设 / 备份分享) 紧跟宫格, 并排两块
-        split_cols(ui, 2, SP_L, |ui, i| {
-            if i == 0 {
-                self.audio_user_presets_card(ui, &th, &audio);
-            } else {
-                self.audio_backup_card(ui, &th, &audio);
-            }
-        });
-        // ⑤ 现在震得怎么样
+        // ⑤ 实时监测
         self.audio_monitor_card(ui, &th, &tele, enabled, &audio);
-        // ⑥ 细调 → ⑦ 屏蔽 → ⑧ 高级 → ⑨ 说明
-        self.audio_tuning_card(ui, &th, &audio);
-        self.audio_mask_card(ui, &th, &audio);
-        self.audio_advanced_card(ui, &th, &audio);
-        self.audio_notes_card(ui, &th);
+
+        ui.add_space(SP_M);
+        egui::CollapsingHeader::new(
+            egui::RichText::new("更多设置").size(14.0).color(th.heading),
+        )
+        .id_salt("audio_more_settings")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.add_space(SP_S);
+            // 模式专属参数 (A 无 / B 两项 / C 四项)
+            self.audio_mode_params_card(ui, &th, &audio, &tele);
+            ui.add_space(SP_M);
+            // 预设管理: 我的预设 / 备份分享, 并排两块
+            split_cols(ui, 2, SP_L, |ui, i| {
+                if i == 0 {
+                    self.audio_user_presets_card(ui, &th, &audio);
+                } else {
+                    self.audio_backup_card(ui, &th, &audio);
+                }
+            });
+            ui.add_space(SP_M);
+            // 手感调节 → 屏蔽 → 高级 → 说明
+            self.audio_tuning_card(ui, &th, &audio);
+            self.audio_mask_card(ui, &th, &audio);
+            self.audio_advanced_card(ui, &th, &audio);
+            self.audio_notes_card(ui, &th);
+        });
 
         let _ = ctx; // 状态点呼吸动画已负责请求重绘
     }

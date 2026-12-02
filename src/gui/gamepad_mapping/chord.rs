@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn test_chord_mapping_indexes_only_multi_button() {
-        /* Appconfig::default() 自带 1 条 Q→Q 映射 —— 按触发键名定位期望, 不写死下标 */
+        /* ★R2.19d 起 AppConfig::default() 不再自带 Q→Q；下面只按新增的触发键定位 */
         let c = config_with(&[
             "GAMEPAD_045E_A",    // 单键槽位映射 → 不算组合键
             "GAMEPAD_045E_RB+X", // 组合键
@@ -897,7 +897,10 @@ mod tests {
         assert!(idx.contains(&idx_of("GAMEPAD_045E_Y+LT")));
         assert!(!idx.contains(&idx_of("GAMEPAD_045E_A")));
         assert!(!idx.contains(&idx_of("LCTRL+NUMPAD2")));
-        assert!(!idx.contains(&idx_of("Q")), "默认映射不是组合键");
+        assert!(
+            !c.mappings.iter().any(|m| m.trigger_key == "Q"),
+            "R2.19d 起出厂默认不得自带 Q→Q 映射"
+        );
     }
 
     /// ★R2.12: 部分重叠**不再拒绝** —— 共享修饰键的一族组合是核心用法;

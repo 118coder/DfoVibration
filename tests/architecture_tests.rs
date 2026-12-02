@@ -337,3 +337,42 @@ fn lite_shares_full_audio_haptics_engine() {
         "预设宫格必须按当前模式分表：A 经典六档 / B·C 三档"
     );
 }
+
+/// ── 7: 首次启动必须是干净的「无」状态 ──────────────────────────────────
+/// 病历: 旧版 `AppConfig::default()` 自带 Q→Q 连发映射 + 一个空的「默认」预设，
+/// 新用户第一次启动就在按 Q 时自动连发。这里同时钉住运行时默认值、源码出厂块
+/// 与仓库里的示例 Config.toml，防止哪天又顺手把出厂映射写回去。
+#[test]
+fn first_run_has_no_turbo_mapping_or_preset() {
+    let cfg = sorahk::config::AppConfig::default();
+    assert!(
+        cfg.mappings.is_empty(),
+        "首次启动不得自带任何连发映射（历史故障：Q→Q）"
+    );
+    assert!(
+        cfg.presets.is_empty() && cfg.current_preset.is_empty(),
+        "首次启动不得预置/选中连发预设"
+    );
+    assert!(
+        !cfg.mappings.iter().any(|m| m.turbo_enabled),
+        "首次启动不得存在已开启的连发"
+    );
+
+    let config_rs = fs::read_to_string(src_dir().join("config.rs")).unwrap();
+    let default_impl = config_rs
+        .split("impl Default for AppConfig")
+        .nth(1)
+        .unwrap()
+        .split("\n}")
+        .next()
+        .unwrap();
+    assert!(default_impl.contains("mappings: Vec::new()"));
+    assert!(default_impl.contains("presets: Vec::new()"));
+    assert!(
+        !default_impl.contains("trigger_key: \"Q\""),
+        "出厂默认块不得再写死 Q→Q 映射"
+    );
+
+    let sample = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Config.toml")).unwrap();
+    assert!(!sample.contains("[[mappings]]") && !sample.contains("[[presets]]"));
+}

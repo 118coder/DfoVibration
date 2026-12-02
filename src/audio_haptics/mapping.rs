@@ -313,15 +313,16 @@ pub const PRESETS: &[Preset] = &[
     },
 ];
 
-/// ★R2.19c A 经典模式内置预设 —— R2.19 之前那份六档，**名字与参数原样保留**。
+/// ★R2.19c A 经典模式内置预设 —— R2.19 之前那份六档，**参数原样保留**。
 ///
 /// Owner 只要求精简 B/C 智能模式的预设；经典模式是被误伤的。这里的数值逐字段
 /// 抄自 R2.19 之前的 `PRESETS`，不要跟着 B/C 的改名/精简调整。
+/// ★R2.19d 按 Owner 要求只改标签：首档「人声清晰」→「音效清晰」，参数一字不动。
 /// 顺序即经典模式宫格的展示顺序，第一项 = 经典模式推荐档。
 pub const CLASSIC_PRESETS: &[Preset] = &[
     Preset {
-        name: "人声清晰",
-        // v24.61 实测最佳档: 只跟人声频段, BGM/环境音几乎不进。
+        name: "音效清晰",
+        // v24.61 实测最佳档: 只跟人声频段, BGM/环境音几乎不进 (R2.19d 仅改名)。
         master_gain_pct: 72,
         low_gain_pct: 100,
         high_gain_pct: 100,
@@ -485,15 +486,17 @@ pub fn is_protected_preset(name: &str) -> bool {
 /// 这几档在 A 经典模式里仍然完整存在（见 `CLASSIC_PRESETS`）。
 pub const RETIRED_PRESETS: &[&str] = &["轻柔细腻", "游戏强劲", "低频沉浸"];
 
-/// ★R2.19 旧预设名 → 现行名（配置迁移用）。
+/// ★R2.19 旧预设名 → 现行名（B/C 智能模式配置迁移用）。
 ///
 /// 只改**标签**，不动任何参数 —— 用户配置里的数值是他当时听到的手感，
 /// 改名不该把声音一起改掉。返回 `None` = 该名字在 B/C 智能模式没有对应档
 /// （轻柔细腻/游戏强劲/低频沉浸只在 A 经典表里存在），由调用方落成"自定义"。
 /// 左列是**旧名**，只在这里出现一次用于识别；B/C 界面/文档一律用新名。
+/// R2.19d 起「人声清晰」「音效清晰」都归入 B/C 的「清晰音效」：前者是 R2.19 前
+/// 的经典名，后者是 R2.19d 的经典新名，切到 B/C 时都要落到同一档。
 pub fn migrate_preset_name(old: &str) -> Option<&'static str> {
     match old {
-        "人声清晰" => Some("清晰音效"),
+        "人声清晰" | "音效清晰" => Some("清晰音效"),
         "全频强劲" => Some("全频强烈"),
         "测试版(全0)" => Some("测试全0"),
         "清晰音效" | "全频强烈" | "测试全0" => Some(preset_by_name(old)?.name),
@@ -504,8 +507,9 @@ pub fn migrate_preset_name(old: &str) -> Option<&'static str> {
 /// 按当前震动模式迁移配置里的预设**标签**（纯字符串操作，不依赖 config 类型 ——
 /// `config.rs` 必须保持叶子模块，不能反向引用本模块）。
 ///
-/// - A 经典：把 R2.19 的三档新名还原成经典表里的原名（参数完全相同），
-///   经典表本来就有的档名一律不动。
+/// - A 经典：把 R2.19 的三档新名还原成经典表里的名字（参数完全相同），
+///   R2.19 前的「人声清晰」与 R2.19d 起的「音效清晰」是同一档，统一落成新名；
+///   经典表本来就有的其他档名一律不动。
 /// - B/C 智能：旧名 → 新名；被精简掉的档落成「自定义」（参数不动）。
 ///
 /// 只改标签、不动参数：用户听到的手感不该因为改名而变。
@@ -515,7 +519,8 @@ pub fn migrate_preset_label(label: &mut String, mode: u8) {
     let cur = label.clone();
     if mode == AUDIO_ALGO_A {
         let classic = match cur.as_str() {
-            "清晰音效" => Some("人声清晰"),
+            // R2.19 误迁来的 B/C 名，以及 R2.19 前的经典旧名，都统一到 R2.19d 新名。
+            "清晰音效" | "人声清晰" => Some("音效清晰"),
             "全频强烈" => Some("全频强劲"),
             "测试全0" => Some("测试版(全0)"),
             _ => None,
@@ -615,6 +620,7 @@ mod tests {
         assert_eq!(z.master_gain_pct, 0, "全0档总强度必须为 0");
         // 旧名迁移: 改名 → 对应新名; 已下线的档 → None (调用方落成"自定义")
         assert_eq!(migrate_preset_name("人声清晰"), Some("清晰音效"));
+        assert_eq!(migrate_preset_name("音效清晰"), Some("清晰音效"));
         assert_eq!(migrate_preset_name("全频强劲"), Some("全频强烈"));
         assert_eq!(migrate_preset_name("测试版(全0)"), Some("测试全0"));
         assert_eq!(migrate_preset_name("清晰音效"), Some("清晰音效"));
@@ -628,7 +634,11 @@ mod tests {
         assert_eq!(presets_for_mode(AUDIO_ALGO_A).len(), 6);
         assert_eq!(presets_for_mode(AUDIO_ALGO_B).len(), 3);
         assert_eq!(presets_for_mode(AUDIO_ALGO_C).len(), 3);
-        for name in ["人声清晰", "轻柔细腻", "游戏强劲", "低频沉浸", "全频强劲", "测试版(全0)"] {
+        assert_eq!(
+            CLASSIC_PRESETS[0].name, "音效清晰",
+            "R2.19d Owner 要求经典推荐档改名；参数不变"
+        );
+        for name in ["音效清晰", "轻柔细腻", "游戏强劲", "低频沉浸", "全频强劲", "测试版(全0)"] {
             assert!(
                 CLASSIC_PRESETS.iter().any(|p| p.name == name),
                 "经典档 {name} 必须存在"
@@ -647,26 +657,29 @@ mod tests {
     #[test]
     fn preset_label_migration_is_mode_scoped() {
         use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_B};
-        // A 经典：R2.19 改过的名字还原为经典名（参数一致）
-        for (new, old) in [
-            ("清晰音效", "人声清晰"),
+        // A 经典：R2.19 改过的名字还原为经典名；首档统一到 R2.19d 的「音效清晰」
+        for (from, to) in [
+            ("清晰音效", "音效清晰"),
+            ("人声清晰", "音效清晰"),
             ("全频强烈", "全频强劲"),
             ("测试全0", "测试版(全0)"),
         ] {
-            let mut label = new.to_string();
+            let mut label = from.to_string();
             migrate_preset_label(&mut label, AUDIO_ALGO_A);
-            assert_eq!(label, old);
+            assert_eq!(label, to);
         }
         // A 经典：原本的经典档名与自建名一律不动
-        for keep in ["轻柔细腻", "游戏强劲", "低频沉浸", "我的手感"] {
+        for keep in ["音效清晰", "轻柔细腻", "游戏强劲", "低频沉浸", "我的手感"] {
             let mut label = keep.to_string();
             migrate_preset_label(&mut label, AUDIO_ALGO_A);
             assert_eq!(label, keep);
         }
         // B/C：旧名迁到新名；被精简的档落成自定义
-        let mut label = "人声清晰".to_string();
-        migrate_preset_label(&mut label, AUDIO_ALGO_B);
-        assert_eq!(label, "清晰音效");
+        for old in ["人声清晰", "音效清晰"] {
+            let mut label = old.to_string();
+            migrate_preset_label(&mut label, AUDIO_ALGO_B);
+            assert_eq!(label, "清晰音效", "A 档名切到 B/C 必须落到同一档");
+        }
         let mut label = "低频沉浸".to_string();
         migrate_preset_label(&mut label, AUDIO_ALGO_B);
         assert_eq!(label, "自定义");

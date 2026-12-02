@@ -72,7 +72,8 @@ src/
 ├── lite_main.rs         简版 bin 入口 (只调 sorahk::lite::run)
 ├── lite.rs              简版装配: 两个引擎线程 / 更新 / LiteTray / 开窗；不装任何输入钩子
 ├── lite_tray.rs         ★R2.19b 简版专用托盘: 直接持 Arc<AppState>，不读全局态、无连发暂停项
-├── config.rs            AppConfig·KeyMapping·VibrationConfig·ACT 梯度·持久化 (serde 字段=冻结契约)
+├── config.rs            AppConfig·KeyMapping·VibrationConfig·ACT 梯度·持久化 (serde 字段=冻结契约；
+│                        ★R2.19d 出厂默认 mappings/presets 均为空，不再预置 Q→Q 连发)
 ├── state/               AppState 运行态 (一把 Arc 被全部线程共享; OnceLock 全局单例)
 │   ├── mod.rs           结构体(122字段)+new+reload+访问器+注入保险+全局单例
 │   ├── types.rs         共享类型字典 (EventDispatcher/InputEvent/LiveHidState…) pub use 再导出
@@ -90,7 +91,8 @@ src/
 ├── audio_haptics/       音频震动引擎 (完整版/Lite 两个 bin 编同一份源码，算法同源)
 │   ├── mod.rs           WASAPI 环回采集/解码 + 引擎循环 + 占空比保护
 │   ├── dsp.rs           频带电平跟随 / 噪声底 / 内容三分类 + A·B·C 融合
-│   ├── mapping.rs       ★R2.19c 预设分表: PRESETS(B/C 三档) / CLASSIC_PRESETS(A 六档) / presets_for_mode
+│   ├── mapping.rs       ★R2.19d 预设分表: PRESETS(B/C 三档) / CLASSIC_PRESETS(A 六档，
+│   │                    首档「音效清晰」) / presets_for_mode / 模式感知标签迁移
 │   ├── smart.rs         B 智能空间层
 │   └── c_mode.rs        C 事件层 (含 BGM 筛选)
 ├── keyboard.rs          WH_KEYBOARD_LL 钩子 + WorkerPool (实现 EventDispatcher → SendInput)

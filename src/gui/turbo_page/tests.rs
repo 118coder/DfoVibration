@@ -197,7 +197,7 @@ mod sequence_apply_tests {
             lock_enabled: false,
             note: String::new(),
         });
-        /* ⚠ AppConfig::default() 自带 1 条 Q→Q 映射 —— 按触发键定位, 不写死下标 */
+        /* R2.19d 起出厂默认无映射；仍按触发键定位，避免以后默认值再变时下标漂移 */
         let idx = config
             .mappings
             .iter()

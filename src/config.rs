@@ -2098,23 +2098,10 @@ impl Default for AppConfig {
             update: UpdateConfig::default(),
             vib_edition_asked: false,
             switch_key: String::new(),
-            mappings: vec![KeyMapping {
-                release_targets: Default::default(),
-                sequence_text: String::new(),
-                trigger_key: "Q".to_string(),
-                target_keys: SmallVec::from_vec(vec!["Q".to_string()]),
-                interval: None,
-                event_duration: None,
-                turbo_enabled: true,
-                move_speed: 10,
-                double_tap_enabled: false,
-                double_tap_gap_ms: default_double_tap_gap_ms(),
-                run_enabled: false,
-                run_threshold: 80,
-                run_recheck: true,
-                lock_enabled: false,
-                note: String::new(),
-            }],
+            /* ★R2.19d: 首次启动 = 干净的「无」状态。旧版出厂自带 Q→Q 连发映射，
+             * 新用户一开软件就在按 Q 时自动连发，与"默认无预设/无映射"相悖。
+             * 已有 Config.toml 的用户不受影响（load_from_file 原样读取）。 */
+            mappings: Vec::new(),
             universal_macros: Vec::new(),
             input_timeout: default_input_timeout(),
             interval: default_interval(),
@@ -2128,11 +2115,9 @@ impl Default for AppConfig {
             rawinput_capture_mode: default_capture_mode(),
             xinput_capture_mode: default_xinput_capture_mode(),
             device_api_preferences: HashMap::new(),
-            presets: vec![Preset {
-                name: "默认".to_string(),
-                mappings: Vec::new(),
-                switch_key: String::new(),
-            }],
+            /* 连发预设表同样从空开始；UI 的「(无)」选项与空表已完整支持。
+             * 用户第一次点「保存预设」才创建条目，不再预置一个"默认"空预设。 */
+            presets: Vec::new(),
             current_preset: String::new(),
             vibration: VibrationConfig::default(),
             vibration_presets: default_vibration_presets(),

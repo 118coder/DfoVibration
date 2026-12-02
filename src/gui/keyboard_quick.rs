@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn apply_pending_changes_batches() {
         let mut cfg = AppConfig::default();
-        cfg.mappings.clear(); // 出厂默认自带 Q→Q, 清空后按已知顺序构造
+        cfg.mappings.clear(); // 从确定的空表开始构造（R2.19d 起出厂默认本就为空）
         cfg.mappings.push(km("S"));
         cfg.mappings.push(km("D"));
 

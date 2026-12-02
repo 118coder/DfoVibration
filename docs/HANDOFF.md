@@ -17,8 +17,12 @@
 - **文档**：`ADR-0005` 修订工程基础设施一节；`docs/design/lite-ui.md` 截图命令改为
   `build-windows.yml` → `task=shots`。CHANGELOG / HANDOFF 历史段落保留原样（历史档案）。
 - **本地校验**：362 行 / 289 行有效配置，结构、触发、权限、关键行为、活文档引用、目录唯一性全过。
-- **待验证**：推送到 main 后确认新 workflow 被 GitHub 正确解析、test + build 两个 job 全绿；
-  手动 dispatch 的 shots / release 分支逻辑按需再验。未改 `APP_VERSION`（仍 R2.19）、未动 Release。
+- **已验证**：推送到 main 触发 run `46894438438` —— **success**。GitHub 侧 workflows API
+  只剩 1 个文件（`build-windows.yml`）；四个 job 分派完全符合设计：`测试门禁` success、
+  `出测试包` success、`发版` skipped、`导出 UI 截图` skipped。测试 16 套件 **1086 passed / 0 failed**
+  （与整合前一致，没有因为合并丢测试）；artifact `DfoVibration-Sorahk_R2.19.exe` 正常上传。
+  手动 dispatch 的 shots / release 分支未实跑（if 条件与 tag 校验已静态核对）。
+  未改 `APP_VERSION`（仍 R2.19）、未动 Release。
 
 ## 2026-12-02：R2.19 正式发版（PR #33 已合并 / tag 已打 / Release 已发布）
 

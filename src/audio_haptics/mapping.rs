@@ -230,11 +230,11 @@ pub struct Preset {
     pub vocal_high_hz: u32,
 }
 
-/// 全部内置预设 (顺序即 UI 展示顺序; 第一项 = 默认推荐档)。
+/// ★R2.19c B/C 智能模式内置预设 (顺序即 UI 展示顺序; 第一项 = 默认推荐档)。
 ///
-/// ★R2.19 精简为三档 (Owner 决定, 精简版与经典版统一): 只保留
-/// 「清晰音效」「全频强烈」「测试全0」。原来那几档 (轻柔细腻/游戏强劲/低频沉浸)
-/// 的调参对象是旧引擎, 与 B/C 智能模式的参数体系对不上, 一并下线。
+/// ★R2.19 精简为三档: 只保留「清晰音效」「全频强烈」「测试全0」。
+/// ★R2.19c 修正: 精简**只适用于 B/C 智能模式**；A 经典模式仍用下面那份
+/// 六档原始预设（见 `CLASSIC_PRESETS`），名字与参数一个都没动。
 /// 末尾「测试全0」= 总强度 0% (引擎在跑但完全不震), 排障用。
 pub const PRESETS: &[Preset] = &[
     Preset {
@@ -313,21 +313,184 @@ pub const PRESETS: &[Preset] = &[
     },
 ];
 
-/// 受保护的内置预设名 (不允许被自定义保存覆盖/删除; 全部内置名都受保护 ——
-/// 内置预设永远在代码里, 想改手感请另存新名字)。
-pub fn is_protected_preset(name: &str) -> bool {
-    PRESETS.iter().any(|p| p.name == name)
+/// ★R2.19c A 经典模式内置预设 —— R2.19 之前那份六档，**名字与参数原样保留**。
+///
+/// Owner 只要求精简 B/C 智能模式的预设；经典模式是被误伤的。这里的数值逐字段
+/// 抄自 R2.19 之前的 `PRESETS`，不要跟着 B/C 的改名/精简调整。
+/// 顺序即经典模式宫格的展示顺序，第一项 = 经典模式推荐档。
+pub const CLASSIC_PRESETS: &[Preset] = &[
+    Preset {
+        name: "人声清晰",
+        // v24.61 实测最佳档: 只跟人声频段, BGM/环境音几乎不进。
+        master_gain_pct: 72,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
+        punch_pct: 123,
+        mask_threshold: 260,
+        adaptive_threshold: true,
+        auto_profile: false,
+        music_mask_pct: 40,
+        quiet_mask: true,
+        rhythm_pct: 0,
+        texture_pct: 30,
+        attack_pct: 38,
+        release_pct: 12,
+        dead_zone_pct: 5,
+        map_max: 4200,
+        dual_motor: false,
+        vocal_only: true,
+        bass_high_hz: 520,
+        vocal_low_hz: 650,
+        vocal_high_hz: 3600,
+    },
+    Preset {
+        name: "轻柔细腻",
+        // 强扩张曲线 + 微颤纹理, 轻声内容也有细腻反馈。
+        master_gain_pct: 52,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
+        punch_pct: 146,
+        mask_threshold: 340,
+        adaptive_threshold: true,
+        auto_profile: true,
+        music_mask_pct: 40,
+        quiet_mask: true,
+        rhythm_pct: 30,
+        texture_pct: 50,
+        attack_pct: 24,
+        release_pct: 8,
+        dead_zone_pct: 6,
+        map_max: 4800,
+        dual_motor: false,
+        vocal_only: true,
+        bass_high_hz: 480,
+        vocal_low_hz: 700,
+        vocal_high_hz: 3300,
+    },
+    Preset {
+        name: "游戏强劲",
+        // 打击感档: 阈值/满量程/曲线/频带来自用户实机调校；屏蔽层全开。
+        master_gain_pct: 67,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
+        punch_pct: 82,
+        mask_threshold: 400,
+        adaptive_threshold: true,
+        auto_profile: true,
+        music_mask_pct: 60,
+        quiet_mask: true,
+        rhythm_pct: 66,
+        texture_pct: 20,
+        attack_pct: 75,
+        release_pct: 10,
+        dead_zone_pct: 4,
+        map_max: 6000,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 750,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    },
+    Preset {
+        name: "低频沉浸",
+        // 双马达主低频, 看电影/大场面用。
+        master_gain_pct: 86,
+        low_gain_pct: 120,
+        high_gain_pct: 80,
+        punch_pct: 104,
+        mask_threshold: 220,
+        adaptive_threshold: true,
+        auto_profile: false,
+        music_mask_pct: 20,
+        quiet_mask: true,
+        rhythm_pct: 80,
+        texture_pct: 10,
+        attack_pct: 46,
+        release_pct: 16,
+        dead_zone_pct: 4,
+        map_max: 5200,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 640,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4000,
+    },
+    Preset {
+        name: "全频强劲",
+        // 不做任何屏蔽, 所有声音直接跟 (AudioVibration 裸手感)。
+        master_gain_pct: 100,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
+        punch_pct: 82,
+        mask_threshold: 180,
+        adaptive_threshold: false,
+        auto_profile: false,
+        music_mask_pct: 0,
+        quiet_mask: false,
+        rhythm_pct: 0,
+        texture_pct: 0,
+        attack_pct: 58,
+        release_pct: 22,
+        dead_zone_pct: 4,
+        map_max: 6000,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 700,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    },
+    Preset {
+        name: "测试版(全0)",
+        // 总强度 0% → 引擎在跑但完全不震 (排障用)。
+        master_gain_pct: 0,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
+        punch_pct: 123,
+        mask_threshold: 260,
+        adaptive_threshold: true,
+        auto_profile: false,
+        music_mask_pct: 40,
+        quiet_mask: true,
+        rhythm_pct: 0,
+        texture_pct: 30,
+        attack_pct: 38,
+        release_pct: 12,
+        dead_zone_pct: 5,
+        map_max: 4200,
+        dual_motor: false,
+        vocal_only: true,
+        bass_high_hz: 520,
+        vocal_low_hz: 650,
+        vocal_high_hz: 3600,
+    },
+];
+
+/// 按当前震动模式取内置预设表：A 经典 = 六档原版；B/C 智能 = 三档精简版。
+pub fn presets_for_mode(mode: u8) -> &'static [Preset] {
+    use crate::state::audio_state::AUDIO_ALGO_A;
+    if mode == AUDIO_ALGO_A {
+        CLASSIC_PRESETS
+    } else {
+        PRESETS
+    }
 }
 
-/// ★R2.19 精简掉的内置档名（配置迁移时落成"自定义"，参数原样保留）。
+/// 受保护的内置预设名 (不允许被自定义保存覆盖/删除; 两张表的全部内置名都受保护 ——
+/// 内置预设永远在代码里, 想改手感请另存新名字)。
+pub fn is_protected_preset(name: &str) -> bool {
+    preset_by_name(name).is_some()
+}
+
+/// ★R2.19 从 B/C 精简掉的内置档名（B/C 配置迁移时落成"自定义"，参数原样保留）。
+/// 这几档在 A 经典模式里仍然完整存在（见 `CLASSIC_PRESETS`）。
 pub const RETIRED_PRESETS: &[&str] = &["轻柔细腻", "游戏强劲", "低频沉浸"];
 
 /// ★R2.19 旧预设名 → 现行名（配置迁移用）。
 ///
 /// 只改**标签**，不动任何参数 —— 用户配置里的数值是他当时听到的手感，
-/// 改名不该把声音一起改掉。返回 `None` = 名字已失效且没有对应档
-/// （原来的轻柔细腻/游戏强劲/低频沉浸），由调用方落成"自定义"。
-/// 左列是**旧名**，只在这里出现一次用于识别；界面/文档一律用新名。
+/// 改名不该把声音一起改掉。返回 `None` = 该名字在 B/C 智能模式没有对应档
+/// （轻柔细腻/游戏强劲/低频沉浸只在 A 经典表里存在），由调用方落成"自定义"。
+/// 左列是**旧名**，只在这里出现一次用于识别；B/C 界面/文档一律用新名。
 pub fn migrate_preset_name(old: &str) -> Option<&'static str> {
     match old {
         "人声清晰" => Some("清晰音效"),
@@ -338,24 +501,44 @@ pub fn migrate_preset_name(old: &str) -> Option<&'static str> {
     }
 }
 
-/// 把配置里的预设**标签**迁移到现行名（纯字符串操作，不依赖 config 类型 ——
+/// 按当前震动模式迁移配置里的预设**标签**（纯字符串操作，不依赖 config 类型 ——
 /// `config.rs` 必须保持叶子模块，不能反向引用本模块）。
+///
+/// - A 经典：把 R2.19 的三档新名还原成经典表里的原名（参数完全相同），
+///   经典表本来就有的档名一律不动。
+/// - B/C 智能：旧名 → 新名；被精简掉的档落成「自定义」（参数不动）。
 ///
 /// 只改标签、不动参数：用户听到的手感不该因为改名而变。
 /// 调用点 = 两个装配根（`main.rs` / `src/lite.rs`）载入配置之后。
-pub fn migrate_preset_label(label: &mut String) {
+pub fn migrate_preset_label(label: &mut String, mode: u8) {
+    use crate::state::audio_state::AUDIO_ALGO_A;
     let cur = label.clone();
+    if mode == AUDIO_ALGO_A {
+        let classic = match cur.as_str() {
+            "清晰音效" => Some("人声清晰"),
+            "全频强烈" => Some("全频强劲"),
+            "测试全0" => Some("测试版(全0)"),
+            _ => None,
+        };
+        if let Some(old) = classic {
+            *label = old.to_string();
+        }
+        return;
+    }
     if let Some(new_name) = migrate_preset_name(&cur) {
         *label = new_name.to_string();
     } else if RETIRED_PRESETS.contains(&cur.as_str()) {
-        /* 只对"确定是已下线的内置档"改名；用户自己的预设名必须原样保留 */
+        /* 只对"B/C 已下线的内置档"改名；用户自己的预设名必须原样保留 */
         *label = "自定义".to_string();
     }
 }
 
-/// 按名字取预设 (找不到 → None)。
+/// 按名字取预设 (找不到 → None)。两张表都查：B/C 三档在前，A 经典六档在后。
 pub fn preset_by_name(name: &str) -> Option<&'static Preset> {
-    PRESETS.iter().find(|p| p.name == name)
+    PRESETS
+        .iter()
+        .chain(CLASSIC_PRESETS.iter())
+        .find(|p| p.name == name)
 }
 
 #[cfg(test)]
@@ -436,5 +619,56 @@ mod tests {
         assert_eq!(migrate_preset_name("测试版(全0)"), Some("测试全0"));
         assert_eq!(migrate_preset_name("清晰音效"), Some("清晰音效"));
         assert_eq!(migrate_preset_name("游戏强劲"), None);
+    }
+
+    #[test]
+    fn classic_mode_keeps_all_six_presets() {
+        use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C};
+        assert_eq!(CLASSIC_PRESETS.len(), 6, "A 经典模式不删预设");
+        assert_eq!(presets_for_mode(AUDIO_ALGO_A).len(), 6);
+        assert_eq!(presets_for_mode(AUDIO_ALGO_B).len(), 3);
+        assert_eq!(presets_for_mode(AUDIO_ALGO_C).len(), 3);
+        for name in ["人声清晰", "轻柔细腻", "游戏强劲", "低频沉浸", "全频强劲", "测试版(全0)"] {
+            assert!(
+                CLASSIC_PRESETS.iter().any(|p| p.name == name),
+                "经典档 {name} 必须存在"
+            );
+            assert!(is_protected_preset(name), "经典档 {name} 必须受保护");
+        }
+        // R2.19 前的实测档参数逐字段保留（防止以后跟 B/C 改名一起漂移）
+        let g = preset_by_name("游戏强劲").expect("经典打击档存在");
+        assert_eq!(g.mask_threshold, 400);
+        assert_eq!(g.map_max, 6000);
+        assert!(g.adaptive_threshold && g.auto_profile);
+        let z = preset_by_name("测试版(全0)").expect("经典全0档存在");
+        assert_eq!(z.master_gain_pct, 0);
+    }
+
+    #[test]
+    fn preset_label_migration_is_mode_scoped() {
+        use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_B};
+        // A 经典：R2.19 改过的名字还原为经典名（参数一致）
+        for (new, old) in [
+            ("清晰音效", "人声清晰"),
+            ("全频强烈", "全频强劲"),
+            ("测试全0", "测试版(全0)"),
+        ] {
+            let mut label = new.to_string();
+            migrate_preset_label(&mut label, AUDIO_ALGO_A);
+            assert_eq!(label, old);
+        }
+        // A 经典：原本的经典档名与自建名一律不动
+        for keep in ["轻柔细腻", "游戏强劲", "低频沉浸", "我的手感"] {
+            let mut label = keep.to_string();
+            migrate_preset_label(&mut label, AUDIO_ALGO_A);
+            assert_eq!(label, keep);
+        }
+        // B/C：旧名迁到新名；被精简的档落成自定义
+        let mut label = "人声清晰".to_string();
+        migrate_preset_label(&mut label, AUDIO_ALGO_B);
+        assert_eq!(label, "清晰音效");
+        let mut label = "低频沉浸".to_string();
+        migrate_preset_label(&mut label, AUDIO_ALGO_B);
+        assert_eq!(label, "自定义");
     }
 }

@@ -276,3 +276,64 @@ fn lite_tray_is_independent_from_full_tray() {
         "Lite 托盘恢复窗口与 ViewportBuilder 必须共用同一个窗口标题常量"
     );
 }
+
+/// ── 6: Lite 与完整版共用同一套音频震动算法 ──────────────────────────────
+/// 音频震动是两条线程接力：`audio_haptics::spawn` 采集/ DSP 写原子量，
+/// `vibration::run` 每 15ms 写 XInput。两个装配根必须都起、顺序一致；
+/// `gui/lite` 只能调用主版卡片，不准另写一份 DSP/映射，避免"界面像、手感不像"。
+#[test]
+fn lite_shares_full_audio_haptics_engine() {
+    let full = fs::read_to_string(src_dir().join("main.rs")).unwrap();
+    let lite = fs::read_to_string(src_dir().join("lite.rs")).unwrap();
+    for needle in ["vibration::run(", "audio_haptics::spawn("] {
+        assert!(
+            full.contains(needle) && lite.contains(needle),
+            "两个装配根都必须启动 {needle}"
+        );
+    }
+    // 只看 run() 之后的真正装配代码，文件头的 //! 文档与 /* */ 注释里也提到了线程名
+    let full_code = full.split("fn run(").nth(1).unwrap_or(&full);
+    let lite_code = lite.split("fn run(").nth(1).unwrap_or(&lite);
+    let full_vib = full_code.find("vibration::run(").unwrap();
+    let full_audio = full_code.find("audio_haptics::spawn(").unwrap();
+    let lite_vib = lite_code.find("vibration::run(").unwrap();
+    let lite_audio = lite_code.find("audio_haptics::spawn(").unwrap();
+    assert!(
+        (full_vib < full_audio) == (lite_vib < lite_audio),
+        "两个装配根的震动/音频线程启动顺序必须一致"
+    );
+
+    let mut lite_gui = Vec::new();
+    collect_rs(&src_dir().join("gui/lite"), &mut lite_gui);
+    for f in lite_gui {
+        let text = fs::read_to_string(&f).unwrap();
+        for forbidden in ["dsp::", "EngineParams", "SmartEnhancer", "fn engine_loop"] {
+            assert!(
+                !text.contains(forbidden),
+                "{} 不得自带音频算法 ({forbidden})，必须复用主版引擎",
+                f.display()
+            );
+        }
+    }
+
+    let lite_audio_page = fs::read_to_string(src_dir().join("gui/lite/audio.rs")).unwrap();
+    for card in [
+        "audio_hero(",
+        "audio_smart_card(",
+        "audio_presets_card(",
+        "audio_monitor_card(",
+        "audio_mode_params_card(",
+        "audio_tuning_card(",
+    ] {
+        assert!(
+            lite_audio_page.contains(card),
+            "Lite 音频页必须复用主版卡片 {card}"
+        );
+    }
+
+    let page = fs::read_to_string(src_dir().join("gui/audio_page.rs")).unwrap();
+    assert!(
+        page.contains("presets_for_mode("),
+        "预设宫格必须按当前模式分表：A 经典六档 / B·C 三档"
+    );
+}

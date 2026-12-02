@@ -76,11 +76,16 @@ pub fn run() -> anyhow::Result<()> {
         Err(e) => return show_error(&format!("Failed to load configuration: {e}")),
     };
 
-    /* ★R2.19 预设更名/精简的标签迁移 (只改名字, 不动参数) —— 与完整版同一份。 */
-    crate::audio_haptics::mapping::migrate_preset_label(&mut config.audio_haptics.preset);
-
-    // ★R2.19 简版默认 B（智能增强）；与无头截图共用同一份规则
+    // ★R2.19 简版默认 B（智能增强）；与无头截图共用同一份规则。
+    // 必须先定模式再迁标签：A 经典要还原原名，B/C 才用三档新名。
     apply_lite_defaults(&mut config);
+
+    /* ★R2.19c 预设标签按模式迁移 (只改名字, 不动参数) —— 与完整版同一份。 */
+    let mode = crate::state::audio_state::resolve_algorithm_mode(
+        config.audio_haptics.audio_algorithm_mode.as_deref(),
+        config.audio_haptics.smart_enabled,
+    );
+    crate::audio_haptics::mapping::migrate_preset_label(&mut config.audio_haptics.preset, mode);
 
     let (language, always_on_top) = (config.language, config.always_on_top);
 
@@ -91,9 +96,10 @@ pub fn run() -> anyhow::Result<()> {
         }
     };
 
-    /* 两个线程缺一不可（见文件头）。少了 vibration::run 就是"界面在动、手柄不震"。 */
-    crate::audio_haptics::spawn(state.clone());
+    /* 两个线程缺一不可（见文件头）。少了 vibration::run 就是"界面在动、手柄不震"。
+     * 顺序与完整版 main.rs 保持一致：先起写出线程，再起采集线程。 */
     crate::vibration::run(state.clone());
+    crate::audio_haptics::spawn(state.clone());
 
     /* ★R2.19b 简版专用托盘 (与完整版分流):
      * 老代码复用完整版托盘模块（crate::tray），而那份实现依赖键盘钩子注册的全局 AppState ——

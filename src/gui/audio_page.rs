@@ -107,6 +107,14 @@ impl SorahkGui {
                     _ => AUDIO_ALGO_C,
                 };
                 self.backend.set_audio_algorithm_mode(next);
+                /* ★R2.19c: 切模式时同步预设标签 —— 从 B/C 切回 A 要能选中经典档，
+                 * 否则宫格会显示"当前：清晰音效"却一个都没勾上（要重启才恢复）。 */
+                let _ = self.backend.update_config(crate::ui_api::Commit::Save, |c| {
+                    crate::audio_haptics::mapping::migrate_preset_label(
+                        &mut c.audio_haptics.preset,
+                        next,
+                    );
+                });
                 dirty = true;
             }
 
@@ -496,7 +504,7 @@ impl SorahkGui {
         applied
     }
 
-    /// ④ 预设宫格: 6 个场景平铺, 选中有描边 + 勾, 推荐档有星标。
+    /// ④ 预设宫格: A 经典 6 档 / B·C 3 档, 选中有描边 + 勾, 推荐档有星标。
     pub(super) fn audio_presets_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -504,7 +512,13 @@ impl SorahkGui {
         audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
         let current = audio.preset.clone();
-        let presets = self.backend.audio_builtin_presets();
+        /* ★R2.19c: 预设按当前震动模式分表 —— A 经典六档原样、B/C 智能三档精简。
+         * 简版复用本卡片，所以两版自动一致，不需要在 gui/lite 里另画一份。 */
+        let mode = crate::state::audio_state::resolve_algorithm_mode(
+            audio.audio_algorithm_mode.as_deref(),
+            audio.smart_enabled,
+        );
+        let presets = crate::audio_haptics::mapping::presets_for_mode(mode);
         let mut clicked: Option<&'static str> = None;
 
         th.card_with_actions(
@@ -514,14 +528,15 @@ impl SorahkGui {
                 th.badge(ui, &format!("当前：{current}"), th.accent_text, th.accent_soft);
             },
             |ui| {
-                ui.label(th.hint_text(
-                    "先点一个场景就能用。想按口味微调，到「手感调节」里拖滑条。实测推荐「清晰音效」——打游戏、看剧情都合适。",
-                ));
+                ui.label(th.hint_text(format!(
+                    "先点一个场景就能用。想按口味微调，到「手感调节」里拖滑条。实测推荐「{}」——打游戏、看剧情都合适。",
+                    presets[0].name
+                )));
                 ui.add_space(SP_M);
 
                 let total = ui.available_width();
                 let gap = SP_S;
-                // ★R2.19 只剩 3 档: 宽屏一行 3 个, 窄屏 2 列; 描述一行放得下, 不再断词
+                // A 经典 6 档 / B·C 3 档: 宽屏一行 3 个, 窄屏 2 列; 描述一行放得下
                 let cols = if total >= 640.0 {
                     3
                 } else {
@@ -1296,10 +1311,13 @@ impl SorahkGui {
             hairline(ui, th);
             ui.add_space(SP_S);
 
+            let recommended = self.recommended_preset_name();
             ui.horizontal(|ui| {
                 if ui
                     .add(th.secondary_button("还原默认"))
-                    .on_hover_text("清空我的全部自定义预设，并回到推荐档「清晰音效」")
+                    .on_hover_text(format!(
+                        "清空我的全部自定义预设，并回到推荐档「{recommended}」"
+                    ))
                     .clicked()
                 {
                     let _ = self
@@ -1309,7 +1327,8 @@ impl SorahkGui {
                         });
                     self.audio_user_sel = 0;
                     self.audio_apply_first_preset();
-                    self.audio_export_msg = Some("已清空自定义预设，回到「清晰音效」".to_string());
+                    self.audio_export_msg =
+                        Some(format!("已清空自定义预设，回到「{recommended}」"));
                     dirty = true;
                 }
                 ui.label(th.hint_text("会清空「我的预设」，引擎参数回到推荐档"));
@@ -1328,9 +1347,21 @@ impl SorahkGui {
         dirty
     }
 
-    /// 还原默认: 应用第一档内置预设 (推荐档), 避免借用冲突单独抽出。
+    /// 当前震动模式的推荐档名：A 经典 = 「人声清晰」，B/C = 「清晰音效」。
+    fn recommended_preset_name(&self) -> &'static str {
+        self.backend.with_config(|c| {
+            let a = &c.audio_haptics;
+            let mode = crate::state::audio_state::resolve_algorithm_mode(
+                a.audio_algorithm_mode.as_deref(),
+                a.smart_enabled,
+            );
+            crate::audio_haptics::mapping::presets_for_mode(mode)[0].name
+        })
+    }
+
+    /// 还原默认: 应用当前模式的第一档内置预设 (推荐档), 避免借用冲突单独抽出。
     fn audio_apply_first_preset(&mut self) {
-        let name = self.backend.audio_builtin_presets()[0].name;
+        let name = self.recommended_preset_name();
         self.apply_audio_preset(name);
     }
 }
@@ -1556,9 +1587,15 @@ pub(super) fn preset_tile(
 /// 预设名 → (场景一句话, 手感一句话)。宫格用短的, 悬停出长的。
 pub(super) fn preset_copy(name: &str) -> (&'static str, &'static str) {
     match name {
-        // ★R2.19: 内置预设精简为三档, 文案跟着名字走 (「清晰音效」= 中频清楚, 不是"只跟人声")
+        // ★R2.19c: B/C 三档（「清晰音效」= 中频清楚，不是"只跟人声"）
         "清晰音效" => ("打游戏 / 看剧情（推荐）", "人声与技能音效清楚，轰鸣和 BGM 压低"),
         "全频强烈" => ("要最猛的裸手感", "所有声音都直接震，不加筛选"),
+        // ★R2.19c: A 经典六档 —— 保留 R2.19 之前的原始文案
+        "人声清晰" => ("打游戏 / 看剧情（实测最佳）", "只跟人声频段，杂音不理"),
+        "轻柔细腻" => ("轻声内容（实测次佳）", "细腻微颤，轻声也有反馈"),
+        "游戏强劲" => ("打击感拉满", "招招猛震，压制背景音乐"),
+        "低频沉浸" => ("看电影 / 大场面", "爆炸低音，轰隆感拉满"),
+        "全频强劲" => ("要最猛的裸手感", "所有声音都直接震"),
         _ => ("排障用", "总强度 0%：引擎在跑但不震，用来确认其它环节"),
     }
 }

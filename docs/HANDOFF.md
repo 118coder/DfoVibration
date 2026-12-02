@@ -1,6 +1,27 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
-## 2026-12-02：R2.19b Lite 托盘独立化（本地已改，未 push / 未云端构建）
+## 2026-12-02：R2.19c 预设按震动模式分表（本地已改，未 push / 未云端构建）
+
+- **用户反馈**：R2.19 把预设精简成三档时把 A 经典模式的其他档也删了；Owner 的
+  要求只是改 B/C 模式。同时要求确认 Lite 的音频震动算法与完整版没有差距。
+- **改动**：
+  - `mapping.rs` 新增 `CLASSIC_PRESETS`（六档原名+原参数，逐字段抄自 R2.19 之前），
+    `PRESETS` 三档只服务 B/C；`presets_for_mode()` 是唯一选表入口。
+  - 预设宫格按当前模式显示 6/3 档；主版与 Lite 共用同一张卡片，自动同步。
+  - 标签迁移模式感知（`migrate_preset_label(label, mode)`），切模式时同步迁移；
+    两个装配根共用；Lite 先 `apply_lite_defaults` 再迁移（仍默认 B）。
+  - Lite 线程启动顺序对齐完整版（先 `vibration::run`，再 `audio_haptics::spawn`）。
+- **算法核对结论**：两个 bin 编同一份 `audio_haptics/**` + `vibration/**` 源码，
+  GUI 卡片同源，状态构造相同；唯一差异是 Lite 首次运行默认 B、完整版默认 A，
+  属于产品默认而非算法差异。新增架构守卫
+  `lite_shares_full_audio_haptics_engine` + 预设分表单测。
+- **决策记录**：`docs/adr/ADR-0007-预设按震动模式分表.md`。
+- **未做**：未改 APP_VERSION、未 push、未云端构建、未打 tag/Release。
+  本机无 Rust 工具链，按约定不下载，需云端跑测试与 release 构建。
+- **下一步**：用户确认后 push 当前分支触发 build-windows，下载产物实机验证：
+  A 经典六档齐全、B/C 三档、切模式后预设选中态正确。
+
+## 2026-12-02：R2.19b Lite 托盘独立化（已推送并云端构建通过）
 
 - **用户反馈**：Lite 版点「最小化到托盘」后窗口消失且无法恢复，看起来像直接关闭。
 - **根因**：R2.19 的 Lite 复用了完整版 `src/tray.rs`；完整版托盘 `TrayIcon::new()`
@@ -15,11 +36,11 @@
   - `src/lib.rs`：新增 `pub mod lite_tray;`；完整版 `tray.rs` / `main.rs` 未改。
   - `tests/architecture_tests.rs`：新增 `lite_tray_is_independent_from_full_tray` 守卫。
   - 决策记录：`docs/adr/ADR-0006-Lite托盘独立于完整版.md`。
-- **未做**：未改 `APP_VERSION`（仍 R2.19）、未打 tag/Release、未 push、未云端构建。
-  本机无 Rust 工具链，按约定不下载，需云端跑 `cargo test --profile iter --tests` 与
-  `cargo build --release` 验证。
-- **下一步**：用户确认后 push 分支触发 build-windows，下载新 Artifacts 实机点
+- **后续已做**（补录）：push 到远端分支 `fix/r2.19b-lite-tray-independent`，
+  云端 run 46861721299 全绿；产物已下载到
+  `CI产物_R2.19b_Lite托盘独立_20261202/`，待用户实机点
   「✕ → 最小化到托盘 → 托盘右键显示窗口 / 关于 / 退出」三条路径。
+- **未做**：未改 `APP_VERSION`（仍 R2.19）、未打 tag/Release、未合并 main。
 
 ## 2026-11-24：R2.15 正式发布准备（用户已授权 PR、合并与 Release）
 

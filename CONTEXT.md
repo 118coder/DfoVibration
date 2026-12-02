@@ -87,6 +87,12 @@ src/
 ├── vibration/           震动引擎
 │   ├── mod.rs           引擎线程循环 run() / push_event / tick / SHM 布局 / send_vibration
 │   └── params.rs        ★P_* 槽位常量 + config↔槽位双向映射宏表 (单一事实源)
+├── audio_haptics/       音频震动引擎 (完整版/Lite 两个 bin 编同一份源码，算法同源)
+│   ├── mod.rs           WASAPI 环回采集/解码 + 引擎循环 + 占空比保护
+│   ├── dsp.rs           频带电平跟随 / 噪声底 / 内容三分类 + A·B·C 融合
+│   ├── mapping.rs       ★R2.19c 预设分表: PRESETS(B/C 三档) / CLASSIC_PRESETS(A 六档) / presets_for_mode
+│   ├── smart.rs         B 智能空间层
+│   └── c_mode.rs        C 事件层 (含 BGM 筛选)
 ├── keyboard.rs          WH_KEYBOARD_LL 钩子 + WorkerPool (实现 EventDispatcher → SendInput)
 ├── mouse.rs             WH_MOUSE_LL 钩子
 ├── input_manager.rs     设备线程编排 (xinput_thread + rawinput_thread)

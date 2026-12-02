@@ -94,4 +94,5 @@ cargo run --profile iter -- --headless-lite-shots=shots --headless-size=1000x760
 （整页 1000×2400，因为这两档的内容远在一屏之外）× 明暗两套。
 渲染入口与真机是同一段代码（`SorahkGui::lite_frame`），截图即真相。
 
-CI 上手动跑：`.github/workflows/ui-shots.yml`（workflow_dispatch），产物名 `lite-ui-shots`。
+CI 上手动跑：`.github/workflows/build-windows.yml` → Run workflow → `task=shots`
+（workflow_dispatch），产物名 `lite-ui-shots`。

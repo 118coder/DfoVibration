@@ -1,35 +1,109 @@
 name: build-windows
 
-# 云端构筑 (用户决策 2026-11-09; MSVC 宿主直构, 与 ci.yml 同配方 —— PR #10/#11 全绿)。
-# ⚠ 云端产物 = MSVC 工具链构建 (功能等价); 本地交付仍以 MinGW 为准 (中文路径铁律不动)。
+# ============================================================================
+# 云端唯一工作流（★R2.19 整合 2026-12-02）
+# ----------------------------------------------------------------------------
+# 原来 6 个工作流职责重叠、维护分散，整合为本文件一个入口、四个 job 按场景分派：
+#   test    —— 测试门禁（PR / push / 手动都会跑）
+#   build   —— 出测试包 artifact（push 分支 / 手动 build）
+#   shots   —— 导出 Lite UI 截图（仅手动 shots）
+#   release —— 打 R2.x tag 发版（tag push / 手动 release）
 #
-# ★v24.60 单变体 (用户拍板): 音频震动引擎改为纯算法内嵌 (无 YAMNet/MRX 模型,
-# 无 tract-onnx), 三变体 (embedded/mod/slim) 合并为单 exe, 无需下载任何模型。
+# 设计要点（长期维护）：
+#   1. 工具链 / 缓存 key / 编译参数只在此文件出现一次，不再四处同步；
+#   2. workflow 级权限 contents: read，只有 release job 提权 contents: write，
+#      所以日常 CI / PR 永远拿不到发布权限；
+#   3. 版本号唯一来源 = src/update/mod.rs 的 APP_VERSION（与「关于」/更新检查同口径）；
+#   4. 云端产物 = MSVC 工具链构建（功能等价）；本地交付仍以 MinGW 为准（中文路径铁律）；
+#   5. 发行包 opt-level=z + fat LTO / 1 CGU / strip / unwind；体积红线 11 MB 是上限非目标。
 #
-# ★R2.12 (优化 1): 三件事
-#   ① Rust 编译缓存 (cargo 注册表 + target), 冷启动 5~8 分钟 → 增量 1~2 分钟;
-#   ② 产物名不再写死多处: 版本号从 src/update/mod.rs 的 APP_VERSION 单点读取;
-#   ③ release 构建前先跑一遍完整测试 —— 改坏代码在合并前就被挡住, 不用等发版才发现。
+# 手动触发（Actions 页 → build-windows → Run workflow）：
+#   task=build    出测试包（默认）
+#   task=test     只跑测试
+#   task=shots    出 UI 截图
+#   task=release  发版，需同时填 tag（与 APP_VERSION 一致）；dry_run 默认 true 只构建不发布
+# ============================================================================
 
 on:
-  push: # 任意分支触发；正式产物统一执行完整测试与原生体积守卫
+  pull_request:
+  push:
+    # 分支 push 出测试包；tag push 发版。两者用 github.ref_type 在 job 里分开。
+    branches: ['**']
+    tags:
+      - 'R[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
+    inputs:
+      task:
+        description: '要跑的任务 build=测试包 / test=只测试 / shots=界面截图 / release=发版'
+        required: true
+        type: choice
+        default: build
+        options:
+          - build
+          - test
+          - shots
+          - release
+      tag:
+        description: '发版 tag（task=release 时填，须与 APP_VERSION 一致，如 R2.19）'
+        required: false
+        type: string
+      dry_run:
+        description: 'release 只构建不发布（默认开，验证工作流用）'
+        required: false
+        type: boolean
+        default: true
+      shots_args:
+        description: '截图额外参数（默认明暗两套）'
+        required: false
+        type: string
+        default: '--headless-themes=dark,light'
+
+# 默认只读；只有 release job 需要写权限，在 job 级单独提权。
+permissions:
+  contents: read
 
 env:
-  RUSTUP_TOOLCHAIN: "1.96.0"
-  CARGO_HTTP_TIMEOUT: "120"
-  # 需要强制清空编译缓存时改这个值 (它是缓存 key 的一部分)
-  RUST_CACHE_VERSION: "v1"
+  RUSTUP_TOOLCHAIN: '1.96.0'
+  CARGO_HTTP_TIMEOUT: '120'
+  CARGO_TERM_COLOR: always
+  # 统一缓存 key —— 三个 job 共用同一份编译缓存（原来四个文件各写各的，重复编译）
+  RUST_CACHE_VERSION: 'v1'
 
 jobs:
+  # --------------------------------------------------------------------------
+  # ① 测试门禁：所有场景都跑，是 build / shots / release 的前置。
+  # 环境敏感测试跳过（真实注入/钩子需交互桌面，runner 上必然假失败）。
+  # --------------------------------------------------------------------------
+  test:
+    name: 测试门禁
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 缓存 cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.RUST_CACHE_VERSION }}
+      - name: 安装固定工具链
+        run: rustup toolchain install 1.96.0
+      - name: 全量测试
+        run: cargo test --profile iter --tests --no-fail-fast -- --skip poller_captures_synthesized_keys --skip stuck_key
+
+  # --------------------------------------------------------------------------
+  # ② 出测试包：push 分支或手动 build；PR 不出包，tag 交给 release。
+  # --------------------------------------------------------------------------
   build:
+    name: 出测试包
+    needs: test
+    if: >-
+      (github.event_name == 'push' && github.ref_type != 'tag') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'build')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      # 版本号单一来源: APP_VERSION (与「关于」框/更新检查同口径)
-      # 注意: 步骤名里不能出现「冒号+空格」, 否则整个 workflow 解析失败 (startup failure)
-      - name: Resolve version from APP_VERSION
+      # 版本号单点读取；步骤名里不要出现「冒号+空格」，否则 workflow 解析失败。
+      - name: 从 APP_VERSION 解析版本
         shell: pwsh
         run: |
           $m = Select-String -Path "src/update/mod.rs" -Pattern 'APP_VERSION:\s*&str\s*=\s*"([^"]+)"'
@@ -39,25 +113,20 @@ jobs:
           "SORAHK_EXE=DfoVibration-Sorahk_$ver.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "resolved version = $ver"
 
-      - name: Cache cargo registry + target
+      - name: 缓存 cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ env.RUST_CACHE_VERSION }}
-
-      - name: Install pinned toolchain (MSVC host, 与 ci.yml 同配方)
+      - name: 安装固定工具链
         run: rustup toolchain install 1.96.0
 
-      - name: Run full test suite (构建前挡坏代码)
-        run: cargo test --profile iter --tests --no-fail-fast -- --skip poller_captures_synthesized_keys --skip stuck_key
-
-      # 正式单文件发行包采用原生 z 优化；Cargo.toml 默认 opt-level=3 不变。
-      # 保留 fat LTO / 1 CGU / strip / unwind、FFT SIMD 与完整功能/字体。
-      - name: Build (release)
+      # 正式包用 opt-level=z；Cargo.toml 默认 opt-level=3 不变
+      - name: 构建 release
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: z
         run: cargo build --release --locked
 
-      - name: Rename artifact + verify size + SHA256
+      - name: 改名 + 体积守卫 + SHA256
         shell: pwsh
         run: |
           $name = $env:SORAHK_EXE
@@ -68,14 +137,9 @@ jobs:
           "$hash  $name" | Set-Content "target/release/SHA256SUMS.txt" -Encoding utf8NoBOM
           "version=$env:SORAHK_VER bytes=$size sha256=$hash commit=$env:GITHUB_SHA opt-level=z" | Set-Content "target/release/build-info.txt" -Encoding utf8NoBOM
           Get-Content "target/release/build-info.txt"
-          # ★R2.16: 体积红线 10 MB → 11 MB。
-          # 起因: 全局分配器换 mimalloc 后实测 10,007,552 B (+98 KB), 撞旧阈值。
-          # 用户决策 (2026-12-01): 体积略增可接受, 优先保证轻量运行 (内存/CPU 占用)。
-          # 注意这是"上限"不是"目标" —— 当前约 10.01 MB, 留 ~1 MB 余量给后续改动。
           if ($size -ge 11000000) { throw "EXE exceeds byte limit: $size (must be < 11000000)" }
 
-          # ★R2.17 简版 (Lite) —— 同一个 build 出的第二个 bin, 一起改名留档,
-          # 方便 release.yml 出问题时手工组装 Lite 包。
+          # 简版是同一个 build 的第二个 bin，一起改名留档
           $liteName = "DfoVibration-Lite_$($env:SORAHK_VER).exe"
           Rename-Item "target/release/sorahk-lite.exe" $liteName
           $liteSize = (Get-Item "target/release/$liteName").Length
@@ -85,7 +149,7 @@ jobs:
           Get-Content "target/release/build-info-lite.txt"
           if ($liteSize -ge 11000000) { throw "Lite EXE exceeds byte limit: $liteSize (must be < 11000000)" }
 
-      - name: Upload artifact
+      - name: 上传测试包
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.SORAHK_EXE }}
@@ -95,3 +159,204 @@ jobs:
             target/release/SHA256SUMS.txt
             target/release/build-info.txt
             target/release/build-info-lite.txt
+
+  # --------------------------------------------------------------------------
+  # ③ 界面截图：只在手动 shots 时跑。
+  # 走项目自带无头渲染（src/gui/headless.rs），与真机同一段代码，截图即真相。
+  # --------------------------------------------------------------------------
+  shots:
+    name: 导出 UI 截图
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'shots'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 缓存 cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.RUST_CACHE_VERSION }}
+      - name: 安装固定工具链
+        run: rustup toolchain install 1.96.0
+
+      # iter profile 跳过 fat-LTO / 单 CGU，只为出图，不追求体积
+      - name: 构建 iter
+        run: cargo build --profile iter --locked
+      - name: 渲染 Lite 截图
+        shell: pwsh
+        run: |
+          $exe = "target/iter/sorahk.exe"
+          if (-not (Test-Path $exe)) { throw "binary not found: $exe" }
+          $extra = "${{ github.event.inputs.shots_args }}"
+          if ([string]::IsNullOrWhiteSpace($extra)) { $extra = "--headless-themes=dark,light" }
+          $argList = @('--headless-lite-shots=shots','--headless-size=1000x760') +
+                     $extra.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+          Write-Host "run: $exe $($argList -join ' ')"
+          # GUI 子系统程序直接调用拿不到可靠退出码，用 -Wait 取真实值；成功判据是「图出全了」
+          $p = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru -NoNewWindow
+          Write-Host "exit code = $($p.ExitCode)"
+          $pngs = @(Get-ChildItem shots -Filter *.png -ErrorAction SilentlyContinue)
+          if ($pngs.Count -lt 1) { throw "no PNG produced (exit $($p.ExitCode))" }
+          Write-Host "produced $($pngs.Count) PNG"
+          $pngs | Format-Table Name, Length
+      - name: 上传截图
+        uses: actions/upload-artifact@v4
+        with:
+          name: lite-ui-shots
+          path: shots/
+
+  # --------------------------------------------------------------------------
+  # ④ 发版：推 R2.x tag 或手动 release。只有这个 job 提 contents: write。
+  # 有 docs/release/notes/<ver>.md 就自动发布；没有则留 draft 等人写说明。
+  # --------------------------------------------------------------------------
+  release:
+    name: 发版
+    needs: test
+    if: >-
+      github.ref_type == 'tag' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'release')
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    env:
+      CARGO: cargo
+      RUST_BACKTRACE: 1
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 解析并校验版本
+        shell: bash
+        run: |
+          app_version="$(grep -m1 -E '^pub const APP_VERSION: &str = "[^"]+"' src/update/mod.rs | sed -E 's/.*= "([^"]+)".*/\1/')"
+          if [ -z "$app_version" ]; then
+            echo "Failed to extract APP_VERSION from src/update/mod.rs" >&2
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ github.event.inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if [ -z "$tag" ]; then
+            echo "发版需要 tag（手动触发请填 tag 参数）" >&2
+            exit 1
+          fi
+          echo "tag=$tag  APP_VERSION=$app_version"
+          if [ "$tag" != "$app_version" ]; then
+            echo "version mismatch: tag=$tag  APP_VERSION=$app_version" >&2
+            exit 1
+          fi
+          echo "VER=$app_version" >> "$GITHUB_ENV"
+
+      - name: 安装固定工具链
+        run: rustup toolchain install 1.96.0
+      - name: 缓存 cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.RUST_CACHE_VERSION }}
+      - name: 全量测试
+        run: cargo test --profile iter --tests --no-fail-fast -- --skip poller_captures_synthesized_keys --skip stuck_key
+
+      - name: 构建 release
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        run: cargo build --release --locked
+
+      - name: 组装发行包
+        shell: pwsh
+        run: |
+          $ver = $env:VER
+          $exe = "DfoVibration-Sorahk_$ver.exe"
+          $liteExe = "DfoVibration-Lite_$ver.exe"
+          New-Item -ItemType Directory -Force -Path pkg, pkg-lite, dist | Out-Null
+
+          # 完整版
+          Copy-Item "target/release/sorahk.exe" "pkg/$exe"
+          $bytes = (Get-Item "pkg/$exe").Length
+          $sha = (Get-FileHash "pkg/$exe" -Algorithm SHA256).Hash.ToLower()
+          Write-Host "exe = $bytes bytes, sha256 = $sha"
+          if ($bytes -ge 11000000) { throw "EXE exceeds byte limit: $bytes (must be < 11000000)" }
+          "$sha  $exe" | Out-File "pkg/SHA256SUMS.txt" -Encoding utf8
+          "version=$ver bytes=$bytes sha256=$sha commit=$($env:GITHUB_SHA) opt-level=z" |
+            Out-File "pkg/build-info.txt" -Encoding utf8
+          $tpl = Get-Content "docs/release/使用说明模板.txt" -Raw -Encoding utf8
+          $run = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
+          $tpl = $tpl.Replace("{{VER}}", $ver).Replace("{{SHA}}", $env:GITHUB_SHA).Replace("{{RUN}}", $run).Replace("{{BYTES}}", "$bytes").Replace("{{SHA256}}", $sha)
+          $tpl | Out-File "pkg/使用说明.txt" -Encoding utf8 -NoNewline
+          Push-Location pkg
+          7z a -tzip -mx=9 "..\DfoVibration-Sorahk_$ver.zip" * | Out-Null
+          Pop-Location
+          if ($LASTEXITCODE -ne 0) { throw "7z failed (main)" }
+
+          # 简版
+          Copy-Item "target/release/sorahk-lite.exe" "pkg-lite/$liteExe"
+          $liteBytes = (Get-Item "pkg-lite/$liteExe").Length
+          $liteSha = (Get-FileHash "pkg-lite/$liteExe" -Algorithm SHA256).Hash.ToLower()
+          Write-Host "lite exe = $liteBytes bytes, sha256 = $liteSha"
+          if ($liteBytes -ge 11000000) { throw "Lite EXE exceeds byte limit: $liteBytes (must be < 11000000)" }
+          "$liteSha  $liteExe" | Out-File "pkg-lite/SHA256SUMS.txt" -Encoding utf8
+          "version=$ver edition=lite bytes=$liteBytes sha256=$liteSha commit=$($env:GITHUB_SHA) opt-level=z" |
+            Out-File "pkg-lite/build-info.txt" -Encoding utf8
+          $tplLite = Get-Content "docs/release/使用说明模板_Lite.txt" -Raw -Encoding utf8
+          $tplLite = $tplLite.Replace("{{VER}}", $ver).Replace("{{SHA}}", $env:GITHUB_SHA).Replace("{{RUN}}", $run).Replace("{{BYTES}}", "$liteBytes").Replace("{{SHA256}}", $liteSha)
+          $tplLite | Out-File "pkg-lite/使用说明.txt" -Encoding utf8 -NoNewline
+          Push-Location pkg-lite
+          7z a -tzip -mx=9 "..\DfoVibration-Lite_$ver.zip" * | Out-Null
+          Pop-Location
+          if ($LASTEXITCODE -ne 0) { throw "7z failed (lite)" }
+
+          # 外置摘要（zip + exe，两版共 4 行）
+          $zip = "DfoVibration-Sorahk_$ver.zip"
+          $zipLite = "DfoVibration-Lite_$ver.zip"
+          $zipSha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $zipLiteSha = (Get-FileHash $zipLite -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$zipSha  $zip",
+            "$sha  $exe",
+            "$zipLiteSha  $zipLite",
+            "$liteSha  $liteExe"
+          ) | Out-File "dist/SHA256SUMS.txt" -Encoding utf8
+          Get-Content "dist/SHA256SUMS.txt"
+          "ZIP_NAME=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_LITE_NAME=$zipLite" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: 上传发行包 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-package-${{ env.VER }}
+          path: |
+            DfoVibration-Sorahk_*.zip
+            DfoVibration-Lite_*.zip
+            dist/SHA256SUMS.txt
+
+      - name: 建 draft release
+        if: github.event.inputs.dry_run != 'true'
+        shell: pwsh
+        run: |
+          $ver = $env:VER
+          gh release view $ver *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $ver --draft --verify-tag --title $ver --notes "见仓库 CHANGELOG.md 的 $ver 一节。"
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          } else {
+            Write-Host "release $ver already exists, reuse it"
+          }
+      - name: 上传 release 资产
+        if: github.event.inputs.dry_run != 'true'
+        shell: pwsh
+        run: |
+          gh release upload $env:VER $env:ZIP_NAME $env:ZIP_LITE_NAME dist/SHA256SUMS.txt --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+      - name: 有发行说明则自动发布
+        if: github.event.inputs.dry_run != 'true'
+        shell: pwsh
+        run: |
+          $ver = $env:VER
+          $notes = "docs/release/notes/$ver.md"
+          if (Test-Path $notes) {
+            gh release edit $ver --notes-file $notes --draft=false
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+            Write-Host "published $ver with notes from $notes"
+          } else {
+            Write-Host "no $notes -> release stays DRAFT"
+          }

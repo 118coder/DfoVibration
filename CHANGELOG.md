@@ -1,3 +1,12 @@
+工程基础设施：云端工作流整合为单一文件 (2026-12-02)
+=================================================================================
+仓库原有 6 个 GitHub Actions 工作流，职责重叠、维护分散。整合为
+`.github/workflows/build-windows.yml` 一个入口、四个 job 按场景分派：
+test（门禁）/ build（测试包）/ shots（UI 截图）/ release（发版）。
+删除 ci.yml / pause-independent.yml / size-matrix.yml / release.yml / ui-shots.yml。
+workflow 级只读权限，仅 release job 提 contents: write；工具链、缓存 key、
+编译参数单点维护。手动触发用 task 选项选择任务。版本与产品行为不变。
+
 R2.19 正式发布 (2026-12-02)
 =================================================================================
 PR #33 已 squash 合并到 main，tag `R2.19` 已打，Release 已发布：

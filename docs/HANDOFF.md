@@ -1,5 +1,25 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-02：云端工作流整合为单一文件（本地已改，待推送验证）
+
+- **起因**：仓库原有 6 个工作流文件，`build-windows.yml` 与 `ci.yml` 每次 push main 都重复跑测试；
+  `pause-independent.yml` / `size-matrix.yml` 各只跑过 2 次，绑的是已删除的分支，属历史遗留。
+- **决策**：保留 `build-windows.yml` 作为云端唯一入口，重写为四 job 按场景分派：
+  - `test` —— PR / push / 手动都跑，全量测试门禁；
+  - `build` —— push 分支或手动 `task=build`，出测试包 artifact（PR 不出包、tag 交给 release）；
+  - `shots` —— 仅手动 `task=shots`，出 Lite UI 截图（产物名仍 `lite-ui-shots`）；
+  - `release` —— 推 `R2.x` tag 或手动 `task=release`，组装发行包并发布。
+- **权限隔离**：workflow 级 `contents: read`，只有 release job 提 `contents: write`；
+  日常 CI / PR 拿不到发布权限。`dry_run` 默认 true，手动验证发版流程不会真发。
+- **维护收益**：工具链版本、缓存 key、编译参数、`APP_VERSION` 解析只在一处；
+  四个 job 共用同一份 cargo 缓存（原来四个文件各写各的 key）。
+- **删除**：`ci.yml` / `pause-independent.yml` / `size-matrix.yml` / `release.yml` / `ui-shots.yml`。
+- **文档**：`ADR-0005` 修订工程基础设施一节；`docs/design/lite-ui.md` 截图命令改为
+  `build-windows.yml` → `task=shots`。CHANGELOG / HANDOFF 历史段落保留原样（历史档案）。
+- **本地校验**：362 行 / 289 行有效配置，结构、触发、权限、关键行为、活文档引用、目录唯一性全过。
+- **待验证**：推送到 main 后确认新 workflow 被 GitHub 正确解析、test + build 两个 job 全绿；
+  手动 dispatch 的 shots / release 分支逻辑按需再验。未改 `APP_VERSION`（仍 R2.19）、未动 Release。
+
 ## 2026-12-02：R2.19 正式发版（PR #33 已合并 / tag 已打 / Release 已发布）
 
 - **PR**：https://github.com/118coder/DfoVibration/pull/33 —— `fix/r2.19b-lite-tray-independent`

@@ -628,10 +628,15 @@
 
         // Initial state
         assert!(!state.is_paused());
+        // ★R2.17: 默认不再占用任何切换键 (旧默认 DELETE 会全局吞键)
         assert_eq!(
-            state.switch_key_cache.keyboard_vk.load(Ordering::Relaxed),
-            0x2E
-        ); // DELETE
+            state
+            .switch_key_cache
+            .keyboard_vk
+            .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "默认不设置切换键"
+        );
 
         // Create new config
         let mut new_config = AppConfig::default();
@@ -644,7 +649,10 @@
 
         // Verify changes
         assert_eq!(
-            state.switch_key_cache.keyboard_vk.load(Ordering::Relaxed),
+            state
+            .switch_key_cache
+            .keyboard_vk
+            .load(std::sync::atomic::Ordering::Relaxed),
             0x7A
         ); // F11
         assert!(!state.show_tray_icon());
@@ -1800,25 +1808,27 @@ fn test_keyup_block_pairs_with_keydown_block() {
 
 /// ★R2.13 回归: 切换键只在按下沿 toggle —— 按住期的自动重复 keydown 不得
 /// 反复翻转暂停 (旧实现每 33ms toggle 一次, 按住 = 30 次/秒狂翻)。
+/// ★R2.17: 测试键从 DELETE 换成 F12 —— DELETE 现在是"危险键" (见
+/// `test_dangerous_switch_key_is_disabled`), 会被拒装。
 #[test]
 fn test_switch_key_toggles_once_per_press() {
     let mut config = AppConfig::default();
-    config.switch_key = "DELETE".to_string();
+    config.switch_key = "F12".to_string();
     let state = Arc::new(AppState::new(config).unwrap());
-    const R213_VK_DELETE: u32 = 0x2E;
+    const R213_VK_F12: u32 = 0x7B;
 
     assert!(!state.is_paused());
 
     // 首次按下: toggle → 暂停, 键被吞
     assert!(
-        state.handle_key_event(R213_WM_KEYDOWN, R213_VK_DELETE),
+        state.handle_key_event(R213_WM_KEYDOWN, R213_VK_F12),
         "切换键按下应被吞"
     );
     assert!(state.is_paused(), "首次按下应进入暂停");
 
     // 按住期自动重复 keydown ×5: 不得翻转暂停 (旧实现 6 次偶数回到 false)
     for _ in 0..5 {
-        assert!(state.handle_key_event(R213_WM_KEYDOWN, R213_VK_DELETE));
+        assert!(state.handle_key_event(R213_WM_KEYDOWN, R213_VK_F12));
     }
     assert!(
         state.is_paused(),
@@ -1826,9 +1836,111 @@ fn test_switch_key_toggles_once_per_press() {
     );
 
     // 抬起 (闸门内 = 暂停中, 透传; OS 键状态本就 up, 无害)
-    assert!(!state.handle_key_event(R213_WM_KEYUP, R213_VK_DELETE));
+    assert!(!state.handle_key_event(R213_WM_KEYUP, R213_VK_F12));
 
     // 再按一次 → toggle 回非暂停 (按下沿重新可用)
-    assert!(state.handle_key_event(R213_WM_KEYDOWN, R213_VK_DELETE));
+    assert!(state.handle_key_event(R213_WM_KEYDOWN, R213_VK_F12));
     assert!(!state.is_paused(), "第二次按下应解除暂停");
+}
+
+/* ═══════════════ ★R2.17 Delete 键失效根因 (回归护栏) ═══════════════
+ * 用户反馈: 开软件后资源管理器里 Delete / Shift+Delete 全无反应。
+ * 根因不是白名单, 而是**默认切换键 = DELETE** + 切换键判定在闸门之前:
+ * 切换键命中即 `return true` 全局吞键, 与白名单无关 (白名单为空时更是全域生效)。
+ */
+
+/// 空串 = 合法配置 (不设置切换键), AppState 能建起来, 且任何键都不被吞。
+#[test]
+fn test_empty_switch_key_is_valid_and_blocks_nothing() {
+    let mut config = AppConfig::default();
+    assert_eq!(config.switch_key, "", "★R2.17: 默认不占用任何切换键");
+    config.switch_key = String::new();
+
+    let state = Arc::new(AppState::new(config).unwrap());
+    assert_eq!(
+        state
+            .switch_key_cache
+            .keyboard_vk
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "空切换键 → 键盘 VK 缓存为 0 (永不命中)"
+    );
+    for vk in [0x2E_u32, 0x08, 0x0D, 0x20, 0x41] {
+        assert!(
+            !state.handle_key_event(R213_WM_KEYDOWN, vk),
+            "无切换键时 VK 0x{vk:02X} 必须透传 (含 DELETE)"
+        );
+        assert!(!state.handle_key_event(R213_WM_KEYUP, vk));
+    }
+    assert!(!state.is_paused(), "透传按键不得改变暂停状态");
+}
+
+/// 危险键 (DELETE/BACKSPACE/ENTER/字母…) 被拒装: 缓存清空 + 不吞键。
+/// 这是老配置 (switch_key = "DELETE") 的自动止血 —— 用户升级即恢复 Delete。
+#[test]
+fn test_dangerous_switch_key_is_disabled() {
+    let mut config = AppConfig::default();
+    config.switch_key = "DELETE".to_string();
+
+    let state = Arc::new(AppState::new(config).unwrap());
+    assert_eq!(
+        state
+            .switch_key_cache
+            .keyboard_vk
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "DELETE 作为切换键必须被拒装 (否则整个系统删不了文件)"
+    );
+    assert!(
+        !state.handle_key_event(R213_WM_KEYDOWN, 0x2E),
+        "被拒装的 DELETE 必须透传给系统"
+    );
+    assert!(
+        !state.handle_key_event(R213_WM_KEYUP, 0x2E),
+        "抬起也必须透传 (OS 键状态一致)"
+    );
+    assert!(!state.is_paused(), "被拒装的切换键不得 toggle 暂停");
+}
+
+/// 危险键判定表: 常用键拒, 空闲键放行。
+#[test]
+fn test_dangerous_switch_key_table() {
+    use crate::state::AppState as S;
+    // 拒: 编辑/系统/输入类
+    for vk in [
+        0x08_u32, 0x09, 0x0D, 0x10, 0x11, 0x12, 0x14, 0x1B, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25,
+        0x26, 0x27, 0x28, 0x2D, 0x2E, 0x30, 0x39, 0x41, 0x5A, 0x5B, 0x5C, 0xA0, 0xA5,
+    ] {
+        assert!(S::is_dangerous_switch_key(vk), "VK 0x{vk:02X} 应判为危险键");
+    }
+    // 放: F1~F24 / Pause / ScrollLock / NumLock / PrintScreen
+    for vk in [0x70_u32, 0x7B, 0x87, 0x13, 0x91, 0x90, 0x2C] {
+        assert!(!S::is_dangerous_switch_key(vk), "VK 0x{vk:02X} 应放行");
+    }
+    // 名字口径: 组合键恒安全
+    assert!(S::switch_key_is_dangerous_name("DELETE"));
+    assert!(!S::switch_key_is_dangerous_name("F12"));
+    assert!(!S::switch_key_is_dangerous_name("CTRL+DELETE"));
+    assert!(!S::switch_key_is_dangerous_name(""));
+}
+
+/// ★R2.17: 切换键只在白名单内生效 (白名单外的按键必须透传)。
+/// 需要真实前台进程才能判定, 无交互桌面的 CI 上自动跳过。
+#[test]
+fn test_switch_key_inert_outside_whitelist() {
+    let mut config = AppConfig::default();
+    config.switch_key = "F12".to_string();
+    config.whitelist_enabled = true;
+    config.process_whitelist = vec!["__r217_no_such_process__.exe".to_string()];
+
+    let state = Arc::new(AppState::new(config).unwrap());
+    if state.is_process_whitelisted() {
+        eprintln!("[skip] 无法判定前台进程 (无交互桌面), 跳过白名单闸门测试");
+        return;
+    }
+    assert!(
+        !state.handle_key_event(R213_WM_KEYDOWN, 0x7B),
+        "白名单外的切换键必须透传, 不得吞键"
+    );
+    assert!(!state.is_paused(), "白名单外不得 toggle 暂停");
 }

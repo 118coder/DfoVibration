@@ -1732,7 +1732,10 @@ pub struct AppConfig {    /// Display tray icon
     /// 首启「客户端版本」询问弹窗是否已展示过 (dfo_player=true 时只在首次弹)
     #[serde(default)]
     pub vib_edition_asked: bool,
-    /// Toggle hotkey name
+    /// 暂停/恢复切换键名。★R2.17: 空串 = 不设置 (默认)。
+    /// 曾经的默认值是 `DELETE` —— 它会被 LL 键盘钩子全局吞掉, 导致系统里
+    /// Delete / Shift+Delete 全部失效 (资源管理器删不了文件)。现默认不占用任何键。
+    #[serde(default)]
     pub switch_key: String,
     /// Key mapping configurations
     pub mappings: Vec<KeyMapping>,
@@ -2094,7 +2097,7 @@ impl Default for AppConfig {
             audio_haptics: AudioHapticsConfig::default(),
             update: UpdateConfig::default(),
             vib_edition_asked: false,
-            switch_key: "DELETE".to_string(),
+            switch_key: String::new(),
             mappings: vec![KeyMapping {
                 release_targets: Default::default(),
                 sequence_text: String::new(),
@@ -2834,7 +2837,7 @@ mod tests {
         assert!(config.show_notifications);
         assert!(!config.always_on_top);
         assert!(!config.dark_mode);
-        assert_eq!(config.switch_key, "DELETE");
+        assert_eq!(config.switch_key, "", "★R2.17: 默认不占用任何切换键");
         assert_eq!(config.input_timeout, 5);
         assert_eq!(config.interval, 5);
         assert_eq!(config.event_duration, 5);
@@ -2968,7 +2971,7 @@ mod tests {
         let config = AppConfig::load_or_create(&path).expect("Failed to load or create config");
 
         assert!(path.exists(), "Config file should be created");
-        assert_eq!(config.switch_key, "DELETE");
+        assert_eq!(config.switch_key, "", "★R2.17: 默认不占用任何切换键");
         assert_eq!(config.interval, 5);
 
         cleanup_test_file(&path);

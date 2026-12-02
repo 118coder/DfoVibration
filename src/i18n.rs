@@ -84,6 +84,8 @@ struct TranslationCache {
     hotkey_settings_title: String,
     toggle_key_label: String,
     click_to_set: String,
+    /// ★R2.17: 切换键被设为"危险键"时的警示文案
+    switch_key_dangerous: String,
     config_settings_title: String,
     input_timeout_display: String,
     default_interval_display: String,
@@ -323,6 +325,10 @@ impl CachedTranslations {
     }
     pub fn click_to_set(&self) -> &str {
         &self.inner.click_to_set
+    }
+    /// ★R2.17 危险切换键警示
+    pub fn switch_key_dangerous(&self) -> &str {
+        &self.inner.switch_key_dangerous
     }
 
     // Main Window - Config Settings Card
@@ -855,6 +861,8 @@ impl TranslationCache {
                 .to_string(),
             toggle_key_label: get_raw_translation(lang, RawKey::ToggleKeyLabel).to_string(),
             click_to_set: get_raw_translation(lang, RawKey::ClickToSet).to_string(),
+            switch_key_dangerous: get_raw_translation(lang, RawKey::SwitchKeyDangerous)
+                .to_string(),
 
             // Main Window - Config Settings Card
             config_settings_title: get_raw_translation(lang, RawKey::ConfigSettingsTitle)
@@ -1183,6 +1191,7 @@ enum RawKey {
     Paused,
     Running,
     ClickToSet,
+    SwitchKeyDangerous,
     AlwaysOnTop,
     DfoVibrationFeature,
     ShowTrayIcon,
@@ -1388,6 +1397,16 @@ fn get_raw_translation(lang: Language, key: RawKey) -> &'static str {
         (Language::SimplifiedChinese, RawKey::ClickToSet) => "点击设置按键",
         (Language::TraditionalChinese, RawKey::ClickToSet) => "點擊設定按鍵",
         (Language::Japanese, RawKey::ClickToSet) => "クリックでキー設定",
+
+        // ★R2.17 危险切换键警示 (会被全局拦截 → 系统按键失效)
+        (Language::English, RawKey::SwitchKeyDangerous) =>
+            "This key is captured globally: Delete/Enter/Space and similar keys will stop working in Windows (e.g. you cannot delete files). Disabled — please pick a spare key such as F12.",
+        (Language::SimplifiedChinese, RawKey::SwitchKeyDangerous) =>
+            "这个键会被全局拦截：Delete/回车/空格这类常用键一旦占用，系统里就删不了文件、打不了字。已停用，请换 F12 之类的空闲键。",
+        (Language::TraditionalChinese, RawKey::SwitchKeyDangerous) =>
+            "這個鍵會被全域攔截：Delete/Enter/空白鍵這類常用鍵一旦佔用，系統裡就刪不了檔案、打不了字。已停用，請換 F12 之類的空閒鍵。",
+        (Language::Japanese, RawKey::SwitchKeyDangerous) =>
+            "このキーはグローバルに横取りされます：Delete/Enter/Space などを割り当てると Windows 側でファイル削除や入力ができなくなります。無効化しました。F12 などの空きキーを選んでください。",
 
         // Always on Top
         (Language::English, RawKey::AlwaysOnTop) => "Always on Top:",

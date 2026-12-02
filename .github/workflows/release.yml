@@ -27,7 +27,12 @@ name: release
 on:
   push:
     tags:
+    # 两种 tag 形态都要接住:
+    #  - x.y.z            (上游遗留写法)
+    #  - Rx.y             (本项目真实版本号, 与 APP_VERSION 同形, 如 R2.17)
+    # ★R2.17: 原来只写了 x.y.z, 推 R2.17 根本不会触发 workflow —— 只能手工 dispatch。
     - "[0-9]+.[0-9]+.[0-9]+"
+    - "R[0-9]+.[0-9]+"
 
   workflow_dispatch:
     inputs:
@@ -106,8 +111,10 @@ jobs:
       run: |
         $ver = $env:VER
         $exe = "DfoVibration-Sorahk_$ver.exe"
-        New-Item -ItemType Directory -Force -Path pkg, dist | Out-Null
+        $liteExe = "DfoVibration-Lite_$ver.exe"
+        New-Item -ItemType Directory -Force -Path pkg, pkg-lite, dist | Out-Null
 
+        # ── 主版 (完整版) ─────────────────────────────────────────────
         Copy-Item "target/release/sorahk.exe" "pkg/$exe"
         $bytes = (Get-Item "pkg/$exe").Length
         $sha = (Get-FileHash "pkg/$exe" -Algorithm SHA256).Hash.ToLower()
@@ -131,15 +138,45 @@ jobs:
         Push-Location pkg
         7z a -tzip -mx=9 "..\DfoVibration-Sorahk_$ver.zip" * | Out-Null
         Pop-Location
-        if ($LASTEXITCODE -ne 0) { throw "7z failed" }
+        if ($LASTEXITCODE -ne 0) { throw "7z failed (main)" }
 
+        # ── 简版 (Lite) ★R2.17 ────────────────────────────────────────
+        # 同一个 lib、同一个 build 产物目录，只是另一个 bin；结构与主版对齐，
+        # 但只有「白名单 + 音频震动」两页，且不安装任何输入钩子。
+        Copy-Item "target/release/sorahk-lite.exe" "pkg-lite/$liteExe"
+        $liteBytes = (Get-Item "pkg-lite/$liteExe").Length
+        $liteSha = (Get-FileHash "pkg-lite/$liteExe" -Algorithm SHA256).Hash.ToLower()
+        Write-Host "lite exe = $liteBytes bytes, sha256 = $liteSha"
+        if ($liteBytes -ge 11000000) { throw "Lite EXE exceeds byte limit: $liteBytes (must be < 11000000)" }
+
+        "$liteSha  $liteExe" | Out-File "pkg-lite/SHA256SUMS.txt" -Encoding utf8
+        "version=$ver edition=lite bytes=$liteBytes sha256=$liteSha commit=$($env:GITHUB_SHA) opt-level=z" |
+          Out-File "pkg-lite/build-info.txt" -Encoding utf8
+
+        $tplLite = Get-Content "docs/release/使用说明模板_Lite.txt" -Raw -Encoding utf8
+        $tplLite = $tplLite.Replace("{{VER}}", $ver).Replace("{{SHA}}", $env:GITHUB_SHA).Replace("{{RUN}}", $run).Replace("{{BYTES}}", "$liteBytes").Replace("{{SHA256}}", $liteSha)
+        $tplLite | Out-File "pkg-lite/使用说明.txt" -Encoding utf8 -NoNewline
+
+        Push-Location pkg-lite
+        7z a -tzip -mx=9 "..\DfoVibration-Lite_$ver.zip" * | Out-Null
+        Pop-Location
+        if ($LASTEXITCODE -ne 0) { throw "7z failed (lite)" }
+
+        # ── 外置摘要（zip + exe，两个版本共 4 行）────────────────────
         $zip = "DfoVibration-Sorahk_$ver.zip"
+        $zipLite = "DfoVibration-Lite_$ver.zip"
         $zipSha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-        "$zipSha  $zip" | Out-File "dist/SHA256SUMS.txt" -Encoding utf8
-        "$sha  $exe"    | Out-File "dist/SHA256SUMS.txt" -Encoding utf8 -Append
+        $zipLiteSha = (Get-FileHash $zipLite -Algorithm SHA256).Hash.ToLower()
+        @(
+          "$zipSha  $zip",
+          "$sha  $exe",
+          "$zipLiteSha  $zipLite",
+          "$liteSha  $liteExe"
+        ) | Out-File "dist/SHA256SUMS.txt" -Encoding utf8
 
         Get-Content "dist/SHA256SUMS.txt"
         "ZIP_NAME=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "ZIP_LITE_NAME=$zipLite" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
     - name: Upload package as artifact
       uses: actions/upload-artifact@v4
@@ -147,6 +184,7 @@ jobs:
         name: release-package-${{ env.VER }}
         path: |
           DfoVibration-Sorahk_*.zip
+          DfoVibration-Lite_*.zip
           dist/SHA256SUMS.txt
 
     - name: Create draft release
@@ -170,7 +208,7 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        gh release upload $env:VER $env:ZIP_NAME dist/SHA256SUMS.txt --clobber
+        gh release upload $env:VER $env:ZIP_NAME $env:ZIP_LITE_NAME dist/SHA256SUMS.txt --clobber
         if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
 
     - name: Publish release when notes are ready

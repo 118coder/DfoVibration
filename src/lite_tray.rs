@@ -298,10 +298,10 @@ impl LiteTray {
             let about = wide(translations.tray_about());
             let exit = wide(translations.tray_exit());
 
-            AppendMenuW(menu, MF_STRING, CMD_SHOW as u32, PCWSTR::from_raw(show.as_ptr()))?;
-            AppendMenuW(menu, MF_STRING, CMD_ABOUT as u32, PCWSTR::from_raw(about.as_ptr()))?;
+            AppendMenuW(menu, MF_STRING, CMD_SHOW as usize, PCWSTR::from_raw(show.as_ptr()))?;
+            AppendMenuW(menu, MF_STRING, CMD_ABOUT as usize, PCWSTR::from_raw(about.as_ptr()))?;
             AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
-            AppendMenuW(menu, MF_STRING, CMD_EXIT as u32, PCWSTR::from_raw(exit.as_ptr()))?;
+            AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, PCWSTR::from_raw(exit.as_ptr()))?;
 
             let mut pos = POINT::default();
             GetCursorPos(&mut pos)?;

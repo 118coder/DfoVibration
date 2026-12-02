@@ -153,6 +153,26 @@ impl BackendService {
         Ok(())
     }
 
+    /// ★R2.18 简版白名单的唯一写入口：**整表替换 + 强制切成 custom 来源**。
+    ///
+    /// 为什么不直接复用 `audio_whitelist_set`：那个只改列表、不改来源。而
+    /// `whitelist_source` 默认是 `"macro"`（音频引擎读完整版的连发名单），
+    /// 于是"在简版里加了名单却一点效果都没有"—— 这正是最容易踩的坑。
+    /// 这里一次性把两件事做完，保证「看到的名单 == 生效的名单」。
+    ///
+    /// 另外：写入非空名单时顺带把总开关打开（`whitelist_enabled`），
+    /// 否则用户在完整版关过过滤、简版加了名单照样不生效，又是一次"加了没用"。
+    pub fn audio_whitelist_commit(&self, entries: Vec<String>) -> anyhow::Result<()> {
+        self.update_config(Commit::Save, |c| {
+            c.audio_haptics.whitelist_source = "custom".to_string();
+            c.audio_haptics.whitelist_processes = entries.clone();
+            if !entries.is_empty() {
+                c.audio_haptics.whitelist_enabled = true;
+            }
+        })?;
+        Ok(())
+    }
+
     // ── 音频预设 ────────────────────────────────────────────────────────
 
     /// `AudioHapticsConfig` → 预设快照 (引擎参数逐项拷贝，与归档 webui 构造语义一致)。

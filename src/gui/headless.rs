@@ -269,6 +269,18 @@ impl HeadlessGui {
         headless.frame(|ctx| gui.update_ctx(ctx))
     }
 
+    /// ★R2.18 跑一帧**简版 (Lite)** 界面。
+    ///
+    /// 与 `LiteApp::update` 调用的是同一个 `SorahkGui::lite_frame` ——
+    /// 所以截图里的排版就是用户看到的排版, 不存在"截图好看真机跑偏"。
+    pub fn render_lite_once(
+        &mut self,
+        st: &mut crate::gui::lite::LiteState,
+    ) -> egui::FullOutput {
+        let Self { headless, gui } = self;
+        headless.frame(|ctx| gui.lite_frame(ctx, st))
+    }
+
     /// 预热并灌入 SVG 纹理 (手柄页/连发页的键位图走后台线程, 无头下没有线程往返)。
     ///
     /// 正式运行时机: 后台线程光栅化 → 通道回传 → `poll_texture_prewarm` 收编。

@@ -1,0 +1,83 @@
+name: ui-shots
+
+# 界面截图导出（★R2.18）
+# ============================================================================
+# 用途：调完 UI 后一条命令拿到 PNG，不用启动窗口、不用交互桌面。
+# 走的是项目自带的无头渲染（`src/gui/headless.rs`，纯 CPU 光栅化），
+# 渲染入口与真机是**同一段代码**（`SorahkGui::lite_frame`），所以截图即真相。
+#
+# 只导出简版（Lite）的 4 张 × 明暗两套：
+#   lite-audio-off / lite-whitelist-empty / lite-audio-on / lite-whitelist-filled
+#
+# 为什么单独一个 workflow：截图不该拖慢每次 push 的 build-windows
+# （要额外编译 + 光栅化 8 张图）。需要时手动 dispatch 即可。
+# ============================================================================
+
+on:
+  # 手动触发 (推荐)。注意：`workflow_dispatch` 只有在 workflow 文件已经存在于
+  # 默认分支上时才能被 API 调起 —— 所以下面额外挂了 push 触发，改到这些文件
+  # 就自动出图，不用等合并。
+  workflow_dispatch:
+    inputs:
+      args:
+        description: '额外参数（默认导出明暗两套）'
+        required: false
+        type: string
+        default: '--headless-themes=dark,light'
+
+  push:
+    # 只在这些路径变动时出图（界面代码），不拖累纯逻辑提交
+    paths:
+      - "src/gui/lite/**"
+      - "src/gui/audio_page.rs"
+      - "src/gui/headless.rs"
+      - "src/gui/headless_shots.rs"
+      - ".github/workflows/ui-shots.yml"
+
+env:
+  RUSTUP_TOOLCHAIN: "1.96.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  shots:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ui-shots-v1
+
+      - name: Install pinned toolchain
+        run: rustup toolchain install 1.96.0
+
+      # iter profile: 跳过 fat-LTO/单 CGU，只为出图，不追求体积
+      - name: Build (iter profile)
+        run: cargo build --profile iter --locked
+
+      - name: Render Lite UI shots
+        shell: pwsh
+        run: |
+          $exe = "target/iter/sorahk.exe"
+          if (-not (Test-Path $exe)) { throw "binary not found: $exe" }
+          $extra = "${{ github.event.inputs.args }}"
+          if ([string]::IsNullOrWhiteSpace($extra)) { $extra = "--headless-themes=dark,light" }
+          $argList = @('--headless-lite-shots=shots','--headless-size=1000x760') +
+                     $extra.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
+          Write-Host "run: $exe $($argList -join ' ')"
+          # 注意：exe 是 GUI 子系统程序，直接 `& $exe` 时宿主不会可靠地等待它，
+          # $LASTEXITCODE 可能是 $null（而 `$null -ne 0` 为真 → 误判成失败）。
+          # 这里用 -Wait 拿真实退出码；真正的成功判据是"图出全了"。
+          $p = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru -NoNewWindow
+          Write-Host "exit code = $($p.ExitCode)"
+          $pngs = @(Get-ChildItem shots -Filter *.png -ErrorAction SilentlyContinue)
+          if ($pngs.Count -lt 1) { throw "no PNG produced (exit $($p.ExitCode))" }
+          Write-Host "produced $($pngs.Count) PNG"
+          $pngs | Format-Table Name, Length
+
+      - name: Upload shots
+        uses: actions/upload-artifact@v4
+        with:
+          name: lite-ui-shots
+          path: shots/

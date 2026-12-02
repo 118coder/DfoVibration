@@ -178,7 +178,7 @@ mod sequence_apply_tests {
 
     /// ★R2.14: GUI 只持 backend 句柄 —— 测试装配真实 AppState + BackendService
     /// (临时目录落盘, 与 backend::tests 同套路), 旧 AppState 引用保留给断言用。
-    fn gui_with_target_a() -> (SorahkGui, Arc<AppState>, InputDevice, usize, std::path::PathBuf) {
+    fn gui_with_target_a(tag: &str) -> (SorahkGui, Arc<AppState>, InputDevice, usize, std::path::PathBuf) {
         let mut config = AppConfig::default();
         config.mappings.push(KeyMapping {
             sequence_text: String::new(),
@@ -204,9 +204,14 @@ mod sequence_apply_tests {
             .position(|m| m.trigger_key == "F8")
             .unwrap();
         let state = Arc::new(AppState::new(config.clone()).unwrap());
+        /* ★R2.18: 目录名必须**每个测试各一份**。旧写法只用 PID —— 同一个测试二进制里
+         * 两个用例并行跑, 共用同一个临时目录, 一个 `remove_dir_all` 会把另一个正在
+         * 写 Config.toml 的目录删掉 → 落盘/热重载偶发失败 (CI 上表现为随机的
+         * "映射整体不生效" 断言失败, 与业务无关)。加 tag 彻底隔离。 */
         let dir = std::env::temp_dir().join(format!(
-            "sorahk_turbo_seq_test_{}",
-            std::process::id()
+            "sorahk_turbo_seq_test_{}_{}",
+            std::process::id(),
+            tag
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Config.toml");
@@ -222,7 +227,7 @@ mod sequence_apply_tests {
 
     #[test]
     fn sequence_edit_takes_over_engine_immediately() {
-        let (mut gui, state, dev, idx, path) = gui_with_target_a();
+        let (mut gui, state, dev, idx, path) = gui_with_target_a("takeover");
         /* 初始: 无序列 → 目标键 A 生效 */
         let m = state.get_input_mapping(&dev).expect("映射应存在");
         assert!(m.sequence.is_none(), "前置: 初始无序列");
@@ -242,7 +247,7 @@ mod sequence_apply_tests {
 
     #[test]
     fn sequence_edit_bad_syntax_disables_mapping_not_falls_back() {
-        let (mut gui, state, dev, idx, path) = gui_with_target_a();
+        let (mut gui, state, dev, idx, path) = gui_with_target_a("badsyntax");
         /* 解析失败: 整条跳过 (不回退目标键) —— 与引擎 v24.35 契约一致 */
         gui.apply_sequence_text(idx, "NONE".to_string());
         let m = state.get_input_mapping(&dev);

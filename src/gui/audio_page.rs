@@ -63,7 +63,7 @@ impl SorahkGui {
     /// 旧版这里一上来就摊 4 个滑杆 + 一大段小字, 新用户根本不知道该看哪。
     /// 现在参数全部收进「更多设置 → 模式参数」, 按当前模式只显示用得上的那几项。
     /// 纯算法, 无模型。A 模式 (smart_enabled=false) 输出与旧版逐字节一致。
-    fn audio_smart_card(
+    pub(super) fn audio_smart_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -113,7 +113,7 @@ impl SorahkGui {
             // 选中档的一句话说明放在按钮下方 (先选模式再看解释, 符合操作顺序)
             ui.add_space(SP_XS);
             let one_liner = if is_a {
-                "原手感：声音怎么响，手柄就怎么震。想调整体力度，展开「更多设置 → 手感调节」。"
+                "原手感：声音怎么响，手柄就怎么震。想调整体力度，到「手感调节」里拖滑条。"
             } else if is_b {
                 "智能：近的声音更猛更脆、收得快；远的更轻、拖尾长。"
             } else {
@@ -157,7 +157,7 @@ impl SorahkGui {
     /// - B 智能 = 智能增强强度 / 持续时间影响
     /// - C 事件 = B 的两项 + 事件层增强 / BGM 节奏抑制
     /// 参数语义与写入路径完全不变（仍走 audio_slider! → backend）。
-    fn audio_mode_params_card(
+    pub(super) fn audio_mode_params_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -352,7 +352,7 @@ impl SorahkGui {
     }
 
     /// ① 状态头: 图标 + 称呼 + 状态点 + 总开关 + 快捷自检/校准。
-    fn audio_hero(
+    pub(super) fn audio_hero(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -372,7 +372,7 @@ impl SorahkGui {
                 ui.vertical(|ui| {
                     ui.label(th.h2(if enabled { "音频震动已开启" } else { "音频震动已关闭" }));
                     ui.add_space(2.0);
-                    ui.label(th.hint_text("独立开关：关掉它，连发与 DLL 震动完全不受影响"));
+                    ui.label(th.hint_text("独立开关：只影响音频震动，关掉它不会动到别的功能"));
                 });
 
                 // 右侧: 开关 (从右往左排, 先放开关 = 最右)
@@ -458,7 +458,7 @@ impl SorahkGui {
 
     /// ② 校准建议条 (引擎给出建议门槛, 一键应用)。无建议时不出现在版面上。
     /// ★R2.14: 校准读数由帧首快照传入。
-    fn audio_calib_strip(&mut self, ui: &mut egui::Ui, th: &Theme, calib: u32) -> bool {
+    pub(super) fn audio_calib_strip(&mut self, ui: &mut egui::Ui, th: &Theme, calib: u32) -> bool {
         if calib == 0 {
             return false;
         }
@@ -497,7 +497,7 @@ impl SorahkGui {
     }
 
     /// ④ 预设宫格: 6 个场景平铺, 选中有描边 + 勾, 推荐档有星标。
-    fn audio_presets_card(
+    pub(super) fn audio_presets_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -515,7 +515,7 @@ impl SorahkGui {
             },
             |ui| {
                 ui.label(th.hint_text(
-                    "先点一个场景就能用。想按口味微调，展开下面的「更多设置 → 手感调节」。实测推荐「人声清晰」——打游戏、看剧情都合适。",
+                    "先点一个场景就能用。想按口味微调，到「手感调节」里拖滑条。实测推荐「人声清晰」——打游戏、看剧情都合适。",
                 ));
                 ui.add_space(SP_M);
 
@@ -565,7 +565,7 @@ impl SorahkGui {
     }
 
     /// ⑥ 实时监测: 频谱 + 双马达电平 + 三个统计 + 判定横幅。
-    fn audio_monitor_card(
+    pub(super) fn audio_monitor_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -626,7 +626,7 @@ impl SorahkGui {
     }
 
     /// ⑦ 手感调节: 三组滑条, 组内双列。
-    fn audio_tuning_card(
+    pub(super) fn audio_tuning_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -716,7 +716,7 @@ impl SorahkGui {
     }
 
     /// ⑧ 屏蔽选项: 三个自动开关 + 两条压制滑条 (双列, 左开关右滑条)。
-    fn audio_mask_card(
+    pub(super) fn audio_mask_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -983,7 +983,7 @@ impl SorahkGui {
     }
 
     /// ⑨ 高级选项 (默认折叠, 默认值即最佳)。
-    fn audio_advanced_card(
+    pub(super) fn audio_advanced_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -1085,7 +1085,7 @@ impl SorahkGui {
 
     /// ⑤ 我的预设 + 备份分享 (紧跟预设宫格, 归为"预设管理")。
     /// 拆成独立卡片, 避免宫格卡片过高。
-    fn audio_user_presets_card(
+    pub(super) fn audio_user_presets_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -1196,7 +1196,7 @@ impl SorahkGui {
     }
 
     /// ⑪ 备份与分享: 导出 / 导入 / 还原默认。
-    fn audio_backup_card(
+    pub(super) fn audio_backup_card(
         &mut self,
         ui: &mut egui::Ui,
         th: &Theme,
@@ -1393,8 +1393,11 @@ fn group_head(ui: &mut egui::Ui, th: &Theme, text: &str) {
 }
 
 /// 滑条行: 图标 + 名称 + 右对齐数值 / 满宽滑轨 / 一句人话。
+///
+/// ★R2.18 `pub(super)`: 简版 (`gui::lite`) 复用同一套滑条与预设宫格原语,
+/// 保证"两版手感一致"，同时避免把 40 行绘制代码复制两份。
 #[allow(clippy::too_many_arguments)]
-fn slider_row(
+pub(super) fn slider_row(
     ui: &mut egui::Ui,
     th: &Theme,
     icon: &str,
@@ -1457,7 +1460,7 @@ fn check_row(
 
 /// 预设宫格单块: 名称 + 一句手感 + (推荐星 / 选中勾), 整块可点。
 #[allow(clippy::too_many_arguments)]
-fn preset_tile(
+pub(super) fn preset_tile(
     ui: &mut egui::Ui,
     th: &Theme,
     name: &str,
@@ -1551,7 +1554,7 @@ fn preset_tile(
 }
 
 /// 预设名 → (场景一句话, 手感一句话)。宫格用短的, 悬停出长的。
-fn preset_copy(name: &str) -> (&'static str, &'static str) {
+pub(super) fn preset_copy(name: &str) -> (&'static str, &'static str) {
     match name {
         "人声清晰" => ("打游戏 / 看剧情（实测最佳）", "只跟人声频段，杂音不理"),
         "轻柔细腻" => ("轻声内容（实测次佳）", "细腻微颤，轻声也有反馈"),

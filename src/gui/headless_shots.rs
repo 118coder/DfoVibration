@@ -31,6 +31,8 @@ pub struct ShotPlan {
     pub dialogs: bool,
     /// 长页面 (震动/职业预设) 的分段滚动截图段数。
     pub scroll_steps: usize,
+    /// ★R2.18 只导出**简版 (Lite)** 的界面 (两个页签 × 明暗 × 开关状态)。
+    pub lite: bool,
 }
 
 impl Default for ShotPlan {
@@ -48,6 +50,7 @@ impl Default for ShotPlan {
             ],
             dialogs: true,
             scroll_steps: 3,
+            lite: false,
         }
     }
 }
@@ -104,6 +107,15 @@ impl ShotPlan {
                 plan.scroll_steps = v.parse::<usize>().unwrap_or(3);
             } else if arg == "--headless-no-dialogs" {
                 plan.dialogs = false;
+            } else if let Some(v) = arg.strip_prefix("--headless-lite-shots") {
+                /* ★R2.18 简版界面导出: 与主版同一套光栅化, 只换渲染入口。
+                 * `--headless-lite-shots[=目录]`, 尺寸/主题/PPP 复用上面的开关。 */
+                found = true;
+                plan.lite = true;
+                let dir = v.strip_prefix('=').unwrap_or("");
+                if !dir.is_empty() {
+                    plan.opts.out_dir = PathBuf::from(dir);
+                }
             }
         }
 
@@ -113,6 +125,9 @@ impl ShotPlan {
 
 /// 跑完整套导出, 返回全部截图。
 pub fn run(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot>> {
+    if plan.lite {
+        return run_lite(plan, base_config);
+    }
     let mut shots = Vec::new();
 
     for &dark in &plan.themes {
@@ -186,6 +201,103 @@ pub fn run(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot>
         }
     }
 
+    Ok(shots)
+}
+
+/// ★R2.18 简版界面导出。
+///
+/// 导出 7 张 (× 明暗):
+/// - 1000×760 (首屏): 关闭态 / 简单档 / 白名单空 / 白名单两条
+/// - 1000×2400 (整页): 进阶档 / 全部档 —— 这两档的内容远在一屏之外,
+///   必须给足高度才能验收"展开后到底长什么样"。
+fn run_lite(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot>> {
+    use crate::gui::lite::{Density, LitePage, LiteState};
+
+    let mut shots = Vec::new();
+    for &dark in &plan.themes {
+        let suffix = if dark { "dark" } else { "light" };
+
+        // ── ① 关闭态 + 简单档 + 白名单 (一屏 760) ──
+        let mut cfg = base_config.clone();
+        cfg.dark_mode = dark;
+        cfg.guide_seen = true;
+        cfg.audio_haptics.enabled = false;
+        cfg.audio_haptics.whitelist_source = "custom".to_string();
+        cfg.audio_haptics.whitelist_processes.clear();
+
+        let mut app = HeadlessGui::new(cfg.clone(), plan.opts.clone())?;
+        app.gui.skip_first_run_for_shot();
+        app.warmup(1);
+        let mut st = LiteState::default();
+
+        for (page, slug) in [
+            (LitePage::Audio, "lite-audio-off"),
+            (LitePage::Whitelist, "lite-whitelist-empty"),
+        ] {
+            st.page = page;
+            let mut out = app.render_lite_once(&mut st);
+            for _ in 0..2 {
+                out = app.render_lite_once(&mut st);
+            }
+            shots.push(app.headless.shot(&out, &format!("{slug}-{suffix}"))?);
+        }
+
+        // ── ② 开启态 · 简单档 + 白名单两条 (一屏 760) ──
+        let mut cfg = base_config.clone();
+        cfg.dark_mode = dark;
+        cfg.guide_seen = true;
+        cfg.audio_haptics.enabled = true;
+        cfg.audio_haptics.whitelist_enabled = true;
+        cfg.audio_haptics.whitelist_source = "custom".to_string();
+        cfg.audio_haptics.whitelist_processes = vec![
+            "dnf.exe".to_string(),
+            "E:\\Games\\DFO\\DNF.exe".to_string(),
+        ];
+
+        let mut app = HeadlessGui::new(cfg.clone(), plan.opts.clone())?;
+        app.gui.skip_first_run_for_shot();
+        app.warmup(1);
+        let mut st = LiteState::default();
+
+        st.page = LitePage::Audio;
+        st.density = Density::Simple;
+        let mut out = app.render_lite_once(&mut st);
+        for _ in 0..2 {
+            out = app.render_lite_once(&mut st);
+        }
+        shots.push(app.headless.shot(&out, &format!("lite-audio-simple-{suffix}"))?);
+
+        st.page = LitePage::Whitelist;
+        let mut out = app.render_lite_once(&mut st);
+        for _ in 0..2 {
+            out = app.render_lite_once(&mut st);
+        }
+        shots.push(
+            app.headless
+                .shot(&out, &format!("lite-whitelist-filled-{suffix}"))?,
+        );
+
+        // ── ③ 进阶 / 全部 (整页 2400) ──
+        let mut tall = plan.opts.clone();
+        tall.height = 2400.0;
+        let mut app = HeadlessGui::new(cfg, tall)?;
+        app.gui.skip_first_run_for_shot();
+        app.warmup(1);
+        let mut st = LiteState::default();
+
+        for (density, slug) in [
+            (Density::Pro, "lite-audio-pro"),
+            (Density::All, "lite-audio-all"),
+        ] {
+            st.page = LitePage::Audio;
+            st.density = density;
+            let mut out = app.render_lite_once(&mut st);
+            for _ in 0..2 {
+                out = app.render_lite_once(&mut st);
+            }
+            shots.push(app.headless.shot(&out, &format!("{slug}-{suffix}"))?);
+        }
+    }
     Ok(shots)
 }
 

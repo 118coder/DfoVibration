@@ -1,5 +1,19 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-02：R2.19 正式发版（PR #33 已合并 / tag 已打 / Release 已发布）
+
+- **PR**：https://github.com/118coder/DfoVibration/pull/33 —— `fix/r2.19b-lite-tray-independent`
+  → `main`，squash 合并提交 `b2fa9bf0bb82bf3a4c273ec14edf971b3477556c`。
+- **tag**：`R2.19`，指向上述提交（与 `APP_VERSION` 一致）。
+- **Release**：https://github.com/118coder/DfoVibration/releases/tag/R2.19 —— **已正式发布**，
+  说明来自 `docs/release/notes/R2.19.md`（简单说明两版区别与下载哪个）。
+- **资产**：`DfoVibration-Sorahk_R2.19.zip`（完整版）、`DfoVibration-Lite_R2.19.zip`（简版）、
+  `SHA256SUMS.txt`；已下载到 `发行包_R2.19_20261202/`，zip 与包内 exe 哈希均核对一致。
+- **发版工作流**：run 46874242754 success（测试 + release 构建 + 自动发布）。
+- **分支清理**：远端 14 个分支已删除，只保留 `main`；本地工作区已切到 `main`
+  并与远端一致（本地旧分支 `fix/r2.17-delete-key-and-lite` 因 squash 历史未删，内容已并入 main）。
+- **未做**：未建 R2.20、未改 `APP_VERSION`（仍 R2.19）；后续改动应从 `main` 新建分支。
+
 ## 2026-12-02：R2.19d 经典首档改名 + 首次启动干净无映射（已推送并云端构建通过）
 
 - **用户反馈**：① A 经典模式「人声清晰」改成「音效清晰」；② 第一次启动软件自动

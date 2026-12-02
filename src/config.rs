@@ -2828,7 +2828,10 @@ mod tests {
         assert_eq!(config.event_duration, 5);
         assert_eq!(config.worker_count, 0);
         assert!(config.process_whitelist.is_empty());
-        assert_eq!(config.mappings.len(), 1);
+        /* ★R2.19d: 出厂默认干净 —— 无映射、无预设、无当前预设 */
+        assert!(config.mappings.is_empty());
+        assert!(config.presets.is_empty());
+        assert_eq!(config.current_preset, "");
     }
 
     #[test]

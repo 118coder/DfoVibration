@@ -36,6 +36,9 @@ pub(crate) mod utils;
 pub mod headless;
 /// 批量导出编排 (全部页面 × 明暗主题 + 弹窗 + 分段滚动)。
 pub mod headless_shots;
+/// ★R2.17 简易版 (Lite) 界面壳: 只保留白名单 + 音频震动两页。
+/// 独立 bin `sorahk-lite` 从这里进入; 主版 `main.rs` 不受影响。
+pub mod lite;
 
 use crate::config::AppConfig;
 use crate::gui::theme::Theme;
@@ -611,6 +614,11 @@ impl SorahkGui {
     }
 
     /// Parse switch key configuration during initialization.
+    ///
+    /// ★R2.17: 危险键在这里也一并挡掉。除了 LL 钩子那条路径 (`state::handle_key_event`),
+    /// GUI 还有一条 `GetAsyncKeyState` 轮询路径 (`handle_keyboard_input`) —— 它不吞键,
+    /// 但按下仍会 toggle 暂停。两条路径必须用同一份"危险键"口径, 否则会出现
+    /// "钩子已经不吞 Delete 了, 但按 Delete 还在偷偷暂停"的灵异现象。
     fn parse_switch_key(switch_key: &str) -> ParsedSwitchKey {
         use crate::gui::utils::string_to_vk;
 
@@ -619,6 +627,9 @@ impl SorahkGui {
         }
 
         if !switch_key.contains('+') {
+            if crate::state::AppState::switch_key_is_dangerous_name(switch_key) {
+                return ParsedSwitchKey::None;
+            }
             if let Some(vk) = string_to_vk(switch_key) {
                 return ParsedSwitchKey::Single(vk);
             }

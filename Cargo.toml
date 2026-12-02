@@ -11,6 +11,13 @@ path = "src/lib.rs"
 name = "sorahk"
 path = "src/main.rs"
 
+# ★R2.17 简易版 (Lite): 只保留「白名单」+「音频震动」两页, 不装任何输入钩子。
+# 与主版共享 lib (config/backend/audio_haptics/两个页面渲染器), 只是另一个入口壳。
+# 放在 src/lite_main.rs 而不是 src/bin/ 是为了不触发 autobins 重复声明。
+[[bin]]
+name = "sorahk-lite"
+path = "src/lite_main.rs"
+
 [build-dependencies]
 embed-resource = "3.0.6"
 

@@ -74,11 +74,24 @@ jobs:
           # 注意这是"上限"不是"目标" —— 当前约 10.01 MB, 留 ~1 MB 余量给后续改动。
           if ($size -ge 11000000) { throw "EXE exceeds byte limit: $size (must be < 11000000)" }
 
+          # ★R2.17 简版 (Lite) —— 同一个 build 出的第二个 bin, 一起改名留档,
+          # 方便 release.yml 出问题时手工组装 Lite 包。
+          $liteName = "DfoVibration-Lite_$($env:SORAHK_VER).exe"
+          Rename-Item "target/release/sorahk-lite.exe" $liteName
+          $liteSize = (Get-Item "target/release/$liteName").Length
+          $liteHash = (Get-FileHash "target/release/$liteName" -Algorithm SHA256).Hash.ToLower()
+          "$liteHash  $liteName" | Add-Content "target/release/SHA256SUMS.txt" -Encoding utf8NoBOM
+          "version=$env:SORAHK_VER edition=lite bytes=$liteSize sha256=$liteHash commit=$env:GITHUB_SHA opt-level=z" | Set-Content "target/release/build-info-lite.txt" -Encoding utf8NoBOM
+          Get-Content "target/release/build-info-lite.txt"
+          if ($liteSize -ge 11000000) { throw "Lite EXE exceeds byte limit: $liteSize (must be < 11000000)" }
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.SORAHK_EXE }}
           path: |
             target/release/${{ env.SORAHK_EXE }}
+            target/release/DfoVibration-Lite_*.exe
             target/release/SHA256SUMS.txt
             target/release/build-info.txt
+            target/release/build-info-lite.txt

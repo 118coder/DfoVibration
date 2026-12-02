@@ -10,11 +10,36 @@ impl AppState {
     /// Parse and cache switch key configuration
     #[inline]
     pub(super) fn update_switch_key_cache(cache: &SwitchKeyCache, key_name: &str) -> anyhow::Result<()> {
+        /* ★R2.17 空串 = 「不设置切换键」(合法状态)。
+         * 旧实现把空串当非法名 → AppState::new 直接失败, 所以默认值只能是某个真实键,
+         * 而那个键是 DELETE —— 见下面的危险键说明。 */
+        if key_name.trim().is_empty() {
+            cache.clear();
+            return Ok(());
+        }
+
         /* ★R2.12 (优化 2): 先解析、后写入 —— 原来第一行就 `cache.clear()`,
          * 解析失败时留下一个**空缓存** (切换键直接失灵), 属于"改设置改坏就半残"。
          * 现在解析失败的路径一个字节都不动。 */
         let device = Self::input_name_to_device(key_name)
             .ok_or_else(|| anyhow::anyhow!("Invalid switch key: {}", key_name))?;
+
+        /* ★R2.17 危险键拒装 (root cause 修复的兜底):
+         * 切换键走 LL 键盘钩子, 命中即 `return true` 吞掉, 且**不经过白名单闸门**。
+         * 一旦它是 Delete/回车/空格/字母这类日常键, 整个系统的对应按键就废了
+         * (R2.17 之前的默认值正是 DELETE → 用户在资源管理器里 Delete / Shift+Delete 全无反应)。
+         * 这里静默停用 + 记日志, 由设置界面提示用户换键; 绝不因此让配置应用失败。 */
+        if let InputDevice::Keyboard(vk) = &device
+            && Self::is_dangerous_switch_key(*vk)
+        {
+            cache.clear();
+            crate::vibration::vib_log(&format!(
+                "[SWITCH_KEY] 危险键 {:?} (VK 0x{:02X}) 已被停用: 它会被全局拦截, \
+                 会破坏系统的删除/输入操作; 请换一个 F1~F24 之类的空闲键",
+                key_name, *vk
+            ));
+            return Ok(());
+        }
 
         let mut keyboard_vk = 0u32;
         let mut xinput_button_mask = 0u32;
@@ -47,6 +72,48 @@ impl AppState {
         }
         *util::write_guard(&cache.full_device) = Some(device);
         Ok(())
+    }
+
+    /// ★R2.17 单个键盘键作为「全局切换键」是否危险。
+    ///
+    /// 判定口径: 这个键一旦被 LL 钩子吞掉, 会不会让**日常 Windows 操作**失效。
+    /// - 编辑/系统类: 退格 制表 回车 空格 ESC 删除 插入 Home/End/PageUp/PageDown 方向键
+    /// - 输入类: 字母 A-Z、数字 0-9、CapsLock
+    /// - 修饰键/系统键: Shift/Ctrl/Alt 单键、左右 Win
+    ///
+    /// 放行的: F1~F24、Pause、ScrollLock、NumLock、PrintScreen, 以及任何**组合键**
+    /// (带修饰键 = 用户明确指定, 不与单键打字冲突)。
+    #[inline]
+    pub(crate) fn is_dangerous_switch_key(vk: u32) -> bool {
+        matches!(
+            vk,
+            0x08            // BACKSPACE
+            | 0x09          // TAB
+            | 0x0D          // ENTER
+            | 0x10..=0x12   // SHIFT / CTRL / ALT (单键)
+            | 0x14          // CAPSLOCK
+            | 0x1B          // ESC
+            | 0x20          // SPACE
+            // PGUP PGDN END HOME ←↑→↓ SELECT PRINT EXECUTE (不含 0x2C PRINTSCREEN)
+            | 0x21..=0x2B
+            | 0x2D..=0x2E   // INSERT DELETE
+            | 0x30..=0x39   // 0-9
+            | 0x41..=0x5A   // A-Z
+            | 0x5B | 0x5C   // 左/右 WIN
+            | 0xA0..=0xA5   // 左右 SHIFT/CTRL/ALT
+        )
+    }
+
+    /// ★R2.17 按**配置里的名字**判断 (设置界面提示用; 组合键恒判为安全)。
+    pub fn switch_key_is_dangerous_name(name: &str) -> bool {
+        let n = name.trim();
+        if n.is_empty() || n.contains('+') {
+            return false;
+        }
+        match Self::input_name_to_device(n) {
+            Some(InputDevice::Keyboard(vk)) => Self::is_dangerous_switch_key(vk),
+            _ => false,
+        }
     }
 
     /// Convert button IDs to bitmask

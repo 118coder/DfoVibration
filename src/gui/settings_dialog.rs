@@ -723,6 +723,21 @@ impl SorahkGui {
                                             self.just_captured_input = true;
                                         }
                                     });
+
+                                    /* ★R2.17 危险键警示: 这个键会被 LL 钩子全局吞掉,
+                                     * 占用 Delete/回车/空格 会让系统删不了文件/打不了字。
+                                     * 运行层已自动停用 (state::is_dangerous_switch_key), 这里
+                                     * 只负责把"为什么按了没反应"讲清楚, 否则用户会以为坏了。 */
+                                    if crate::state::AppState::switch_key_is_dangerous_name(
+                                        &temp_config.switch_key,
+                                    ) {
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            egui::RichText::new(t.switch_key_dangerous())
+                                                .size(12.0)
+                                                .color(Theme::new(self.dark_mode).btn_danger),
+                                        );
+                                    }
                                 });
 
                             ui.add_space(10.0);

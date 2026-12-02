@@ -27,7 +27,9 @@ minimal_vib_preset_job = false
 dfo_player = true
 vib_legacy_client = false
 vib_edition_asked = false
-switch_key = "DELETE"
+# ★R2.17: 默认不设置暂停切换键 (旧默认 DELETE 会被全局拦截, 导致系统删不了文件)。
+# 想用请填 F1~F24 之类的空闲键, 例如 switch_key = "F12"
+switch_key = ""
 universal_macros = []
 input_timeout = 5
 interval = 5

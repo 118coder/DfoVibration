@@ -1,3 +1,78 @@
+R2.17 — 修「系统 Delete 失效」根因 + 新增音频震动简易版 (2026-12-02)
+=================================================================================
+> 两个交付：① 完整版修一个高危回归（全局吞 Delete 键）；② 新增 Lite 简版
+> （只有白名单 + 音频震动，不装任何输入钩子）。两者同一份源码、同一套引擎。
+
+## 一、🔴 高危修复：开软件后系统 Delete / Shift+Delete 全部失效
+
+**用户反馈**：软件开着时，资源管理器里选中文件按 Delete 没反应，Shift+Delete
+也删不掉。用户猜测是白名单机制（"一开始没设白名单就进游戏了"）。
+
+**真正的根因不在白名单，在「暂停切换键」**（三条叠加，缺一不成）：
+
+1. `AppConfig` 的 `switch_key` 默认值是 `DELETE`（`src/config.rs`）。
+2. `handle_key_event` 里切换键的判定写在**白名单/暂停闸门之前**，命中即
+   `return true` 把按键从系统层面吞掉（`src/state/events.rs`）。
+3. 切换键没有任何"危险键"校验 —— 只要是合法键名就能装。
+
+于是：新用户（白名单为空）一开软件，`DELETE` 就被 LL 键盘钩子全局截获，
+按一下既被吞、又会 toggle 一次暂停。资源管理器拿不到 Delete，自然删不了文件；
+`Shift+Delete` 的主键同样是 Delete，一起失效。
+**"白名单为空"恰恰是让它全域生效的原因** —— 用户对现象的归因方向反了，
+但"和白名单有关"的直觉没错：错在切换键根本不看白名单。
+
+**修复（三层，任何一层单独都能止血）**：
+
+| # | 位置 | 改动 |
+|---|---|---|
+| 1 | `src/config.rs` + 仓库根 `Config.toml` | `switch_key` 默认 `"DELETE"` → `""`（不设置），字段加 `#[serde(default)]` |
+| 2 | `src/state/events.rs` | 切换键判定移到闸门之后，只在「白名单内」或「已暂停」时生效（暂停中必须还能按它恢复） |
+| 3 | `src/state/key_names.rs` | 新增危险键拒装表：Delete/退格/回车/空格/ESC/Tab/方向键/Home-End-PgUp-PgDn/字母/数字/单修饰键/单 Win → 自动停用并记日志；`""` 视为合法（不设置） |
+
+**老用户不受"沉默伤害"**：升级后如果配置里还写着 `DELETE`，启动即自动停用
+（系统 Delete 立刻恢复），设置页会显示红字说明"这个键会被全局拦截，已停用"，
+日志记一行 `[SWITCH_KEY] 危险键 ... 已被停用`。想继续用暂停键请换 `F12`。
+
+**回归护栏**（`src/state/tests.rs`，4 条）：
+`test_empty_switch_key_is_valid_and_blocks_nothing` /
+`test_dangerous_switch_key_is_disabled` /
+`test_dangerous_switch_key_table` /
+`test_switch_key_inert_outside_whitelist`（无交互桌面自动跳过）。
+原来那条 `test_switch_key_toggles_once_per_press` 的测试键从 DELETE 换成 F12。
+
+## 二、新增：DfoVibration Lite（音频震动简易版）
+
+**诉求**：只要「白名单 + 音频震动」两项，不含连发与映射；与主源仓库共存、
+代码复用、互不冲突，仅在发版时额外产出一个新包。
+
+**做法：独立 bin，共享 lib**（不是复制一份源码，也不是 `#[cfg]` 满仓插桩）
+
+| 新增 | 作用 |
+|---|---|
+| `src/gui/lite.rs` | Lite 的界面壳：窗口 + 两页导航（约 300 行） |
+| `src/lite_main.rs` | bin 入口，只有三行装配（`sorahk::gui::lite::run()`） |
+| `Cargo.toml` 的 `[[bin]] sorahk-lite` | 让 `cargo build --release` 一次出两个 exe |
+| `docs/release/使用说明模板_Lite.txt` | 简版使用说明（发版时占位替换） |
+
+**复用**：Lite 的页面渲染直接调用主版的两个函数
+`render_whitelist_page` / `render_audio_haptics_page`，配置、后端门面、
+音频引擎与主版是同一份代码。主版改页面，Lite 自动跟着改，不会出现两份 UI 漂移。
+
+**隔离**：`src/main.rs` 一行未改；Lite **不装键盘/鼠标钩子**、不起连发 worker、
+不注入、不挂托盘、不检查更新。因此 Lite 在系统层面**零全局按键拦截** ——
+本次的 Delete 问题在简版上结构性地不可能发生。
+
+**数据**：与完整版共用 `Config.toml`（白名单、音频预设、手感参数互通），
+但不能同时运行两个版本（最后退出的会覆盖配置），使用说明里已写明。
+
+## 三、发版
+
+`release.yml` 一次产出两个包：
+`DfoVibration-Sorahk_R2.17.zip` + `DfoVibration-Lite_R2.17.zip`，
+外置 `SHA256SUMS.txt` 记录 2 个 zip + 2 个 exe 共 4 条摘要。
+两个 exe 都过 11 MB 体积红线。`build-windows.yml` 的产物也一并带上 Lite exe
+（release.yml 出问题时仍可手工组装）。
+
 R2.16b — 音频震动页 UI 简化与白名单语义澄清 (2026-12-02)
 =================================================================================
 > 只改界面与默认值，不动任何震动算法。随 R2.16 一起发布（APP_VERSION 仍为 R2.16）。

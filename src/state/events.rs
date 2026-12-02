@@ -22,7 +22,16 @@ impl AppState {
             false
         };
 
-        if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        /* ★R2.17 (root cause): 闸门提前算。
+         * 切换键原来在闸门**之前**判定并 `return true`, 于是"白名单外/暂停中"它也照吞不误
+         * —— 默认切换键又是 DELETE, 结果就是整个系统的 Delete 被吞掉 (资源管理器里
+         * Delete / Shift+Delete 全无反应)。现在切换键只在「白名单内」或「已暂停」时生效
+         * (暂停中必须仍能按它解除暂停), 其余场合一律透传。 */
+        let paused = self.is_paused();
+        let whitelisted = self.is_process_whitelisted();
+        let gated = unlikely(paused || !whitelisted || is_ime_composing() || injection_cooldown_active());
+
+        if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) && (paused || whitelisted) {
             let kb_vk = self.switch_key_cache.keyboard_vk.load(Ordering::Relaxed);
 
             if kb_vk != 0 && vk_code == kb_vk {
@@ -76,12 +85,6 @@ impl AppState {
         // 冷却期/输入法打字中/白名单外/暂停: 按下事件全部"透传" —— 不拦截也不映射。
         // 抬起事件不能跟着被吞: Released 到不了 worker, 注入的键会永久悬空 (卡键)。
         // 因此抬起始终进入下方派发, 拦截与否由 was_blocked_down 配对决定 (见上)。
-        let gated = unlikely(
-            self.is_paused()
-                || !self.is_process_whitelisted()
-                || is_ime_composing()
-                || injection_cooldown_active()
-        );
         if gated && !is_up {
             return should_block;
         }

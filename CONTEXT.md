@@ -68,7 +68,10 @@
 
 ```
 src/
-├── main.rs              装配: 线程启动顺序 / 托盘 / 信号 / auto_inject
+├── main.rs              完整版装配: 线程启动顺序 / 托盘 / 信号 / auto_inject
+├── lite_main.rs         简版 bin 入口 (只调 sorahk::lite::run)
+├── lite.rs              简版装配: 两个引擎线程 / 更新 / LiteTray / 开窗；不装任何输入钩子
+├── lite_tray.rs         ★R2.19b 简版专用托盘: 直接持 Arc<AppState>，不读全局态、无连发暂停项
 ├── config.rs            AppConfig·KeyMapping·VibrationConfig·ACT 梯度·持久化 (serde 字段=冻结契约)
 ├── state/               AppState 运行态 (一把 Arc 被全部线程共享; OnceLock 全局单例)
 │   ├── mod.rs           结构体(122字段)+new+reload+访问器+注入保险+全局单例
@@ -93,7 +96,8 @@ src/
 ├── xinput.rs            XInput 动态加载 / 5ms 轮询 / 组合键 / 震动出口
 ├── sequence.rs          序列宏引擎 (run_sequence / 录制 poller)
 ├── auto_inject.rs       客户端形态表 + 注入 (等 DNF.exe 出现)
-├── tray.rs / signal.rs / safety.rs   托盘 / Ctrl 信号 / 急退热键
+├── tray.rs              完整版托盘 (依赖键盘钩子注册的全局态; 简版禁止复用)
+├── signal.rs / safety.rs            Ctrl 信号 / 急退热键
 ├── util.rs              监督线程 / 写锁工具 / likely-unlikely
 ├── i18n.rs              四语言文案表 (EN/简中/繁中/日; GUI 现以中文为主, 部分回退 — ADR-0005 前别投资)
 └── gui/                 egui 前端 (~2.3 万行, 全部按页面目录化)
@@ -106,7 +110,8 @@ src/
     ├── vibration_page/  通用震动+全职业预设页 (page/sections/hints/export/presets)
     ├── gamepad_mapping/ 手柄可视化映射页 (model/capture/helpers/svg/page/quick_connect/flow/panel/chord)
     ├── turbo_page/      连发映射页 (page/presets/edit/macros)
-    └── about/error/hid_activation/mouse_*/whitelist/device_*/keyboard_quick   其余弹窗与页
+    ├── about/error/hid_activation/mouse_*/whitelist/device_*/keyboard_quick   其余弹窗与页
+    └── lite/             简版三页签 UI (audio/whitelist/settings)，复用完整版卡片，不画第二套视觉
 ```
 
 **依赖方向（无环，编译器在看管）**：`gui → state → config`；`keyboard/mouse → state`；`rawinput/xinput → state`；`vibration → state + xinput`；`main → 全部装配`。
@@ -117,4 +122,5 @@ crate::gui / gui 依赖允许清单 / config 叶子化 / serde 契约快照）�
 ## 七、线程模型（全部共享 `Arc<AppState>`，以原子量为主）
 
 主线程(GUI) · keyboard_hook · mouse_hook · worker×N(连发注入) · seq-runner(按需) · xinput_thread · rawinput_thread · vibration_thread · auto_inject · tray · key-record-poller · svg-prewarm · ui-keepalive。
+简版(Lite)只起：主线程(GUI) · audio_haptics_thread · vibration_thread · lite-tray（**没有** keyboard_hook / mouse_hook / worker / auto_inject；这是「零全局按键拦截」契约的来源）。
 GUI 与引擎的唯一耦合面 = 60 槽原子参数 + 具名原子量；这正是 params.rs 单一事实源存在的理由。

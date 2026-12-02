@@ -1,5 +1,26 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-02：R2.19b Lite 托盘独立化（本地已改，未 push / 未云端构建）
+
+- **用户反馈**：Lite 版点「最小化到托盘」后窗口消失且无法恢复，看起来像直接关闭。
+- **根因**：R2.19 的 Lite 复用了完整版 `src/tray.rs`；完整版托盘 `TrayIcon::new()`
+  读取全局 `AppState`，而该全局态只在键盘钩子 `KeyboardHook::new()` 中注册。
+  Lite 不装键盘钩子 ⇒ 全局态为空 ⇒ `TRAY_INIT Failed to get app state`
+  （`SorahkDFO_crash.log` 末行坐实）⇒ 托盘线程未启动 ⇒ 窗口隐藏后无恢复入口。
+- **改动**（只动托盘接线，Lite UI/引擎/白名单/设置/更新零改动）：
+  - 新增 `src/lite_tray.rs`：`LiteTray` 直接持有 `Arc<AppState>`，不读全局态；
+    菜单只有 显示窗口 / 关于 / 退出（无连发暂停）；恢复窗口用 `LITE_WINDOW_TITLE`，
+    与 `lite.rs` 的 `with_title` 共用同一常量；启动气泡走 `NIF_INFO`。
+  - `src/lite.rs`：托盘改接 `LiteTray`，线程名 `lite-tray`；其余装配不变。
+  - `src/lib.rs`：新增 `pub mod lite_tray;`；完整版 `tray.rs` / `main.rs` 未改。
+  - `tests/architecture_tests.rs`：新增 `lite_tray_is_independent_from_full_tray` 守卫。
+  - 决策记录：`docs/adr/ADR-0006-Lite托盘独立于完整版.md`。
+- **未做**：未改 `APP_VERSION`（仍 R2.19）、未打 tag/Release、未 push、未云端构建。
+  本机无 Rust 工具链，按约定不下载，需云端跑 `cargo test --profile iter --tests` 与
+  `cargo build --release` 验证。
+- **下一步**：用户确认后 push 分支触发 build-windows，下载新 Artifacts 实机点
+  「✕ → 最小化到托盘 → 托盘右键显示窗口 / 关于 / 退出」三条路径。
+
 ## 2026-11-24：R2.15 正式发布准备（用户已授权 PR、合并与 Release）
 
 - 远程复核：main 仍为 `a7853e4d5f2664cc3c6ddee704d5ad1b00d0c289`，latest 为 R2.14，R2.15 未占用；工作分支 `fix/pause-independent-haptics-20261124`。

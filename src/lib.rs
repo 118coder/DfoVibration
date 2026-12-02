@@ -26,8 +26,10 @@ pub mod auto_inject;
 pub mod rawinput;
 pub mod sequence;
 pub mod state;
-/// 系统托盘 (简版也保留: 显示窗口 / 关于 / 退出)
+/// 系统托盘 (完整版用; 简版**不用**这一份 —— 它依赖键盘钩子注册的全局态)
 pub mod tray;
+/// ★R2.19b 简版专用托盘: 直接持有 AppState，不读全局态、无连发暂停项、用 Lite 标题恢复窗口
+pub mod lite_tray;
 /// ★v24.55 检查更新 (WinHTTP + 多源清单, 不强制、不自动替换 exe)
 pub mod update;
 pub mod util;

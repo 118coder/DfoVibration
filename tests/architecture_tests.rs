@@ -240,3 +240,39 @@ fn toml_contract_app_config() {
     let actual = toml_keys(&sorahk::config::AppConfig::default());
     check_contract("AppConfig (Config.toml)", &actual, EXPECTED_APP_KEYS);
 }
+
+/// ── 5: Lite 托盘必须和完整版托盘分离 ────────────────────────────────────
+/// R2.19 病历: 简版复用了完整版 `TrayIcon`，而后者依赖键盘钩子注册的全局
+/// `AppState`。简版不装键盘钩子 ⇒ 托盘线程启动即失败 ⇒ 窗口隐藏后无法恢复。
+/// 这条守卫把"简版托盘直接持有 state、不读全局态、不带连发暂停项"钉死，
+/// 防止后续有人图省事又接回完整版托盘。
+#[test]
+fn lite_tray_is_independent_from_full_tray() {
+    let lite = fs::read_to_string(src_dir().join("lite.rs")).unwrap();
+    let tray = fs::read_to_string(src_dir().join("lite_tray.rs")).unwrap();
+
+    assert!(
+        lite.contains("lite_tray::LiteTray::new"),
+        "Lite 装配必须使用自己的 LiteTray"
+    );
+    assert!(
+        !lite.contains("crate::tray::TrayIcon"),
+        "Lite 不得再复用完整版 TrayIcon (它依赖键盘钩子的全局态)"
+    );
+    assert!(
+        !tray.contains("get_global_state"),
+        "LiteTray 不得读取全局 AppState，必须由装配层直接传入 Arc<AppState>"
+    );
+    assert!(
+        tray.contains("Arc<AppState>"),
+        "LiteTray 必须直接持有 Arc<AppState>"
+    );
+    assert!(
+        !tray.contains("tray_pause"),
+        "简版不装输入钩子，托盘菜单不得出现连发暂停项"
+    );
+    assert!(
+        tray.contains("LITE_WINDOW_TITLE") && lite.contains("crate::lite_tray::LITE_WINDOW_TITLE"),
+        "Lite 托盘恢复窗口与 ViewportBuilder 必须共用同一个窗口标题常量"
+    );
+}

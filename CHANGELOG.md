@@ -1,3 +1,40 @@
+R2.19b — Lite 托盘独立化：修「最小化到托盘后无法恢复」(2026-12-02)
+=================================================================================
+> 保持 R2.19 的 Lite UI 与全部功能范围不变；只把托盘从完整版实现里分离出来，
+> 消除简版依赖键盘钩子全局态这一条病根。**未改 APP_VERSION、未 push、未云端构建。**
+
+## 根因（实机日志坐实）
+
+`SorahkDFO_crash.log` 末尾：
+
+```
+[thread:tray] [uptime:0s] [v:R2.19] [TRAY_INIT] Failed to get app state
+```
+
+R2.19 让简版复用完整版 `src/tray.rs`。那份 `TrayIcon::new()` 第一件事是读取全局
+`AppState`，而全局态只在完整版 `KeyboardHook::new()`（键盘钩子线程）里注册。
+简版按设计不装键盘/鼠标钩子 ⇒ 全局态永远为空 ⇒ 托盘线程启动即失败 ⇒
+点「最小化到托盘」把窗口隐藏后，没有任何入口能把窗口叫回来，用户看到的就是"程序关了"。
+
+## 修复
+
+- 新增 `src/lite_tray.rs`（简版专用托盘）：
+  - 直接持有装配层传入的 `Arc<AppState>`，**不读全局态**；
+  - 窗口标题用 `LITE_WINDOW_TITLE` 常量，与 `ViewportBuilder::with_title` 共用，
+    `FindWindowW` 不再拿完整版标题去找 Lite 窗口；
+  - 右键菜单只留「显示窗口 / 关于 / 退出」，去掉连发暂停项（简版无输入钩子）；
+  - 启动气泡走 `NIF_INFO`，不依赖 AUMID/Toast 注册；消息循环 5~10ms 空转。
+- `src/lite.rs` 改接 `lite_tray::LiteTray`，线程名 `lite-tray`；其余装配（两个引擎线程、
+  更新、设置页、白名单、自绘标题栏）一行未动。
+- `src/lib.rs` 暴露 `lite_tray` 模块；完整版 `src/tray.rs` 与 `src/main.rs` 零改动。
+- `tests/architecture_tests.rs` 新增守卫 `lite_tray_is_independent_from_full_tray`：
+  禁止 Lite 再引用完整版托盘、禁止 LiteTray 读全局态或出现连发暂停项。
+
+## 验证状态
+
+- 本机无 Rust 工具链（按约定不下载），**未本地编译**；需 push 后由 GitHub Actions 云端验证。
+- 架构守卫为源码静态断言，随云端 `cargo test --profile iter --tests` 一起跑。
+
 R2.19 — 简版补托盘/更新/设置页 + 预设精简为三档 (2026-12-02)
 =================================================================================
 > 简版（Lite）从"两页小窗"补成"能长期用的客户端"；预设按 Owner 决定收敛为三档，

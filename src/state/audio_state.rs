@@ -7,7 +7,7 @@
 //! - 参数镜像进原子量, reload_config 逐项 store, 引擎每 tick 读取 (无锁热路径)。
 //!
 //! ★v24.60: 删除 YAMNet (sem) / MRX (sep) AI 层的全部字段; 参数集改为融合引擎
-//! (xbox6 骨架 + AudioVibration 映射) 的直译, 默认值取内置预设第一档「游戏强劲」。
+//! (xbox6 骨架 + AudioVibration 映射) 的直译, 默认值取内置预设第一档「清晰音效」。
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -130,7 +130,7 @@ pub struct AudioTelemetry {
 pub struct AudioHapState {
     /// 总开关 (配置镜像; 关 = 引擎闲置 + 输出归零, 主模式/DLL 模式零影响)
     pub enabled: AtomicBool,
-    // ── 融合引擎参数 (reload_config 镜像; 引擎每 tick 读; 默认值 = 预设「游戏强劲」) ──
+    // ── 融合引擎参数 (reload_config 镜像; 引擎每 tick 读; 默认值 = 预设「清晰音效」) ──
     pub master_gain: AtomicU32, // % 0..=150 全局总强度
     pub low_gain: AtomicU32,    // % 低频量感 (左马达)
     pub high_gain: AtomicU32,   // % 高频量感 (右马达)
@@ -196,7 +196,7 @@ pub struct AudioHapState {
 
 impl Default for AudioHapState {
     fn default() -> Self {
-        // 默认值 = 内置预设第一档「游戏强劲」(用户实机调校 + 屏蔽层全开)。
+        // 默认值 = 内置预设第一档「清晰音效」(用户实机调校)。
         let g = &crate::audio_haptics::mapping::PRESETS[0];
         Self {
             enabled: AtomicBool::new(false),
@@ -372,7 +372,7 @@ mod tests {
         assert!(!s.is_enabled());
         assert_eq!(s.output(), (0, 0));
         assert_eq!(s.status.load(Ordering::Relaxed), AUDIO_STATUS_OFF);
-        // 引擎默认参数 = 内置预设第一档 (★v24.61 起为「人声清晰」; 断言跟随排序不写死)
+        // 引擎默认参数 = 内置预设第一档 (★R2.19 起为「清晰音效」; 断言跟随排序不写死)
         let g = &crate::audio_haptics::mapping::PRESETS[0];
         assert_eq!(s.mask_threshold.load(Ordering::Relaxed), g.mask_threshold);
         assert_eq!(
@@ -467,7 +467,7 @@ mod tests {
     }
 
     /// ★v24.60 一致性兜底: config.rs 是叶子模块, 默认值硬编码 (不许引用
-    /// audio_haptics)。这里保证 config 默认值与内置预设「游戏强劲」逐字段一致,
+    /// audio_haptics)。这里保证 config 默认值与内置预设第一档「清晰音效」逐字段一致,
     /// 改预设忘了同步 config 时在这里爆。
     #[test]
     fn config_defaults_match_preset() {

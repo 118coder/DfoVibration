@@ -49,6 +49,14 @@ use smallvec::SmallVec;
 
 pub use error_dialog::show_error;
 
+/// ★R2.19 供顶层装配入口（如 `src/lite.rs`）复用同一套字体加载。
+///
+/// `fonts` 模块本身对 `gui` 外部不可见（避免 GUI 细节外泄），这里只开一个
+/// "装字体"的窄口子 —— 与 `SorahkGui::run` 内部调用的是同一个函数。
+pub fn load_app_fonts(ctx: &egui::Context, language: crate::i18n::Language) {
+    fonts::load_fonts(ctx, language);
+}
+
 /// Pre-parsed switch key configuration.
 #[derive(Clone, Debug)]
 enum ParsedSwitchKey {

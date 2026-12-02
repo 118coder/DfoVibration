@@ -117,6 +117,9 @@ fn main() -> Result<()> {
         }
     };
 
+    /* ★R2.19 预设更名/精简的标签迁移 (只改名字, 不动参数)。 */
+    audio_haptics::mapping::migrate_preset_label(&mut config.audio_haptics.preset);
+
     /* ★R2.14: 「仅用连发」(dfo_player=false) → 震动关闭并落盘 (原 SorahkGui::new 的启动修正
      * 移到装配处、AppState 构造前 —— 保证运行态镜像的就是修正后的配置)。 */
     if !config.dfo_player && config.vibration.enabled {

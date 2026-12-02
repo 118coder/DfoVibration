@@ -219,6 +219,9 @@ fn run_lite(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot
 
         // ── ① 关闭态 + 简单档 + 白名单 (一屏 760) ──
         let mut cfg = base_config.clone();
+        /* ★R2.19: 与 `lite::run()` 走同一份默认值 (默认 B 模式),
+         * 否则截图里显示 A、真机显示 B, 验收就成了假象。 */
+        crate::gui::lite::apply_lite_defaults(&mut cfg);
         cfg.dark_mode = dark;
         cfg.guide_seen = true;
         cfg.audio_haptics.enabled = false;
@@ -244,6 +247,7 @@ fn run_lite(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot
 
         // ── ② 开启态 · 简单档 + 白名单两条 (一屏 760) ──
         let mut cfg = base_config.clone();
+        crate::gui::lite::apply_lite_defaults(&mut cfg);
         cfg.dark_mode = dark;
         cfg.guide_seen = true;
         cfg.audio_haptics.enabled = true;
@@ -267,15 +271,17 @@ fn run_lite(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot
         }
         shots.push(app.headless.shot(&out, &format!("lite-audio-simple-{suffix}"))?);
 
-        st.page = LitePage::Whitelist;
-        let mut out = app.render_lite_once(&mut st);
-        for _ in 0..2 {
-            out = app.render_lite_once(&mut st);
+        for (page, slug) in [
+            (LitePage::Whitelist, "lite-whitelist-filled"),
+            (LitePage::Settings, "lite-settings"),
+        ] {
+            st.page = page;
+            let mut out = app.render_lite_once(&mut st);
+            for _ in 0..2 {
+                out = app.render_lite_once(&mut st);
+            }
+            shots.push(app.headless.shot(&out, &format!("{slug}-{suffix}"))?);
         }
-        shots.push(
-            app.headless
-                .shot(&out, &format!("lite-whitelist-filled-{suffix}"))?,
-        );
 
         // ── ③ 进阶 / 全部 (整页 2400) ──
         let mut tall = plan.opts.clone();

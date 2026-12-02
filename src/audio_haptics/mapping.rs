@@ -232,14 +232,15 @@ pub struct Preset {
 
 /// 全部内置预设 (顺序即 UI 展示顺序; 第一项 = 默认推荐档)。
 ///
-/// ★v24.61 排序按 Owner 实测结论调整: 「人声清晰」「轻柔细腻」两档实测最好,
-/// **打游戏也优先推荐**, 故提到最前; 原主档「游戏强劲」往后排。
-/// 末尾追加「测试版(全0)」(总强度 0% = 引擎在跑但完全不震, 对齐震动区的全0测试档)。
+/// ★R2.19 精简为三档 (Owner 决定, 精简版与经典版统一): 只保留
+/// 「清晰音效」「全频强烈」「测试全0」。原来那几档 (轻柔细腻/游戏强劲/低频沉浸)
+/// 的调参对象是旧引擎, 与 B/C 智能模式的参数体系对不上, 一并下线。
+/// 末尾「测试全0」= 总强度 0% (引擎在跑但完全不震), 排障用。
 pub const PRESETS: &[Preset] = &[
     Preset {
-        name: "人声清晰",
-        // ★v24.61 默认推荐档 (Owner 实测最佳): 只跟人声频段, BGM/环境音几乎不进,
-        // 打游戏/看剧情都干净利落。数值来自 xbox6「人声清晰」预设。
+        name: "清晰音效",
+        // ★R2.19 默认推荐档: 只留中频 (人声 + 技能/刀剑音效), 低频轰鸣与 BGM 压低,
+        // 所以听起来"清晰"。参数沿用原第一档 (数值不变, 只改名)。
         master_gain_pct: 72,
         low_gain_pct: 100,
         high_gain_pct: 100,
@@ -262,81 +263,8 @@ pub const PRESETS: &[Preset] = &[
         vocal_high_hz: 3600,
     },
     Preset {
-        name: "轻柔细腻",
-        // ★v24.61 Owner 实测次佳: 强扩张曲线 + 微颤纹理, 轻声内容也有细腻反馈。
-        master_gain_pct: 52,
-        low_gain_pct: 100,
-        high_gain_pct: 100,
-        punch_pct: 146,
-        mask_threshold: 340,
-        adaptive_threshold: true,
-        auto_profile: true,
-        music_mask_pct: 40,
-        quiet_mask: true,
-        rhythm_pct: 30,
-        texture_pct: 50,
-        attack_pct: 24,
-        release_pct: 8,
-        dead_zone_pct: 6,
-        map_max: 4800,
-        dual_motor: false,
-        vocal_only: true,
-        bass_high_hz: 480,
-        vocal_low_hz: 700,
-        vocal_high_hz: 3300,
-    },
-    Preset {
-        name: "游戏强劲",
-        // 打击感档: 阈值/满量程/曲线/频带 来自用户实机调校 (XboxAudioRumbleStudio.settings.json);
-        // 屏蔽层全开 (智能识别 + 自适应底噪 + BGM 压制 60%)。
-        master_gain_pct: 67,
-        low_gain_pct: 100,
-        high_gain_pct: 100,
-        punch_pct: 82,
-        mask_threshold: 400,
-        adaptive_threshold: true,
-        auto_profile: true,
-        music_mask_pct: 60,
-        quiet_mask: true,
-        rhythm_pct: 66,
-        texture_pct: 20,
-        attack_pct: 75,
-        release_pct: 10,
-        dead_zone_pct: 4,
-        map_max: 6000,
-        dual_motor: true,
-        vocal_only: false,
-        bass_high_hz: 750,
-        vocal_low_hz: 600,
-        vocal_high_hz: 4200,
-    },
-    Preset {
-        name: "低频沉浸",
-        // xbox6「低频沉浸」预设: 双马达主低频, 看电影/大场面用。
-        master_gain_pct: 86,
-        low_gain_pct: 120,
-        high_gain_pct: 80,
-        punch_pct: 104,
-        mask_threshold: 220,
-        adaptive_threshold: true,
-        auto_profile: false,
-        music_mask_pct: 20,
-        quiet_mask: true,
-        rhythm_pct: 80,
-        texture_pct: 10,
-        attack_pct: 46,
-        release_pct: 16,
-        dead_zone_pct: 4,
-        map_max: 5200,
-        dual_motor: true,
-        vocal_only: false,
-        bass_high_hz: 640,
-        vocal_low_hz: 600,
-        vocal_high_hz: 4000,
-    },
-    Preset {
-        name: "全频强劲",
-        // xbox6「全频强劲」预设: 不做任何屏蔽, 所有声音直接跟 (AudioVibration 裸手感)。
+        name: "全频强烈",
+        // xbox6 全频档: 不做任何屏蔽, 所有声音直接跟 (AudioVibration 裸手感)。
         master_gain_pct: 100,
         low_gain_pct: 100,
         high_gain_pct: 100,
@@ -359,8 +287,8 @@ pub const PRESETS: &[Preset] = &[
         vocal_high_hz: 4200,
     },
     Preset {
-        name: "测试版(全0)",
-        // ★v24.61 对齐震动区「测试版(全0)」: 总强度 0% → 引擎在跑但完全不震。
+        name: "测试全0",
+        // 对齐震动区的全0测试档: 总强度 0% → 引擎在跑但完全不震。
         // 用途: 验证"不震是音频引擎关了还是手柄/驱动问题" (自检仍会震 = 马达链正常)。
         master_gain_pct: 0,
         low_gain_pct: 100,
@@ -389,6 +317,40 @@ pub const PRESETS: &[Preset] = &[
 /// 内置预设永远在代码里, 想改手感请另存新名字)。
 pub fn is_protected_preset(name: &str) -> bool {
     PRESETS.iter().any(|p| p.name == name)
+}
+
+/// ★R2.19 精简掉的内置档名（配置迁移时落成"自定义"，参数原样保留）。
+pub const RETIRED_PRESETS: &[&str] = &["轻柔细腻", "游戏强劲", "低频沉浸"];
+
+/// ★R2.19 旧预设名 → 现行名（配置迁移用）。
+///
+/// 只改**标签**，不动任何参数 —— 用户配置里的数值是他当时听到的手感，
+/// 改名不该把声音一起改掉。返回 `None` = 名字已失效且没有对应档
+/// （原来的轻柔细腻/游戏强劲/低频沉浸），由调用方落成"自定义"。
+/// 左列是**旧名**，只在这里出现一次用于识别；界面/文档一律用新名。
+pub fn migrate_preset_name(old: &str) -> Option<&'static str> {
+    match old {
+        "人声清晰" => Some("清晰音效"),
+        "全频强劲" => Some("全频强烈"),
+        "测试版(全0)" => Some("测试全0"),
+        "清晰音效" | "全频强烈" | "测试全0" => Some(preset_by_name(old)?.name),
+        _ => None,
+    }
+}
+
+/// 把配置里的预设**标签**迁移到现行名（纯字符串操作，不依赖 config 类型 ——
+/// `config.rs` 必须保持叶子模块，不能反向引用本模块）。
+///
+/// 只改标签、不动参数：用户听到的手感不该因为改名而变。
+/// 调用点 = 两个装配根（`main.rs` / `src/lite.rs`）载入配置之后。
+pub fn migrate_preset_label(label: &mut String) {
+    let cur = label.clone();
+    if let Some(new_name) = migrate_preset_name(&cur) {
+        *label = new_name.to_string();
+    } else if RETIRED_PRESETS.contains(&cur.as_str()) {
+        /* 只对"确定是已下线的内置档"改名；用户自己的预设名必须原样保留 */
+        *label = "自定义".to_string();
+    }
 }
 
 /// 按名字取预设 (找不到 → None)。
@@ -451,7 +413,7 @@ mod tests {
 
     #[test]
     fn presets_cover_all_names_and_defaults_are_tuned() {
-        assert_eq!(PRESETS.len(), 6, "5 档手感 + 测试版(全0)");
+        assert_eq!(PRESETS.len(), 3, "★R2.19 精简为三档");
         for p in PRESETS {
             assert!(!p.name.is_empty());
             assert!(p.mask_threshold <= 1200 && p.map_max >= 1000);
@@ -461,15 +423,18 @@ mod tests {
                 p.name
             );
         }
-        // ★v24.61: 第一项 = 默认推荐档 (Owner 实测「人声清晰」最好, 打游戏也优先推荐)
-        assert_eq!(PRESETS[0].name, "人声清晰");
-        assert!(is_protected_preset("人声清晰") && is_protected_preset("测试版(全0)"));
+        // ★R2.19: 第一项 = 默认推荐档「清晰音效」
+        assert_eq!(PRESETS[0].name, "清晰音效");
+        assert!(is_protected_preset("清晰音效") && is_protected_preset("测试全0"));
         assert!(!is_protected_preset("我的手感"));
-        let g = preset_by_name("游戏强劲").expect("打击感档存在");
-        assert_eq!(g.mask_threshold, 400, "门槛 = 用户实机调校值");
-        assert!(g.adaptive_threshold && g.auto_profile, "该档开屏蔽");
         // 全0测试档: 总强度 0% → 引擎在跑但完全不震
-        let z = preset_by_name("测试版(全0)").expect("全0档存在");
+        let z = preset_by_name("测试全0").expect("全0档存在");
         assert_eq!(z.master_gain_pct, 0, "全0档总强度必须为 0");
+        // 旧名迁移: 改名 → 对应新名; 已下线的档 → None (调用方落成"自定义")
+        assert_eq!(migrate_preset_name("人声清晰"), Some("清晰音效"));
+        assert_eq!(migrate_preset_name("全频强劲"), Some("全频强烈"));
+        assert_eq!(migrate_preset_name("测试版(全0)"), Some("测试全0"));
+        assert_eq!(migrate_preset_name("清晰音效"), Some("清晰音效"));
+        assert_eq!(migrate_preset_name("游戏强劲"), None);
     }
 }

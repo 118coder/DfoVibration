@@ -515,13 +515,13 @@ impl SorahkGui {
             },
             |ui| {
                 ui.label(th.hint_text(
-                    "先点一个场景就能用。想按口味微调，到「手感调节」里拖滑条。实测推荐「人声清晰」——打游戏、看剧情都合适。",
+                    "先点一个场景就能用。想按口味微调，到「手感调节」里拖滑条。实测推荐「清晰音效」——打游戏、看剧情都合适。",
                 ));
                 ui.add_space(SP_M);
 
                 let total = ui.available_width();
                 let gap = SP_S;
-                // 6 档预设: 宽松 3×2（描述一行放得下, 不再断词）; 窄屏 2×3
+                // ★R2.19 只剩 3 档: 宽屏一行 3 个, 窄屏 2 列; 描述一行放得下, 不再断词
                 let cols = if total >= 640.0 {
                     3
                 } else {
@@ -1299,7 +1299,7 @@ impl SorahkGui {
             ui.horizontal(|ui| {
                 if ui
                     .add(th.secondary_button("还原默认"))
-                    .on_hover_text("清空我的全部自定义预设，并回到推荐档「人声清晰」")
+                    .on_hover_text("清空我的全部自定义预设，并回到推荐档「清晰音效」")
                     .clicked()
                 {
                     let _ = self
@@ -1309,7 +1309,7 @@ impl SorahkGui {
                         });
                     self.audio_user_sel = 0;
                     self.audio_apply_first_preset();
-                    self.audio_export_msg = Some("已清空自定义预设，回到「人声清晰」".to_string());
+                    self.audio_export_msg = Some("已清空自定义预设，回到「清晰音效」".to_string());
                     dirty = true;
                 }
                 ui.label(th.hint_text("会清空「我的预设」，引擎参数回到推荐档"));
@@ -1556,12 +1556,10 @@ pub(super) fn preset_tile(
 /// 预设名 → (场景一句话, 手感一句话)。宫格用短的, 悬停出长的。
 pub(super) fn preset_copy(name: &str) -> (&'static str, &'static str) {
     match name {
-        "人声清晰" => ("打游戏 / 看剧情（实测最佳）", "只跟人声频段，杂音不理"),
-        "轻柔细腻" => ("轻声内容（实测次佳）", "细腻微颤，轻声也有反馈"),
-        "游戏强劲" => ("打击感拉满", "招招猛震，压制背景音乐"),
-        "低频沉浸" => ("看电影 / 大场面", "爆炸低音，轰隆感拉满"),
-        "全频强劲" => ("要最猛的裸手感", "所有声音都直接震"),
-        _ => ("排障用", "排障用：确认马达正常"),
+        // ★R2.19: 内置预设精简为三档, 文案跟着名字走 (「清晰音效」= 中频清楚, 不是"只跟人声")
+        "清晰音效" => ("打游戏 / 看剧情（推荐）", "人声与技能音效清楚，轰鸣和 BGM 压低"),
+        "全频强烈" => ("要最猛的裸手感", "所有声音都直接震，不加筛选"),
+        _ => ("排障用", "总强度 0%：引擎在跑但不震，用来确认其它环节"),
     }
 }
 

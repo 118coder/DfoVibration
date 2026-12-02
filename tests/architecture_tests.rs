@@ -90,7 +90,15 @@ fn no_gui_dep_outside_gui() {
     let mut offenders = Vec::new();
     for f in &files {
         let path = f.to_string_lossy().replace('\\', "/");
-        if path.contains("/src/gui/") || path.ends_with("/src/main.rs") {
+        /* 豁免: GUI 自身 + **装配根**。
+         * 本项目有两个二进制 (`sorahk` / `sorahk-lite`)，各自的装配根都必须能同时
+         * 触碰"表现层"与"系统层"(起引擎/挂钩子/开窗) —— 这正是 `main.rs` 一直享有的
+         * 豁免。`src/lite.rs` 是第二个装配根, 同理豁免; 规则本意(库模块不得反向依赖
+         * 表现层)对它不适用, 因为它本身就不被任何库模块依赖。 */
+        if path.contains("/src/gui/")
+            || path.ends_with("/src/main.rs")
+            || path.ends_with("/src/lite.rs")
+        {
             continue; // GUI 自身与装配根豁免
         }
         let text = fs::read_to_string(f).unwrap();

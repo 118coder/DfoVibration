@@ -1,0 +1,146 @@
+//! ★R2.19 简易版 (Lite) 的**装配层**：读配置 → 起引擎 → 开窗 → 退出落盘。
+//!
+//! ## 为什么单独一个模块，而不是塞进 `gui::lite`
+//! `tests/architecture_tests.rs` 的 `gui_dependency_allowlist` 规定
+//! **GUI 层不得直接引用 `crate::vibration`**（钩子/引擎/托盘这类"接线与系统层"
+//! 只能由启动层触碰）。简版需要起震动线程，所以装配放在这里，
+//! `gui::lite` 退化成纯界面（`lite_frame` + 两个页面）。
+//!
+//! ## 与完整版 `main.rs` 的差别（只有"少了什么"）
+//! 不装键盘/鼠标钩子、不起连发 worker、不注入、不做自动注入。
+//! 因此简版在系统层面**零全局按键拦截**。
+//!
+//! 保留的是"用得上"的那几样（★R2.19）：**系统托盘**（显示窗口 / 关于 / 退出）、
+//! **检查更新**（到期自动检查 + 设置页手动检查 + 右下角小浮窗）、
+//! **设置页**（外观语言 / 设备管理 / 更新 / 关于）。
+//!
+//! ## 但引擎一条都不能少（★R2.19 的教训）
+//! ```text
+//! audio_haptics::spawn  →  采集 + 频谱 + 算左右马达电平（只写原子量）
+//! vibration::run        →  每 15ms 把电平真正写进 XInput 马达（max 合流）
+//! ```
+//! R2.17/R2.18 的简版只起了前者：界面上频谱在跳、手柄一动不动。
+//! 简版没有 DLL 共享内存可读，游戏通道恒 0，等价于"纯音频输出"。
+
+use std::sync::Arc;
+
+use eframe::egui;
+
+use crate::backend::{Backend, BackendService};
+use crate::config::AppConfig;
+use crate::gui::lite::{LiteState, apply_lite_defaults};
+use crate::gui::{SorahkGui, show_error};
+use crate::state::AppState;
+
+/// Lite 主窗口。内部只持有一个 `SorahkGui`（拿 backend/主题）+ 自己的瞬态。
+pub struct LiteApp {
+    gui: SorahkGui,
+    st: LiteState,
+}
+
+impl LiteApp {
+    fn new(backend: Backend) -> Self {
+        Self {
+            gui: SorahkGui::new(backend),
+            st: LiteState::default(),
+        }
+    }
+}
+
+impl eframe::App for LiteApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let Self { gui, st } = self;
+        gui.lite_frame(ctx, st);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // 落盘 + 通知运行线程收尾（与完整版同一语义）
+        self.gui.backend.quit();
+    }
+}
+
+/// 简版入口：装配 → 开窗。`src/lite_main.rs` 只调这一行。
+pub fn run() -> anyhow::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info
+            .location()
+            .map(|l| format!(" @ {}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_default();
+        crate::util::crash_log("PANIC", &format!("{}{loc}", info));
+    }));
+
+    let mut config = match AppConfig::load_or_create("Config.toml") {
+        Ok(cfg) => cfg,
+        Err(e) => return show_error(&format!("Failed to load configuration: {e}")),
+    };
+
+    /* ★R2.19 预设更名/精简的标签迁移 (只改名字, 不动参数) —— 与完整版同一份。 */
+    crate::audio_haptics::mapping::migrate_preset_label(&mut config.audio_haptics.preset);
+
+    // ★R2.19 简版默认 B（智能增强）；与无头截图共用同一份规则
+    apply_lite_defaults(&mut config);
+
+    let (language, always_on_top) = (config.language, config.always_on_top);
+
+    let state = match AppState::new(config.clone()) {
+        Ok(state) => Arc::new(state),
+        Err(e) => {
+            return show_error(&format!("Failed to initialize application state: {e}"));
+        }
+    };
+
+    /* 两个线程缺一不可（见文件头）。少了 vibration::run 就是"界面在动、手柄不震"。 */
+    crate::audio_haptics::spawn(state.clone());
+    crate::vibration::run(state.clone());
+
+    /* ★R2.19 系统托盘: 与完整版同一个 TrayIcon (菜单 显示窗口/关于/退出)。
+     * 关闭窗口 = 最小化到托盘 (见 `lite_frame` 的 close_requested 分支),
+     * 真正退出走托盘菜单或关闭确认弹窗里的「退出」。 */
+    if state.show_tray_icon() {
+        let tray_state = state.clone();
+        crate::util::spawn_supervised("tray", move || {
+            match crate::tray::TrayIcon::new(tray_state.should_exit.clone()) {
+                Ok(mut tray) => {
+                    let translations = crate::i18n::CachedTranslations::new(tray_state.language());
+                    let msg = translations.tray_notification_launched().to_string();
+                    let _ = tray.show_info(&msg);
+                    let _ = tray.run_message_loop();
+                }
+                Err(e) => crate::util::crash_log("TRAY_INIT", &e.to_string()),
+            }
+        });
+    }
+
+    let backend: Backend = Arc::new(BackendService::new(state, config, "Config.toml"));
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1000.0, 760.0])
+        .with_min_inner_size([880.0, 620.0])
+        .with_resizable(true)
+        .with_title("DfoVibration Lite —— 音频震动 (简版)")
+        .with_icon(crate::gui::utils::create_icon())
+        .with_taskbar(true)
+        .with_visible(true)
+        /* ★R2.19 自绘标题栏（与完整版一致）：无系统边框，
+         * 品牌/页签/窗口按钮全在顶栏里画。
+         * 拖动 = `render_title_bar_drag`，三按钮 = `render_window_controls`。 */
+        .with_decorations(false);
+    if always_on_top {
+        viewport = viewport.with_always_on_top();
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "DfoVibration Lite",
+        options,
+        Box::new(move |cc| {
+            crate::gui::load_app_fonts(&cc.egui_ctx, language);
+            Ok(Box::new(LiteApp::new(backend)))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("Failed to run Lite GUI: {e}"))
+}

@@ -78,7 +78,7 @@ note = ""
 
 [audio_haptics]
 enabled = false
-preset = "人声清晰"
+preset = "清晰音效"
 master_gain_pct = 72
 low_gain_pct = 100
 high_gain_pct = 100

@@ -986,3 +986,97 @@ impl Drop for DeviceManagerDialog {
         }
     }
 }
+
+impl crate::gui::SorahkGui {
+    /// 设备管理弹窗的整段接线：懒创建 → 渲染 → 偏好落盘 → 设备重新激活。
+    ///
+    /// ★R2.19 从 `main_window` 抽出来：主版与简版都要"设备管理"，逻辑必须只有一份，
+    /// 否则两边迟早走偏（简版曾经就因为少起一个线程而完全不震）。
+    /// `slot` 由调用方持有（主版在 `SorahkGui::device_manager_dialog`，简版在 `LiteState`）。
+    /// 返回 `true` = 用户请求关闭。
+    pub(super) fn render_device_manager_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        slot: &mut Option<DeviceManagerDialog>,
+    ) -> bool {
+        if slot.is_none() {
+            let mut dialog = DeviceManagerDialog::new();
+            let prefs = self
+                .backend
+                .with_config(|c| c.device_api_preferences.clone());
+            dialog.load_preferences(&prefs);
+            dialog.refresh_devices();
+            *slot = Some(dialog);
+        }
+        let Some(dialog) = slot.as_mut() else {
+            return false;
+        };
+
+        let hid_baselines = self.backend.with_config(|c| c.hid_baselines.clone());
+        let mut activated_devices =
+            std::collections::HashSet::with_capacity(hid_baselines.len());
+        for baseline in &hid_baselines {
+            // device_id 形如 "VID:PID" 或 "VID:PID:Serial"
+            if let Some(colon_pos) = baseline.device_id.find(':') {
+                let vid_str = &baseline.device_id[..colon_pos];
+                let remaining = &baseline.device_id[colon_pos + 1..];
+                if let Some(second_colon) = remaining.find(':') {
+                    let pid_str = &remaining[..second_colon];
+                    if let (Ok(vid), Ok(pid)) = (
+                        u16::from_str_radix(vid_str, 16),
+                        u16::from_str_radix(pid_str, 16),
+                    ) {
+                        activated_devices.insert((vid, pid));
+                    }
+                } else if let (Ok(vid), Ok(pid)) = (
+                    u16::from_str_radix(vid_str, 16),
+                    u16::from_str_radix(remaining, 16),
+                ) {
+                    activated_devices.insert((vid, pid));
+                }
+            }
+        }
+
+        let should_close =
+            dialog.render(ctx, self.dark_mode, &self.translations, &activated_devices);
+
+        let changed_prefs = dialog.take_changed_preferences();
+        if !changed_prefs.is_empty() {
+            /* ★R2.14: 偏好写入走 backend (Save 落盘), 系统侧登记走 backend 透传 */
+            let _ = self
+                .backend
+                .update_config(crate::ui_api::Commit::Save, |c| {
+                    for (key, pref) in &changed_prefs {
+                        c.device_api_preferences.insert(key.clone(), *pref);
+                    }
+                });
+            for (key, pref) in changed_prefs {
+                if let Some((vid, pid)) = key.split_once(':')
+                    && let (Ok(vid_u16), Ok(pid_u16)) =
+                        (u16::from_str_radix(vid, 16), u16::from_str_radix(pid, 16))
+                {
+                    self.backend.apply_device_api_preference(vid_u16, pid_u16, pref);
+                }
+            }
+        }
+
+        let devices_to_reactivate = dialog.take_devices_to_reactivate();
+        if !devices_to_reactivate.is_empty() {
+            let _ = self
+                .backend
+                .update_config(crate::ui_api::Commit::Save, |c| {
+                    for (vid, pid) in &devices_to_reactivate {
+                        let vid_pid_prefix = format!("{vid:04X}:{pid:04X}");
+                        c.hid_baselines
+                            .retain(|b| !b.device_id.starts_with(&vid_pid_prefix));
+                    }
+                });
+            for (vid, pid) in devices_to_reactivate {
+                self.backend.clear_device_baseline(vid, pid);
+            }
+            dialog.refresh_devices();
+        }
+
+        should_close
+    }
+}

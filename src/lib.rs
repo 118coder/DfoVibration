@@ -13,6 +13,8 @@ pub mod hid_layout;
  * 并还原 config.rs / gui 三处接线 (详见 docs/frozen/hidhide.rs 文件头)。 */
 // pub mod hidhide;
 pub mod i18n;
+/// ★R2.19 简版 (Lite) 装配层: 起引擎 + 开窗 (GUI 层不许碰 crate::vibration, 故独立)
+pub mod lite;
 /// ★R2.14 前后端分离: UI↔后端 契约层 (UiSnapshot/UiEvent/UiCommand)
 pub mod ui_api;
 /// ★R2.14 前后端分离: 后端服务门面 (配置权威/快照/事件/命令/领域 API)
@@ -24,6 +26,8 @@ pub mod auto_inject;
 pub mod rawinput;
 pub mod sequence;
 pub mod state;
+/// 系统托盘 (简版也保留: 显示窗口 / 关于 / 退出)
+pub mod tray;
 /// ★v24.55 检查更新 (WinHTTP + 多源清单, 不强制、不自动替换 exe)
 pub mod update;
 pub mod util;

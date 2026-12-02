@@ -599,12 +599,38 @@ mod tests {
     use super::*;
     use crate::audio_haptics::mapping::Preset;
 
-    /// 「游戏强劲」档的引擎参数 (双马达分频 + 屏蔽层全开)。
-    /// ★v24.61: 测试**固定按名取档**, 不随 PRESETS 排序变化 (第一档已是人声清晰)。
+    /// 测试基准参数: 双马达分频 + 屏蔽层全开 (取自用户实机调校的打击感档)。
+    ///
+    /// ★R2.19: 该档已从内置预设里下线 (预设精简为三档), 但**引擎行为测试需要一个
+    /// 参数已知、覆盖面全的基准**, 所以把它的数值固化成测试常量 —— 不随 PRESETS 变化,
+    /// 也不再依赖某个商品化预设的名字。改这里等于改测试基准, 请同步复核断言。
     fn default_params() -> EngineParams {
-        let g = mapping::preset_by_name("游戏强劲").expect("游戏强劲档存在");
-        preset_params(g)
+        preset_params(&TEST_BASELINE_PRESET)
     }
+
+    const TEST_BASELINE_PRESET: Preset = Preset {
+        name: "测试基准档",
+        master_gain_pct: 67,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
+        punch_pct: 82,
+        mask_threshold: 400,
+        adaptive_threshold: true,
+        auto_profile: true,
+        music_mask_pct: 60,
+        quiet_mask: true,
+        rhythm_pct: 66,
+        texture_pct: 20,
+        attack_pct: 75,
+        release_pct: 10,
+        dead_zone_pct: 4,
+        map_max: 6000,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 750,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    };
 
     fn preset_params(p: &Preset) -> EngineParams {
         EngineParams {

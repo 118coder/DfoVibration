@@ -1556,7 +1556,7 @@ pub struct AudioHapticsConfig {
 impl Default for AudioHapticsConfig {
     fn default() -> Self {
         // ⚠ config 是叶子模块 (architecture_tests::config_stays_leaf), 不允许引用
-        // audio_haptics —— 这里的默认值**硬编码**自内置预设第一档「人声清晰」
+        // audio_haptics —— 这里的默认值**硬编码**自内置预设第一档「清晰音效」
         // (★v24.61 Owner 实测最佳, 打游戏也优先推荐)。改动预设排序/数值时必须同步这里,
         // 一致性由 state::audio_state::tests::config_defaults_match_preset 保证。
         Self {
@@ -1600,7 +1600,7 @@ impl Default for AudioHapticsConfig {
     }
 }
 
-fn default_ah_preset() -> String { "人声清晰".to_string() }
+fn default_ah_preset() -> String { "清晰音效".to_string() }
 fn default_ah_whitelist_source() -> String { "macro".to_string() }
 fn default_ah_whitelist_mode() -> String { "process".to_string() }
 

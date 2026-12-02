@@ -237,7 +237,7 @@ smooth_signal(current, target, attack, release)
 - 路由层：`dual_motor`、`vocal_only`、`bass_high_hz`、`vocal_low_hz`、`vocal_high_hz`。
 - B 智能层：`smart_enabled`、`smart_strength`、`smart_duration`。
 
-预设默认值来自当前 `config.rs` 默认函数和 `mapping::PRESETS[0]`：当前默认预设名是“人声清晰”，不是旧历史文档中的“游戏强劲”。这是设计参数表必须遵守的当前事实。
+预设默认值来自当前 `config.rs` 默认函数和 `mapping::PRESETS[0]`：当前默认预设名是“清晰音效”（R2.19 更名；旧名仅存在于迁移表），不是旧历史文档中的“游戏强劲”。这是设计参数表必须遵守的当前事实。
 
 ### 1.5 `resample.rs`：存在但不是当前 v24.60 热路径
 

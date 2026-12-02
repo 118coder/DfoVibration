@@ -1,5 +1,76 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-02：R2.19d 经典首档改名 + 首次启动干净无映射（已推送并云端构建通过）
+
+- **用户反馈**：① A 经典模式「人声清晰」改成「音效清晰」；② 第一次启动软件自动
+  带上 Q 连发映射，要求默认就是无预设、无映射、无连发。
+- **改动**：
+  - `mapping::CLASSIC_PRESETS[0]` 改名「音效清晰」，**参数一字未改**；宫格提示、
+    `preset_copy`、Lite 使用说明模板同步。A/B/C 模式感知迁移覆盖旧名「人声清晰」
+    与 R2.19 误迁名「清晰音效」，切模式不丢选中态。
+  - `AppConfig::default()` 的 `mappings` / `presets` 改为空表，删除出厂 `Q→Q`
+    连发映射；示例 `Config.toml` 同步删掉 `[[mappings]]` / `[[presets]]`。
+  - 只影响新建配置；已有 Config.toml 原样读取，不清用户既有映射。
+  - 新增架构守卫 `first_run_has_no_turbo_mapping_or_preset`；
+    预设单测覆盖两条迁移路径。决策记录：`docs/adr/ADR-0008-首次启动无连发映射.md`，
+    ADR-0007 同步补记改名。
+- **云端验证**：push 到 `fix/r2.19b-lite-tray-independent`，远端最终提交
+  `746189e872b89c08d88ca70514c045d40b43415e`（本地同名提交 `ac54ea0` + 测试修正
+  `23cac7f`，树一致）；首次 run 46870650794 因两处旧测试仍假设"默认有 Q 映射"
+  失败，已修正后 run 46871496725 全绿（16 个测试套件 1086 passed / 0 failed）。
+- **产物**：`CI产物_R2.19d_首次无映射_20261202/`（两个 exe + SHA256SUMS + build-info），
+  zip SHA256 `432d3e815686b7ee1f3bf9f3440c186fa1cb7ff40aab52bbdb85f741139f7705`。
+- **未做**：未改 APP_VERSION（仍 R2.19）、未打 tag/Release、未合并 main。
+  本机无 crates 缓存，按约定不下载依赖，验证全部走云端。
+- **待用户实机验证**：新目录首次启动连发页零映射、按 Q 不再自动连发；
+  A 经典首档显示「音效清晰」且手感与改名前一致；A↔B/C 切换选中态正确。
+
+## 2026-12-02：R2.19c 预设按震动模式分表（已推送并云端构建通过）
+
+- **用户反馈**：R2.19 把预设精简成三档时把 A 经典模式的其他档也删了；Owner 的
+  要求只是改 B/C 模式。同时要求确认 Lite 的音频震动算法与完整版没有差距。
+- **改动**：
+  - `mapping.rs` 新增 `CLASSIC_PRESETS`（六档原名+原参数，逐字段抄自 R2.19 之前），
+    `PRESETS` 三档只服务 B/C；`presets_for_mode()` 是唯一选表入口。
+  - 预设宫格按当前模式显示 6/3 档；主版与 Lite 共用同一张卡片，自动同步。
+  - 标签迁移模式感知（`migrate_preset_label(label, mode)`），切模式时同步迁移；
+    两个装配根共用；Lite 先 `apply_lite_defaults` 再迁移（仍默认 B）。
+  - Lite 线程启动顺序对齐完整版（先 `vibration::run`，再 `audio_haptics::spawn`）。
+- **算法核对结论**：两个 bin 编同一份 `audio_haptics/**` + `vibration/**` 源码，
+  GUI 卡片同源，状态构造相同；唯一差异是 Lite 首次运行默认 B、完整版默认 A，
+  属于产品默认而非算法差异。新增架构守卫
+  `lite_shares_full_audio_haptics_engine` + 预设分表单测。
+- **决策记录**：`docs/adr/ADR-0007-预设按震动模式分表.md`。
+- **云端验证**：push 到 `fix/r2.19b-lite-tray-independent`，远端提交
+  `13b60ed0acd5311d6fc7cb53d5903efcdce07f03`（本地树同 SHA，API 提交元数据不同）；
+  run 46866944849 全绿（16 个测试套件 1085 passed / 0 failed，新增 3 条守卫均通过）。
+- **产物**：`CI产物_R2.19c_预设分表_20261202/`（两个 exe + SHA256SUMS + build-info），
+  zip SHA256 `daa2d1f37082a5b6d3aaae2cf451d23a0424ea16c637390a4b96bb8aaea5d8a2`。
+- **未做**：未改 APP_VERSION（仍 R2.19）、未打 tag/Release、未合并 main。
+  本机无 crates 缓存，按约定不下载依赖，验证全部走云端。
+- **待用户实机验证**：A 经典六档齐全、B/C 三档、切模式后预设选中态正确。
+
+## 2026-12-02：R2.19b Lite 托盘独立化（已推送并云端构建通过）
+
+- **用户反馈**：Lite 版点「最小化到托盘」后窗口消失且无法恢复，看起来像直接关闭。
+- **根因**：R2.19 的 Lite 复用了完整版 `src/tray.rs`；完整版托盘 `TrayIcon::new()`
+  读取全局 `AppState`，而该全局态只在键盘钩子 `KeyboardHook::new()` 中注册。
+  Lite 不装键盘钩子 ⇒ 全局态为空 ⇒ `TRAY_INIT Failed to get app state`
+  （`SorahkDFO_crash.log` 末行坐实）⇒ 托盘线程未启动 ⇒ 窗口隐藏后无恢复入口。
+- **改动**（只动托盘接线，Lite UI/引擎/白名单/设置/更新零改动）：
+  - 新增 `src/lite_tray.rs`：`LiteTray` 直接持有 `Arc<AppState>`，不读全局态；
+    菜单只有 显示窗口 / 关于 / 退出（无连发暂停）；恢复窗口用 `LITE_WINDOW_TITLE`，
+    与 `lite.rs` 的 `with_title` 共用同一常量；启动气泡走 `NIF_INFO`。
+  - `src/lite.rs`：托盘改接 `LiteTray`，线程名 `lite-tray`；其余装配不变。
+  - `src/lib.rs`：新增 `pub mod lite_tray;`；完整版 `tray.rs` / `main.rs` 未改。
+  - `tests/architecture_tests.rs`：新增 `lite_tray_is_independent_from_full_tray` 守卫。
+  - 决策记录：`docs/adr/ADR-0006-Lite托盘独立于完整版.md`。
+- **后续已做**（补录）：push 到远端分支 `fix/r2.19b-lite-tray-independent`，
+  云端 run 46861721299 全绿；产物已下载到
+  `CI产物_R2.19b_Lite托盘独立_20261202/`，待用户实机点
+  「✕ → 最小化到托盘 → 托盘右键显示窗口 / 关于 / 退出」三条路径。
+- **未做**：未改 `APP_VERSION`（仍 R2.19）、未打 tag/Release、未合并 main。
+
 ## 2026-11-24：R2.15 正式发布准备（用户已授权 PR、合并与 Release）
 
 - 远程复核：main 仍为 `a7853e4d5f2664cc3c6ddee704d5ad1b00d0c289`，latest 为 R2.14，R2.15 未占用；工作分支 `fix/pause-independent-haptics-20261124`。

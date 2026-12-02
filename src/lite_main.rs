@@ -1,6 +1,6 @@
 //! ★R2.17 简易版 (Lite) 可执行入口 —— 只产出「白名单 + 音频震动」两页。
 //!
-//! 这个 bin 刻意只有装配的三行: 所有逻辑都在库里 (`sorahk::gui::lite`),
+//! 这个 bin 刻意只有装配的三行: 所有逻辑都在库里 (`sorahk::lite` 装配 + `sorahk::gui::lite` 界面),
 //! 与主版 `main.rs` 共享同一份 `config` / `backend` / `audio_haptics` 代码。
 //!
 //! 为什么单独一个 bin 而不是 feature 开关:
@@ -16,5 +16,5 @@
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> anyhow::Result<()> {
-    sorahk::gui::lite::run()
+    sorahk::lite::run()
 }

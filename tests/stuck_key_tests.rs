@@ -116,7 +116,7 @@ fn keyup_while_paused_without_mapping_is_transparent() {
 
     const WM_KEYUP: u32 = 0x0101;
     state.toggle_paused();
-    // 注意: AppConfig::default() 自带 Q→Q 映射, 这里用真正未映射的 R (0x52)
+    // R (0x52) 未被映射；R2.19d 起出厂默认也完全不带 Q→Q 映射
     let blocked = state.handle_key_event(WM_KEYUP, 0x52);
     assert_eq!(rec.count("Released", "Keyboard"), 0);
     assert!(!blocked);

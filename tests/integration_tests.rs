@@ -4,7 +4,7 @@
 //! and check that application components work together as expected.
 
 use smallvec::SmallVec;
-use sorahk::config::{AppConfig, KeyMapping};
+use sorahk::config::{AppConfig, KeyMapping, Preset};
 use std::fs;
 use std::path::PathBuf;
 
@@ -175,7 +175,31 @@ fn test_config_maximum_mappings() {
 fn test_config_file_format_preservation() {
     let path = get_test_file_path("format_preservation");
 
-    let config = AppConfig::default();
+    /* ★R2.19d: 出厂默认是空映射/空预设，这里显式加一份，验证非空时两段仍按
+     * serde 格式落盘；"默认不带映射"由 architecture_tests 的守卫单独锁定。 */
+    let mut config = AppConfig::default();
+    config.mappings.push(KeyMapping {
+        release_targets: Default::default(),
+        sequence_text: String::new(),
+        trigger_key: "Q".to_string(),
+        target_keys: SmallVec::from_vec(vec!["Q".to_string()]),
+        interval: None,
+        event_duration: None,
+        turbo_enabled: false,
+        move_speed: 10,
+        double_tap_enabled: false,
+        double_tap_gap_ms: 50,
+        run_enabled: false,
+        run_threshold: 80,
+        run_recheck: true,
+        lock_enabled: false,
+        note: String::new(),
+    });
+    config.presets.push(Preset {
+        name: "测试预设".to_string(),
+        mappings: Vec::new(),
+        switch_key: String::new(),
+    });
     config.save_to_file(&path).expect("Failed to save config");
 
     let content = fs::read_to_string(&path).expect("Failed to read config file");

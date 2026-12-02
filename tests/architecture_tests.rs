@@ -90,7 +90,15 @@ fn no_gui_dep_outside_gui() {
     let mut offenders = Vec::new();
     for f in &files {
         let path = f.to_string_lossy().replace('\\', "/");
-        if path.contains("/src/gui/") || path.ends_with("/src/main.rs") {
+        /* 豁免: GUI 自身 + **装配根**。
+         * 本项目有两个二进制 (`sorahk` / `sorahk-lite`)，各自的装配根都必须能同时
+         * 触碰"表现层"与"系统层"(起引擎/挂钩子/开窗) —— 这正是 `main.rs` 一直享有的
+         * 豁免。`src/lite.rs` 是第二个装配根, 同理豁免; 规则本意(库模块不得反向依赖
+         * 表现层)对它不适用, 因为它本身就不被任何库模块依赖。 */
+        if path.contains("/src/gui/")
+            || path.ends_with("/src/main.rs")
+            || path.ends_with("/src/lite.rs")
+        {
             continue; // GUI 自身与装配根豁免
         }
         let text = fs::read_to_string(f).unwrap();
@@ -231,4 +239,140 @@ fn toml_contract_vibration_config() {
 fn toml_contract_app_config() {
     let actual = toml_keys(&sorahk::config::AppConfig::default());
     check_contract("AppConfig (Config.toml)", &actual, EXPECTED_APP_KEYS);
+}
+
+/// ── 5: Lite 托盘必须和完整版托盘分离 ────────────────────────────────────
+/// R2.19 病历: 简版复用了完整版 `TrayIcon`，而后者依赖键盘钩子注册的全局
+/// `AppState`。简版不装键盘钩子 ⇒ 托盘线程启动即失败 ⇒ 窗口隐藏后无法恢复。
+/// 这条守卫把"简版托盘直接持有 state、不读全局态、不带连发暂停项"钉死，
+/// 防止后续有人图省事又接回完整版托盘。
+#[test]
+fn lite_tray_is_independent_from_full_tray() {
+    let lite = fs::read_to_string(src_dir().join("lite.rs")).unwrap();
+    let tray = fs::read_to_string(src_dir().join("lite_tray.rs")).unwrap();
+
+    assert!(
+        lite.contains("lite_tray::LiteTray::new"),
+        "Lite 装配必须使用自己的 LiteTray"
+    );
+    assert!(
+        !lite.contains("crate::tray::TrayIcon"),
+        "Lite 不得再复用完整版 TrayIcon (它依赖键盘钩子的全局态)"
+    );
+    assert!(
+        !tray.contains("get_global_state"),
+        "LiteTray 不得读取全局 AppState，必须由装配层直接传入 Arc<AppState>"
+    );
+    assert!(
+        tray.contains("Arc<AppState>"),
+        "LiteTray 必须直接持有 Arc<AppState>"
+    );
+    assert!(
+        !tray.contains("tray_pause"),
+        "简版不装输入钩子，托盘菜单不得出现连发暂停项"
+    );
+    assert!(
+        tray.contains("LITE_WINDOW_TITLE") && lite.contains("crate::lite_tray::LITE_WINDOW_TITLE"),
+        "Lite 托盘恢复窗口与 ViewportBuilder 必须共用同一个窗口标题常量"
+    );
+}
+
+/// ── 6: Lite 与完整版共用同一套音频震动算法 ──────────────────────────────
+/// 音频震动是两条线程接力：`audio_haptics::spawn` 采集/ DSP 写原子量，
+/// `vibration::run` 每 15ms 写 XInput。两个装配根必须都起、顺序一致；
+/// `gui/lite` 只能调用主版卡片，不准另写一份 DSP/映射，避免"界面像、手感不像"。
+#[test]
+fn lite_shares_full_audio_haptics_engine() {
+    let full = fs::read_to_string(src_dir().join("main.rs")).unwrap();
+    let lite = fs::read_to_string(src_dir().join("lite.rs")).unwrap();
+    for needle in ["vibration::run(", "audio_haptics::spawn("] {
+        assert!(
+            full.contains(needle) && lite.contains(needle),
+            "两个装配根都必须启动 {needle}"
+        );
+    }
+    // 只看 run() 之后的真正装配代码，文件头的 //! 文档与 /* */ 注释里也提到了线程名
+    let full_code = full.split("fn run(").nth(1).unwrap_or(&full);
+    let lite_code = lite.split("fn run(").nth(1).unwrap_or(&lite);
+    let full_vib = full_code.find("vibration::run(").unwrap();
+    let full_audio = full_code.find("audio_haptics::spawn(").unwrap();
+    let lite_vib = lite_code.find("vibration::run(").unwrap();
+    let lite_audio = lite_code.find("audio_haptics::spawn(").unwrap();
+    assert!(
+        (full_vib < full_audio) == (lite_vib < lite_audio),
+        "两个装配根的震动/音频线程启动顺序必须一致"
+    );
+
+    let mut lite_gui = Vec::new();
+    collect_rs(&src_dir().join("gui/lite"), &mut lite_gui);
+    for f in lite_gui {
+        let text = fs::read_to_string(&f).unwrap();
+        for forbidden in ["dsp::", "EngineParams", "SmartEnhancer", "fn engine_loop"] {
+            assert!(
+                !text.contains(forbidden),
+                "{} 不得自带音频算法 ({forbidden})，必须复用主版引擎",
+                f.display()
+            );
+        }
+    }
+
+    let lite_audio_page = fs::read_to_string(src_dir().join("gui/lite/audio.rs")).unwrap();
+    for card in [
+        "audio_hero(",
+        "audio_smart_card(",
+        "audio_presets_card(",
+        "audio_monitor_card(",
+        "audio_mode_params_card(",
+        "audio_tuning_card(",
+    ] {
+        assert!(
+            lite_audio_page.contains(card),
+            "Lite 音频页必须复用主版卡片 {card}"
+        );
+    }
+
+    let page = fs::read_to_string(src_dir().join("gui/audio_page.rs")).unwrap();
+    assert!(
+        page.contains("presets_for_mode("),
+        "预设宫格必须按当前模式分表：A 经典六档 / B·C 三档"
+    );
+}
+
+/// ── 7: 首次启动必须是干净的「无」状态 ──────────────────────────────────
+/// 病历: 旧版 `AppConfig::default()` 自带 Q→Q 连发映射 + 一个空的「默认」预设，
+/// 新用户第一次启动就在按 Q 时自动连发。这里同时钉住运行时默认值、源码出厂块
+/// 与仓库里的示例 Config.toml，防止哪天又顺手把出厂映射写回去。
+#[test]
+fn first_run_has_no_turbo_mapping_or_preset() {
+    let cfg = sorahk::config::AppConfig::default();
+    assert!(
+        cfg.mappings.is_empty(),
+        "首次启动不得自带任何连发映射（历史故障：Q→Q）"
+    );
+    assert!(
+        cfg.presets.is_empty() && cfg.current_preset.is_empty(),
+        "首次启动不得预置/选中连发预设"
+    );
+    assert!(
+        !cfg.mappings.iter().any(|m| m.turbo_enabled),
+        "首次启动不得存在已开启的连发"
+    );
+
+    let config_rs = fs::read_to_string(src_dir().join("config.rs")).unwrap();
+    let default_impl = config_rs
+        .split("impl Default for AppConfig")
+        .nth(1)
+        .unwrap()
+        .split("\n}")
+        .next()
+        .unwrap();
+    assert!(default_impl.contains("mappings: Vec::new()"));
+    assert!(default_impl.contains("presets: Vec::new()"));
+    assert!(
+        !default_impl.contains("trigger_key: \"Q\""),
+        "出厂默认块不得再写死 Q→Q 映射"
+    );
+
+    let sample = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Config.toml")).unwrap();
+    assert!(!sample.contains("[[mappings]]") && !sample.contains("[[presets]]"));
 }

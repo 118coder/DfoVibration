@@ -45,40 +45,12 @@ hid_slot_usages = []
 rawinput_capture_mode = "MostSustained"
 xinput_capture_mode = "MostSustained"
 current_preset = ""
-
-[[mappings]]
-trigger_key = "Q"
-target_keys = ["Q"]
-turbo_enabled = true
-move_speed = 10
-double_tap_enabled = false
-double_tap_gap_ms = 50
-run_enabled = false
-run_threshold = 80
-run_recheck = true
-lock_enabled = false
-sequence_text = ""
-release_targets = []
-note = ""
-
-[[mappings]]
-trigger_key = "F8"
-target_keys = ["A"]
-turbo_enabled = false
-move_speed = 5
-double_tap_enabled = false
-double_tap_gap_ms = 50
-run_enabled = false
-run_threshold = 80
-run_recheck = true
-lock_enabled = false
-sequence_text = "NONE"
-release_targets = []
-note = ""
+# ★R2.19d: 干净出厂 —— 不带任何连发映射，也没有预置的连发预设；
+# 需要时到「连发映射」页新建。已有 Config.toml 不改动。
 
 [audio_haptics]
 enabled = false
-preset = "人声清晰"
+preset = "清晰音效"
 master_gain_pct = 72
 low_gain_pct = 100
 high_gain_pct = 100
@@ -117,8 +89,3 @@ channel = "full"
 last_check_unix = 0
 
 [device_api_preferences]
-
-[[presets]]
-name = "默认"
-mappings = []
-switch_key = ""

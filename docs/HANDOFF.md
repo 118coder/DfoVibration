@@ -1,6 +1,6 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
-## 2026-12-02：R2.19c 预设按震动模式分表（本地已改，未 push / 未云端构建）
+## 2026-12-02：R2.19c 预设按震动模式分表（已推送并云端构建通过）
 
 - **用户反馈**：R2.19 把预设精简成三档时把 A 经典模式的其他档也删了；Owner 的
   要求只是改 B/C 模式。同时要求确认 Lite 的音频震动算法与完整版没有差距。
@@ -16,10 +16,14 @@
   属于产品默认而非算法差异。新增架构守卫
   `lite_shares_full_audio_haptics_engine` + 预设分表单测。
 - **决策记录**：`docs/adr/ADR-0007-预设按震动模式分表.md`。
-- **未做**：未改 APP_VERSION、未 push、未云端构建、未打 tag/Release。
-  本机无 Rust 工具链，按约定不下载，需云端跑测试与 release 构建。
-- **下一步**：用户确认后 push 当前分支触发 build-windows，下载产物实机验证：
-  A 经典六档齐全、B/C 三档、切模式后预设选中态正确。
+- **云端验证**：push 到 `fix/r2.19b-lite-tray-independent`，远端提交
+  `13b60ed0acd5311d6fc7cb53d5903efcdce07f03`（本地树同 SHA，API 提交元数据不同）；
+  run 46866944849 全绿（16 个测试套件 1085 passed / 0 failed，新增 3 条守卫均通过）。
+- **产物**：`CI产物_R2.19c_预设分表_20261202/`（两个 exe + SHA256SUMS + build-info），
+  zip SHA256 `daa2d1f37082a5b6d3aaae2cf451d23a0424ea16c637390a4b96bb8aaea5d8a2`。
+- **未做**：未改 APP_VERSION（仍 R2.19）、未打 tag/Release、未合并 main。
+  本机无 crates 缓存，按约定不下载依赖，验证全部走云端。
+- **待用户实机验证**：A 经典六档齐全、B/C 三档、切模式后预设选中态正确。
 
 ## 2026-12-02：R2.19b Lite 托盘独立化（已推送并云端构建通过）
 

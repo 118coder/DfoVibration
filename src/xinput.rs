@@ -870,16 +870,41 @@ preset_switch_ready: None,
         // 若不剥离会同时派发 Pressed([Y,LT]) 与 Pressed([LT]) → Q 与 A 同时注入,
         // 组合键实际失效(用户实测: 只触发 A)。剥离后仅派发 [Y,LT] → 只触发 Q;
         // 松开 Y 后 [LT] 恢复命中 → 自动切回 A。(rawinput 通道天然整组互斥, 仅 XInput 需此仲裁)
-        let matched_now: Vec<Vec<u32>> = new_active_combos.iter().cloned().collect();
-        new_active_combos = matched_now
+        /* ★R2.20: 旧版用 Vec::contains 做子集判断, 200 组映射同时命中时是
+         * O(k²·len) 且每层都克隆。这里改成 32 位掩码的子集运算; 异常 id>=32
+         * 仍走旧逻辑 (位图对它们无意义), 保证历史行为不回退。 */
+        let has_out_of_range = new_active_combos
             .iter()
-            .filter(|combo| {
-                !matched_now.iter().any(|other| {
-                    other.len() > combo.len() && other.iter().all(|k| combo.contains(k))
+            .flatten()
+            .any(|&id| id >= 32);
+        new_active_combos = if has_out_of_range {
+            let matched_now: Vec<Vec<u32>> = new_active_combos.iter().cloned().collect();
+            matched_now
+                .iter()
+                .filter(|combo| {
+                    !matched_now.iter().any(|other| {
+                        other.len() > combo.len() && other.iter().all(|k| combo.contains(k))
+                    })
                 })
-            })
-            .cloned()
-            .collect();
+                .cloned()
+                .collect()
+        } else {
+            let matched_bits: Vec<(u32, usize)> = new_active_combos
+                .iter()
+                .map(|c| (Self::inputs_to_bitset(c), c.len()))
+                .collect();
+            new_active_combos
+                .into_iter()
+                .enumerate()
+                .filter(|(i, combo)| {
+                    let cb = matched_bits[*i].0;
+                    !matched_bits.iter().enumerate().any(|(j, &(ob, ol))| {
+                        i != &j && ol > combo.len() && (ob & cb) == cb
+                    })
+                })
+                .map(|(_, combo)| combo)
+                .collect()
+        };
 
         /* ★R2.12: 共享修饰键的一族组合允许共存后, 同时按住三键会让多条多键组合
          * 一起命中 (位图是子集匹配) —— 这里做确定性仲裁, 每帧最多派发一条组合。 */
@@ -1235,6 +1260,51 @@ preset_switch_ready: None,
     ///   ③ 单键组合不参与仲裁, 仍走原有的延迟抑制 / 独占逻辑。
     /// 只有 0/1 条多键组合命中时原样返回, 不改变任何旧行为。
     pub fn arbitrate_matched_combos(current: &[u32], matched: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+        if matched.iter().filter(|c| c.len() >= 2).count() <= 1 {
+            return matched;
+        }
+        /* ★R2.20: 200 组映射时旧实现对每条命中组合做 clone+sort+dedup,
+         * 每帧 O(k·m log m) 且堆分配多。XInput 按钮 id 恒 <32, 走 u32 位图
+         * 后只需 O(k) 位运算; 历史异常 id>=32 保留旧路径, 行为不回退。 */
+        if current.iter().chain(matched.iter().flatten()).any(|&id| id >= 32) {
+            return Self::arbitrate_matched_combos_legacy(current, matched);
+        }
+        let cur_bits = Self::inputs_to_bitset(current);
+        let exact_idx = matched
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.len() >= 2 && Self::inputs_to_bitset(c) == cur_bits)
+            .map(|(i, _)| i);
+        let winner_idx = match exact_idx {
+            Some(i) => i,
+            None => {
+                let max_len = matched
+                    .iter()
+                    .filter(|c| c.len() >= 2)
+                    .map(|c| c.len())
+                    .max()
+                    .unwrap_or(0);
+                matched
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| c.len() >= 2 && c.len() == max_len)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0)
+            }
+        };
+        let winner = matched[winner_idx].clone();
+        let mut out: Vec<Vec<u32>> = matched
+            .into_iter()
+            .enumerate()
+            .filter(|(i, c)| *i != winner_idx && c.len() < 2)
+            .map(|(_, c)| c)
+            .collect();
+        out.push(winner);
+        out
+    }
+
+    /// id>=32 的历史异常组合保留旧的重排序精确匹配语义。
+    fn arbitrate_matched_combos_legacy(current: &[u32], matched: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
         let multi: Vec<Vec<u32>> = matched
             .iter()
             .filter(|c| c.len() >= 2)

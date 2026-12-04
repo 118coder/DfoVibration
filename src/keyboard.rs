@@ -152,6 +152,8 @@ impl crate::state::EventDispatcher for WorkerPool {
 
         let device = match &event {
             InputEvent::Pressed(d) | InputEvent::Released(d) | InputEvent::RunTap(d) => d,
+            // 该事件只由 dispatch_combo_press 定向投递, 不走通用路由。
+            InputEvent::ReleaseModifiers(_) => return,
         };
 
         // Fast path: check cache for keyboard keys (most common case)
@@ -192,29 +194,7 @@ impl crate::state::EventDispatcher for WorkerPool {
             }
         } else {
             // Normal load-balanced distribution
-            let worker_idx = match device {
-                InputDevice::Keyboard(vk) => (*vk as usize) % self.worker_count,
-                InputDevice::Mouse(button) => (*button as usize) % self.worker_count,
-                InputDevice::KeyCombo(keys) => {
-                    if let Some(&last_key) = keys.last() {
-                        (last_key as usize) % self.worker_count
-                    } else {
-                        0
-                    }
-                }
-                InputDevice::XInputCombo {
-                    device_type,
-                    button_ids,
-                } => {
-                    let first_button_id = button_ids.first().copied().unwrap_or(0);
-                    Self::hash_generic_device(device_type, first_button_id as u64)
-                        % self.worker_count
-                }
-                InputDevice::GenericDevice {
-                    device_type,
-                    button_id,
-                } => Self::hash_generic_device(device_type, *button_id) % self.worker_count,
-            };
+            let worker_idx = self.worker_index(device);
             EVENT_BACKLOG.fetch_add(1, Ordering::Relaxed);
             if self.workers[worker_idx].send(event).is_err() {
                 // 同上: worker 死亡后回收计数 (send 失败未入队)
@@ -222,9 +202,55 @@ impl crate::state::EventDispatcher for WorkerPool {
             }
         }
     }
+
+    /// ★R2.20: 组合键的修饰键释放与目标键注入必须落在同一 worker,
+    /// 否则 worker 间竞态会让目标键先于修饰键抬起被注入。
+    fn dispatch_combo_press(&self, device: InputDevice, modifiers: smallvec::SmallVec<[u32; 8]>) {
+        if unlikely(self.workers.is_empty()) {
+            return;
+        }
+        let idx = self.worker_index(&device);
+        EVENT_BACKLOG.fetch_add(1, Ordering::Relaxed);
+        let released = self.workers[idx]
+            .send(InputEvent::ReleaseModifiers(modifiers))
+            .is_ok();
+        EVENT_BACKLOG.fetch_add(1, Ordering::Relaxed);
+        let pressed = self.workers[idx]
+            .send(InputEvent::Pressed(device))
+            .is_ok();
+        let ok = released as usize + pressed as usize;
+        if ok < 2 {
+            // 只回收发送失败那几条, 防止背压计数泄漏导致忙旋
+            EVENT_BACKLOG.fetch_sub(2 - ok, Ordering::Relaxed);
+        }
+    }
 }
 
 impl WorkerPool {
+    /// 与 WorkerPool::dispatch 完全一致的设备→worker 映射。
+    #[inline]
+    fn worker_index(&self, device: &InputDevice) -> usize {
+        match device {
+            InputDevice::Keyboard(vk) => (*vk as usize) % self.worker_count,
+            InputDevice::Mouse(button) => (*button as usize) % self.worker_count,
+            InputDevice::KeyCombo(keys) => keys
+                .last()
+                .map(|k| (*k as usize) % self.worker_count)
+                .unwrap_or(0),
+            InputDevice::XInputCombo {
+                device_type,
+                button_ids,
+            } => {
+                let first = button_ids.first().copied().unwrap_or(0);
+                Self::hash_generic_device(device_type, first as u64) % self.worker_count
+            }
+            InputDevice::GenericDevice {
+                device_type,
+                button_id,
+            } => Self::hash_generic_device(device_type, *button_id) % self.worker_count,
+        }
+    }
+
     /// Check if OutputAction contains mouse movement or scroll
     #[inline]
     fn is_mouse_action(action: &crate::state::OutputAction) -> bool {
@@ -591,6 +617,9 @@ impl KeyboardHook {
                 InputEvent::Released(device) => {
                     latest.insert(device, false);
                 }
+                /* 背压合并时不能丢修饰键释放: 否则游戏侧修饰键状态悬空。
+                 * 在 worker 内执行 (不在钩子线程), 保持原顺序语义。 */
+                InputEvent::ReleaseModifiers(mods) => state.release_modifiers_now(&mods),
             }
         }
         let kept = latest.len();
@@ -614,6 +643,8 @@ impl KeyboardHook {
         use crate::state::OutputAction;
 
         match event {
+            /* ★R2.20: 组合键修饰键释放, 只在 worker 线程执行 */
+            InputEvent::ReleaseModifiers(mods) => state.release_modifiers_now(&mods),
             /* ★v21.0 重推奔跑: 轻推→重推跳变的"第二次敲击"。
              * 单敲模式 (再检测关): 补足首击时长 → 松开 → 停间隔 → 再按住;
              *   首击补足用于快速甩杆 (轻推区停留 <80ms 时游戏认不出第一击)。
@@ -1206,6 +1237,8 @@ impl KeyboardHook {
         let now = Instant::now();
 
         match event {
+            /* ★R2.20: 修饰键释放走普通 worker, 鼠标移动 worker 不处理 */
+            InputEvent::ReleaseModifiers(_) => {}
             /* ★v21.0: 奔跑补敲事件只涉及键盘/摇杆映射, 与鼠标移动/滚轮槽位无关 */
             InputEvent::RunTap(_) => {}
             InputEvent::Pressed(device) => {

@@ -88,6 +88,9 @@ jobs:
         run: rustup toolchain install 1.96.0
       - name: 全量测试
         run: cargo test --profile iter --tests --no-fail-fast -- --skip poller_captures_synthesized_keys --skip stuck_key
+      # ★R2.20: 高压性能用例的输出默认被测试框架吞掉, 单独再跑一次取实测延迟
+      - name: 按键映射 200 组高压实测
+        run: cargo test --profile iter --test key_mapping_stress_tests -- --nocapture
 
   # --------------------------------------------------------------------------
   # ② 出测试包：push 分支或手动 build；PR 不出包，tag 交给 release。

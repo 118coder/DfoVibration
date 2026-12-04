@@ -179,27 +179,15 @@ impl AppState {
         self.active_combo_triggers.contains_sync(combo)
     }
 
-    /// Release modifiers once (send KEYUP events using scancodes)
-    /// Skips modifiers already suppressed by other active combos
-    pub(super) fn release_modifiers_once(&self, modifiers: &SmallVec<[u32; 8]>) {
+    /// ★R2.20 在 worker 线程释放组合键修饰键 (SendInput + 1ms 稳定延时)。
+    /// 去重已由钩子侧完成, 这里只负责真正注入; 绝不可在 WH_KEYBOARD_LL 回调调用。
+    pub(crate) fn release_modifiers_now(&self, modifiers: &[u32]) {
         if modifiers.is_empty() {
             return;
         }
 
-        // Check which modifiers are already suppressed by active combos
-        let mut already_suppressed: SmallVec<[u32; 8]> = SmallVec::new();
-        self.active_combo_triggers.iter_sync(|_, modifiers| {
-            already_suppressed.extend_from_slice(modifiers);
-            true
-        });
-
         unsafe {
             for &vk in modifiers {
-                // Skip if this modifier is already suppressed by another active combo
-                if already_suppressed.contains(&vk) {
-                    continue;
-                }
-
                 let (scancode, is_extended) = match vk {
                     0x10 | 0xA0 => (0x2A, false), // SHIFT, LSHIFT
                     0xA1 => (0x36, false),        // RSHIFT

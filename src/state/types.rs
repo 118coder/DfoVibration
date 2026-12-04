@@ -27,6 +27,11 @@ pub struct HidActivationRequest {
 /// Trait for dispatching input events to worker threads.
 pub trait EventDispatcher: Send + Sync {
     fn dispatch(&self, event: InputEvent);
+    /// 组合键按下: 先松修饰键, 再按同一 worker 的顺序注入目标键。
+    /// 默认实现只发 Pressed (测试替身/非 WorkerPool 不需要真注入)。
+    fn dispatch_combo_press(&self, device: InputDevice, _modifiers: SmallVec<[u32; 8]>) {
+        self.dispatch(InputEvent::Pressed(device));
+    }
     /// Clear internal caches (called when configuration is reloaded)
     fn clear_cache(&self);
 }
@@ -341,6 +346,9 @@ pub enum InputEvent {
     /// 语义 = "模拟松开再按下" 的第二次敲击 → 游戏判定双击 → 奔跑。
     /// 处理方 (keyboard.rs) 负责补足首击时长 → 松开 → 停双击间隔 → 再按住。
     RunTap(InputDevice),
+    /// ★R2.20: 组合键按下前需要释放的修饰键。由 worker 执行,
+    /// 绝不在 WH_KEYBOARD_LL 回调里 SendInput/sleep。
+    ReleaseModifiers(SmallVec<[u32; 8]>),
 }
 
 /// Mouse movement direction

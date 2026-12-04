@@ -198,6 +198,79 @@ pub use types::*;
 #[cfg(test)]
 mod tests;
 
+/// ★R2.20 按键位图: VK 0..=255 用 4 个 u64 原子位表示。
+/// 钩子热路径读一次快照即可做组合匹配, 不再为每次 keydown 分配 HashSet。
+#[derive(Default)]
+pub(super) struct PressedKeyBits([AtomicU64; 4]);
+
+impl PressedKeyBits {
+    #[inline]
+    fn word_bit(vk: u32) -> Option<(usize, u64)> {
+        if vk >= 256 {
+            None
+        } else {
+            Some(((vk / 64) as usize, 1u64 << (vk % 64)))
+        }
+    }
+
+    /// 返回 true 表示"本次是新按下" (自动重复的 keydown 不会翻转位)。
+    #[inline]
+    pub(super) fn set(&self, vk: u32) -> bool {
+        let Some((w, bit)) = Self::word_bit(vk) else {
+            return false;
+        };
+        self.0[w].fetch_or(bit, Ordering::Relaxed) & bit == 0
+    }
+
+    #[inline]
+    pub(super) fn clear(&self, vk: u32) {
+        if let Some((w, bit)) = Self::word_bit(vk) {
+            self.0[w].fetch_and(!bit, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(super) fn snapshot(&self) -> [u64; 4] {
+        std::array::from_fn(|i| self.0[i].load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    pub(super) fn clear_all(&self) {
+        for w in &self.0 {
+            w.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// 位图是否覆盖 keys 中的全部键 (keys 含 >=256 的 VK 时返回 false)。
+    #[inline]
+    pub(super) fn contains_all(bits: &[u64; 4], keys: &[u32]) -> bool {
+        keys.iter().all(|&vk| {
+            let Some((w, bit)) = Self::word_bit(vk) else {
+                return false;
+            };
+            bits[w] & bit != 0
+        })
+    }
+}
+
+/// 组合索引条目: `required` 是触发键位图, `device` 保留原触发键名。
+/// 索引在配置加载/热重载时构建一次, 钩子热路径零分配。
+#[derive(Clone)]
+pub(super) struct ComboIndexEntry {
+    pub(super) device: InputDevice,
+    pub(super) required: [u64; 4],
+}
+
+/// 把组合键键位转成 4×u64 位图 (>=256 的键自然被忽略)。
+#[inline]
+pub(super) fn keys_to_bits(keys: &[u32]) -> [u64; 4] {
+    let bits = PressedKeyBits::default();
+    for &vk in keys {
+        bits.set(vk);
+    }
+    bits.snapshot()
+}
+
 /// Central application state manager.
 ///
 /// Manages all runtime state including configuration, key mappings,
@@ -294,6 +367,8 @@ pub struct AppState {
     pub capture_prefers_max_inputs: std::sync::atomic::AtomicBool,
     /// Currently pressed keys for combo detection
     pressed_keys: scc::HashSet<u32>,
+    /// ★R2.20 与 pressed_keys 同步维护的原子位图, 专供钩子热路径无分配匹配。
+    pressed_key_bits: PressedKeyBits,
     /// ★R2.13 按下/抬起拦截配对集: 记录"本次按下我们拦截过 (未透传给系统)"的 VK。
     /// keyup 只有命中本集合才拦截真实抬起 —— 根治 MMMMM 连发:
     /// 旧实现按"配置里有映射"就拦抬起, 当按下落在注入冷却/IME/白名单窗口
@@ -311,9 +386,10 @@ pub struct AppState {
     cached_turbo_keyboard: [AtomicBool; 256],
     /// Cached turbo state for mouse buttons and key combos
     cached_turbo_other: scc::HashMap<InputDevice, bool>,
-    /// Cached combo key index for efficient combo matching
-    /// Maps main key to all combos that end with that key
-    cached_combo_index: scc::HashMap<u32, Vec<InputDevice>>,
+    /// ★R2.20 组合索引: main key → [(触发键位图, InputDevice)]。
+    /// 旧版存 Vec<InputDevice>, 每次 keydown 还要建 HashSet 快照才能比对;
+    /// 现在把位图预建好, 钩子只快照 4 个 u64 即可。
+    cached_combo_index: scc::HashMap<u32, Vec<ComboIndexEntry>>,
     /// Cached XInput combo index for subset matching
     /// Maps device_type to all combo button_ids for that device
     cached_xinput_combos: scc::HashMap<DeviceType, Vec<Vec<u32>>>,
@@ -614,7 +690,7 @@ impl AppState {
         let cached_turbo_keyboard: [AtomicBool; 256] =
             std::array::from_fn(|_| AtomicBool::new(true));
         let cached_turbo_other = scc::HashMap::new();
-        let cached_combo_index: scc::HashMap<u32, Vec<InputDevice>> = scc::HashMap::new();
+        let cached_combo_index: scc::HashMap<u32, Vec<ComboIndexEntry>> = scc::HashMap::new();
         let has_combo_index = AtomicBool::new(false);
         let cached_xinput_combos: scc::HashMap<DeviceType, Vec<Vec<u32>>> = scc::HashMap::new();
 
@@ -632,7 +708,10 @@ impl AppState {
                                 .get_sync(&last_key)
                                 .map(|v| v.get().clone())
                                 .unwrap_or_default();
-                            combos.push(device.clone());
+                            combos.push(ComboIndexEntry {
+                                required: keys_to_bits(keys),
+                                device: device.clone(),
+                            });
                             let _ = cached_combo_index.upsert_sync(last_key, combos);
                         }
                         has_combo_index.store(true, Ordering::Relaxed);
@@ -707,6 +786,7 @@ impl AppState {
             key_record_active: std::sync::atomic::AtomicBool::new(false),
             capture_prefers_max_inputs: std::sync::atomic::AtomicBool::new(false),
             pressed_keys: scc::HashSet::new(),
+            pressed_key_bits: PressedKeyBits::default(),
             hook_blocked_down: scc::HashSet::new(),
             has_combo_index,
             active_combo_triggers: scc::HashMap::new(),
@@ -1024,9 +1104,12 @@ impl AppState {
                             let mut combos = self
                                 .cached_combo_index
                                 .get_sync(&last_key)
-                                .map(|v| v.clone())
+                                .map(|v| v.get().clone())
                                 .unwrap_or_default();
-                            combos.push(device.clone());
+                            combos.push(ComboIndexEntry {
+                                required: keys_to_bits(keys),
+                                device: device.clone(),
+                            });
 
                             let _ = self.cached_combo_index.upsert_sync(last_key, combos);
                         }
@@ -1079,6 +1162,7 @@ impl AppState {
 
         // Clear pressed keys and active combos (lock-free concurrent structures)
         self.pressed_keys.clear_sync();
+        self.pressed_key_bits.clear_all();
         // ★R2.13: 按下/抬起拦截配对集同步清空 —— 否则清屏瞬间旧"已拦截"记录
         // 残留, 下一次透传按下的抬起会被误拦 (OS 键状态悬空 = 连发)
         self.hook_blocked_down.clear_sync();

@@ -15,9 +15,7 @@ impl AppState {
          * 按住期的重复 keydown 即使被拦截也绝不改写登记状态
          * (原始 keydown 是透传的场合, 抬起必须照样透传, 见 keyup 分支)。 */
         let fresh_down = if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) {
-            let fresh = !self.pressed_keys.contains_sync(&vk_code);
-            let _ = self.pressed_keys.insert_sync(vk_code);
-            fresh
+            self.note_key_down(vk_code)
         } else {
             false
         };
@@ -70,7 +68,7 @@ impl AppState {
         }
 
         if matches!(message, WM_KEYUP | WM_SYSKEYUP) {
-            let _ = self.pressed_keys.remove_sync(&vk_code);
+            self.note_key_up(vk_code);
         }
 
         let is_up = matches!(message, WM_KEYUP | WM_SYSKEYUP);
@@ -106,16 +104,10 @@ impl AppState {
                     }
                 }
 
-                /* ★R2.13 性能: 无组合键映射时 (绝大多数用户) 跳过 pressed_keys
-                 * 全量快照 + HashSet 分配 —— 旧实现每 keydown 都做一次。 */
+                /* ★R2.20 性能: 无组合键映射时直接走单键查表; 有组合键时
+                 * 用 4×u64 原子位图快照匹配, 每次 keydown 不再分配 HashSet。 */
                 let matched_device = if self.has_combo_index.load(Ordering::Relaxed) {
-                    let mut pressed_snapshot: std::collections::HashSet<u32> =
-                        std::collections::HashSet::with_capacity(16);
-                    self.pressed_keys.iter_sync(|key| {
-                        pressed_snapshot.insert(*key);
-                        true
-                    });
-                    self.find_matching_combo(&pressed_snapshot, vk_code)
+                    self.find_matching_combo(vk_code)
                 } else {
                     None
                 }
@@ -142,7 +134,11 @@ impl AppState {
                         }
                     }
 
-                    if let InputDevice::KeyCombo(_) = &device {
+                    /* ★R2.20: 修饰键释放含 SendInput + 1ms sleep, 绝不能留在
+                     * WH_KEYBOARD_LL 回调里 (微软明确要求钩子立即返回)。
+                     * 这里只做纯内存去重, 真正的 SendInput 由 worker 在注入
+                     * 目标键之前执行; 同一 worker 内的两条事件保证顺序。 */
+                    let combo_modifiers = if let InputDevice::KeyCombo(_) = &device {
                         let mut modifiers: SmallVec<[u32; 8]> = SmallVec::new();
                         self.pressed_keys.iter_sync(|key| {
                             if *key != vk_code && self.is_modifier_key(*key) {
@@ -151,12 +147,29 @@ impl AppState {
                             true
                         });
 
-                        self.release_modifiers_once(&modifiers);
-                        self.add_active_combo(device.clone(), modifiers.clone());
-                    }
+                        let mut suppressed: SmallVec<[u32; 8]> = SmallVec::new();
+                        self.active_combo_triggers.iter_sync(|_, mods| {
+                            suppressed.extend_from_slice(mods);
+                            true
+                        });
+                        let to_release: SmallVec<[u32; 8]> = modifiers
+                            .iter()
+                            .copied()
+                            .filter(|k| !suppressed.contains(k))
+                            .collect();
+
+                        self.add_active_combo(device.clone(), modifiers);
+                        Some(to_release)
+                    } else {
+                        None
+                    };
 
                     if let Some(pool) = self.worker_pool.get() {
-                        pool.dispatch(InputEvent::Pressed(device));
+                        if let Some(modifiers) = combo_modifiers {
+                            pool.dispatch_combo_press(device.clone(), modifiers);
+                        } else {
+                            pool.dispatch(InputEvent::Pressed(device));
+                        }
                         // ★R2.13: keydown 被拦截 + Pressed 已派发 → 登记配对集
                         // (仅新按下沿; 抬起时按此决定是否拦截真实抬起 ——
                         // down/up 拦截永远配对, 冷却/IME/白名单窗口翻转不再漏)。
@@ -209,26 +222,44 @@ impl AppState {
         should_block
     }
 
-    /// Find a matching key combo from currently pressed keys
-    /// Supports multiple combos simultaneously (e.g., LALT+1, LALT+2, LALT+3 all active)
+    /// 记录一次物理 keydown, 返回是否为新按下沿 (自动重复返回 false)。
+    /// 与 `pressed_keys` 同步维护原子位图, 供组合匹配零分配读取。
     #[inline]
-    pub(super) fn find_matching_combo(
-        &self,
-        pressed_keys: &std::collections::HashSet<u32>,
-        main_key: u32,
-    ) -> Option<InputDevice> {
-        // Fast path: use lock-free read
+    pub fn note_key_down(&self, vk_code: u32) -> bool {
+        let fresh = !self.pressed_keys.contains_sync(&vk_code);
+        let _ = self.pressed_keys.insert_sync(vk_code);
+        self.pressed_key_bits.set(vk_code);
+        fresh
+    }
+
+    /// 记录一次物理 keyup, 同步清掉位图。
+    #[inline]
+    pub fn note_key_up(&self, vk_code: u32) {
+        let _ = self.pressed_keys.remove_sync(&vk_code);
+        self.pressed_key_bits.clear(vk_code);
+    }
+
+    /// ★R2.20 无分配组合匹配: 只快照 4 个 u64, 再按配置顺序检查该 main key 的候选。
+    /// 200 组映射时每次 keydown 仍只做一次 lock-free 读 + 位运算, 不建 HashSet。
+    /// (>=256 的历史异常 VK 退回旧集合判定, 行为不变。)
+    #[inline]
+    pub fn find_matching_combo(&self, main_key: u32) -> Option<InputDevice> {
+        let bits = self.pressed_key_bits.snapshot();
         self.cached_combo_index
-            .read_sync(&main_key, |_, combos| {
-                // Iterate through potential combos
-                for device in combos {
-                    if let InputDevice::KeyCombo(combo_keys) = device {
-                        // Check if all combo keys are pressed
-                        let all_pressed = combo_keys.iter().all(|&k| pressed_keys.contains(&k));
-                        if likely(all_pressed) {
-                            return Some(device.clone());
+            .read_sync(&main_key, |_, entries| {
+                for entry in entries {
+                    let all_pressed = match &entry.device {
+                        InputDevice::KeyCombo(keys)
+                            if keys.iter().any(|&k| k >= 256) =>
+                        {
+                            keys.iter().all(|&k| self.pressed_keys.contains_sync(&k))
                         }
+                        _ => (0..4).all(|i| bits[i] & entry.required[i] == entry.required[i]),
+                    };
+                    if unlikely(!all_pressed) {
+                        continue;
                     }
+                    return Some(entry.device.clone());
                 }
                 None
             })

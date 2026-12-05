@@ -3119,6 +3119,155 @@ mod legacy_route_tests {
         assert!(e.last_injected, "怪物异常>0 时出血事件应注入");
         assert!(e.density_hits >= 1, "非 0 强度出血应计密度");
     }
+
+    /* ═══════════ ★2026-12-05 ACT 模式0输出峰值永久回归锁 ═══════════
+     * 锁的是什么:
+     *   S1 经典管线 (legacy_output_mode = 0)、单事件冷启动、20 帧、满幅 65535
+     *   的百分比峰值。覆盖五档 × 命中/特殊/受击/状态/DOT，以及 7 个通用 -ACT
+     *   预设 × 命中/特殊/受击，共 46 项（五档 25 + 七个通用 21）。
+     * 为什么确定性:
+     *   每帧 tick 前把 last_output 拨到 now_ms().wrapping_sub(15), dt 恒为 15ms;
+     *   不 sleep、不依赖真实时间。仅 now_ms() 偶尔跨毫秒时某帧 dt 可能变成 16ms,
+     *   实测波动约 0.1 个点, 所以容差取 1.5。
+     * 以后有意改 ACT 数据:
+     *   先跑本测试看 panic 里的全表, 确认新数值符合设计意图, 再把下方锁定值
+     *   改成新的实测值; 不要为了过测而放宽 1.5 或改成关系断言。
+     * ★2026-12-05 舒适版: 锁定值更新为 run 47495410435 实测
+     */
+    #[test]
+    fn act_mode0_output_peaks_lock() {
+        use crate::config::{
+            act1_base_params, act_build_params, act_general_presets, act_motor_item_lr,
+            act_out_smooth, ActSignature, ActTier,
+        };
+
+        fn measure(params: &[u32; 60], item_lr: &[u32; 26], smooth: u32, a6: u32) -> (f32, f32) {
+            let mut e = Engine::new();
+            e.legacy_output_mode = 0;
+            e.state = VibState::Combat;
+            e.wake_done = true;
+            e.gate_lr_l = 1.0;
+            e.gate_lr_r = 1.0;
+            e.last_event = now_ms(); /* 防首帧 tick 把状态误判为空闲 */
+            e.last_output = now_ms().wrapping_sub(15);
+            e.tick(params);
+            let ev = VibEvent {
+                etype: VEV_FONT,
+                strength: a6,
+                tick: 0,
+                reserved: 1,
+            };
+            let item_out: [AtomicU32; 26] = std::array::from_fn(|_| AtomicU32::new(0));
+            e.push_event(
+                &ev, true, item_lr, &item_out, &[0u32; 15], &[0i32; 30], 0, 300,
+            );
+            let mut peak_l = 0.0f32;
+            let mut peak_r = 0.0f32;
+            for _ in 0..20 {
+                e.last_output = now_ms().wrapping_sub(15);
+                e.tick(params);
+                let (l, r) = e.finalize(params);
+                let (sl, sr) = e.smooth_out(l as f32, r as f32, smooth as f32 / 100.0 * 0.9);
+                peak_l = peak_l.max(sl / 65535.0 * 100.0);
+                peak_r = peak_r.max(sr / 65535.0 * 100.0);
+            }
+            (peak_l, peak_r)
+        }
+
+        let tiers = [
+            ActTier::Light,
+            ActTier::Medium,
+            ActTier::Heavy,
+            ActTier::Extreme,
+            ActTier::Max,
+        ];
+        let tier_names = ["Light", "Medium", "Heavy", "Extreme", "Max"];
+        /* 锁定值 = 2026-12-05 舒适版 (Xbox 360 基准) 在真实 S1 引擎上的实测峰值, 取自 CI run 47495410435 */
+        let tier_targets: [[(f32, f32); 5]; 5] = [
+            [(13.8, 24.0), (25.7, 31.9), (26.6, 16.0), (10.3, 10.0), (0.0, 13.7)], /* Light:  命中/特殊/受击/状态/DOT */
+            [(16.2, 26.1), (27.1, 34.9), (29.6, 16.2), (10.2, 9.9), (0.0, 15.2)],  /* Medium */
+            [(18.0, 28.4), (28.9, 37.9), (32.9, 16.4), (13.9, 9.7), (0.0, 15.3)],  /* Heavy */
+            [(20.0, 30.8), (30.8, 41.2), (36.7, 16.7), (13.9, 9.5), (0.0, 16.0)],  /* Extreme */
+            [(21.9, 33.6), (32.8, 44.9), (40.8, 16.8), (13.9, 9.4), (8.7, 16.1)],  /* Max */
+        ];
+        let events = [
+            ("命中", FONT_ATTACK),
+            ("特殊", FONT_SPECIAL),
+            ("受击", FONT_HIT),
+            ("状态", FONT_STATE),
+            ("DOT", FONT_HP),
+        ];
+
+        let mut rows: Vec<(String, f32, f32, f32, f32)> = Vec::new();
+        for (i, &tier) in tiers.iter().enumerate() {
+            let params = act_build_params(&act1_base_params(), tier, ActSignature::Hit, None);
+            let item_lr = act_motor_item_lr(tier);
+            let smooth = act_out_smooth(tier);
+            for (j, &(ev_name, a6)) in events.iter().enumerate() {
+                let (al, ar) = measure(&params, &item_lr, smooth, a6);
+                let (el, er) = tier_targets[i][j];
+                rows.push((format!("{}-{}", tier_names[i], ev_name), al, ar, el, er));
+            }
+        }
+
+        let general_targets: [(&str, [(f32, f32); 3]); 7] = [
+            ("默认-ACT", [(16.2, 26.1), (27.1, 34.9), (29.6, 16.2)]),
+            ("低频攻击职业-ACT", [(19.3, 29.1), (30.1, 40.2), (35.9, 16.5)]),
+            ("高频攻击职业-ACT", [(14.5, 25.2), (26.9, 33.5), (28.0, 16.5)]),
+            ("高振幅-ACT", [(21.6, 33.0), (32.4, 44.4), (40.4, 16.7)]),
+            ("节奏律动-ACT", [(13.6, 24.4), (25.7, 33.5), (26.6, 16.2)]),
+            ("极简轻巧-ACT", [(6.3, 19.4), (20.3, 22.9), (21.1, 12.8)]),
+            ("实战竞技-ACT", [(17.7, 28.5), (28.6, 39.4), (36.4, 17.3)]),
+        ];
+        let general_events = [
+            ("命中", FONT_ATTACK),
+            ("特殊", FONT_SPECIAL),
+            ("受击", FONT_HIT),
+        ];
+        let presets = act_general_presets();
+        for &(name, targets) in &general_targets {
+            let p = presets
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("act_general_presets 缺少 {}", name));
+            for (j, &(ev_name, a6)) in general_events.iter().enumerate() {
+                let (al, ar) = measure(&p.params, &p.item_lr, p.out_smooth, a6);
+                let (el, er) = targets[j];
+                rows.push((format!("{}-{}", name, ev_name), al, ar, el, er));
+            }
+        }
+
+        assert_eq!(rows.len(), 46, "ACT 模式0输出峰值锁定表应为 46 项");
+
+        let mut failed = Vec::new();
+        for (i, (_, al, ar, el, er)) in rows.iter().enumerate() {
+            if (*al - *el).abs() > 1.5 || (*ar - *er).abs() > 1.5 {
+                failed.push(i);
+            }
+        }
+
+        if !failed.is_empty() {
+            let mut table = format!(
+                "ACT 模式0输出峰值锁定失败: {} 项超出 ±1.5\n名称 | 实测 L/R | 锁定 L/R | 偏差 L/R | 判定\n",
+                failed.len()
+            );
+            for (i, (name, al, ar, el, er)) in rows.iter().enumerate() {
+                let mark = if failed.contains(&i) { "超差" } else { "OK" };
+                table.push_str(&format!(
+                    "{} | {:.1}/{:.1} | {:.1}/{:.1} | {:+.1}/{:+.1} | {}\n",
+                    name,
+                    al,
+                    ar,
+                    el,
+                    er,
+                    *al - *el,
+                    *ar - *er,
+                    mark
+                ));
+            }
+            panic!("{}", table);
+        }
+    }
 }
 
 /* ═══════════ ★v24.41 用户实测两项修复的回归锁 ═══════════

@@ -270,7 +270,7 @@ fn act_variant_class(c: &JobClass) -> JobClass {
         rank_type_gain: crate::config::act_variant_rank_gains(&c.rank_type_gain),
         rank_level_gain: 30,
         rank_duration: 250,
-        out_smooth: 35,
+        out_smooth: crate::config::act_out_smooth(tier),
         throttle_window: 0,
         throttle_max: 0,
         throttle_dense_ratio: 100,

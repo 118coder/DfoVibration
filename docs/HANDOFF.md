@@ -4280,3 +4280,53 @@ elease` 目录树出现
     - **待实机验证**: ①独占键按住 1 秒以上确实不触发单键 ②LB+X/Y/A/B 四组合各自命中
       且互不串 ③与切换键共用时单按切换、按组合不切换 ④方向键作独占成员的手感
       ⑤20 键 / 40 键规模的配置是否仍流畅 (组合匹配走 AVX2 批量路径, >16 条掩码时启用)。
+
+## 2026-12-05：ACT 预设数据调优 + 试听减半修复（分支 feat/act-preset-data-tuning）
+
+- **分支**: `feat/act-preset-data-tuning`（基于 `origin/main` `232e719`；本机不编译，验证全部走云端 CI）。
+- **触发**: 用户实机反馈「ACT1 特供」点「试听 1 秒」只有一半，并要求重新调 ACT 预设数据；
+  负责人仿真分析另发现 ACT 路线五档力度几乎一样响、特殊只比命中响约 1.3 倍、
+  状态/DOT 跟命中一样响、最重的「高振幅-ACT」反而比默认-ACT 轻。
+- **修复**:
+  - 「ACT1 特供」预设与 `act1_base_params()` 的试听强度槽 `p[59]` 50→100
+    （`src/vibration/mod.rs:535` 试听输出 = 65535 × p[59]%，50 就是只有一半）。
+  - `act_tier_from_max` 补 58/63/68/75 反查：此前 ACT 变体上限全部落 `_ => Max`，
+    39 个职业清一色用最重档 L/R 权重，分档马达语言从未生效。
+- **数据**: `act_ladder` 五档重定（命中 32/40/48/56/64、特殊 80/86/92/96/100、受击 60 全档、
+  DOT 10/12/14/16/18、状态 14/16/18/22/26）；`act_decay` 四类衰减重定；
+  `act_motor_item_lr` 按档位重写；`act_rank_lr` 15 事件全给 L/R；
+  新增 `act_out_smooth` 62/60/58/56/54；新增 `act_general_tune` 覆盖 7 个通用 -ACT
+  的曲线/平滑（高振幅-ACT 曲线 180→100）。
+- **不变**: S4 原表（57 职业 + 7 通用预设）一个数没改；「ACT1 特供」除 p[59] 外全部保持
+  用户 2026-09-13 手调定稿；职业基底仍是 `act1_base_params()` 冻结快照。
+- **验证**: 云端 CI。第一次探针提交（run `47443938532`）只有临时探针按预期失败，
+  46 项输出基线全部落在设计目标 ±2.5 内（节奏律动/实战竞技右马达 +8% 允许内）；
+  收尾提交删除探针后 CI 全绿（run `47448389034`）。探针逻辑已固化为永久守卫
+  `act_mode0_output_peaks_lock`（46 项，容差 ±1.5，位于 `src/vibration/s1.rs`）；
+  固化守卫后的新 CI run 见本分支 Actions 页
+  `https://github.com/118coder/DfoVibration/actions?query=branch%3Afeat%2Fact-preset-data-tuning`。
+- **回滚**: `git checkout -- src/config.rs src/job_presets/mod.rs tests/` 可整包回退
+  （若已合并则 revert 本分支提交）。
+- **未做**: 未合并 main、未开 PR、未发版、未打 tag；改动只在 `feat/act-preset-data-tuning`。
+
+## 2026-12-05 收尾：ACT 舒适版震动参数 (Xbox 360 基准)
+
+- **分支/提交**: `feat/act-preset-data-tuning`（基于 `origin/main` `232e719`），参数提交 `b62f996`，
+  本轮收尾提交（守卫锁定值 + 本文档组）为该分支当前 HEAD —— 在本仓库 `git log -1 --oneline` 可查。
+- **触发**: 用户要求以 Xbox 360 手柄为基准重定 ACT 震动参数，长时间游玩更舒适（只调参数）。
+- **改动**:
+  - `src/vibration/s1.rs` 守卫 `act_mode0_output_peaks_lock` 的 46 项锁定值更新为舒适版真实引擎实测
+    （CI run `47495410435` 日志第 2053–2100 行），容差仍 ±1.5、项数仍 46、measure 逻辑不动。
+  - `CHANGELOG.md` / `docs/ACT全职业特调表_v19.md` / `docs/震动系统开发规范_v20.md` 补舒适版一节，
+    39 职业主表按新数据重生成，第一轮主表保留为历史节。
+- **CI**: 推分支自动触发 `build-windows`（无需开 PR）。run 列表：
+  `https://github.com/118coder/DfoVibration/actions?query=branch%3Afeat%2Fact-preset-data-tuning`。
+  门禁 = 测试门禁 success（0 failed）+ 出测试包 success。
+- **测试包**: 成功 run 的 artifact 下载到 `E:\网页小工具\DfoVibration V3版本\CI测试包_ACT舒适版_20261205\`，
+  两个 exe（完整版 / Lite）的 sha256 与 `SHA256SUMS.txt` 一致，`build-info.txt` 的 commit = 分支 HEAD。
+  具体 sha256 与 run id 见仓库外交接 `E:\网页小工具\DfoVibration V3版本\交接_ACT舒适版震动参数_进行中_20261205.md`。
+- **回滚**: 见 `研究文档\ACT舒适版震动参数_设计与实施路线_20261205.md` §10 —— 回到第一轮手感要
+  `git revert b62f996 <收尾提交>` 一起 revert（避免锁定值与参数不配套）；只恢复底噪把
+  `act_rebuild_advanced` 的 `p[43] = 0` 改回 30/40 并恢复 `src_burst_min` 绑定。
+  任何回滚后都要走「守卫红 → 取表 → 更新锁定值 → 绿」。
+- **未做**: 未合并 main、未发版、未打 tag、未开 PR；本地 `main` 全程未动（停在 `32f08df`，与远端 `232e719` 分叉）。

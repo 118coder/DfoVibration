@@ -417,6 +417,7 @@ fn act1_preset_carries_user_tuned_values() {
         .expect("内置预设表必须含 ACT1 特供");
     assert_eq!(p.params[6], 0, "连击增强 (渐进至上限) = 0");
     assert_eq!(p.params[16], 36, "玩家命中反馈 (0x01) = 36%");
+    assert_eq!(p.params[59], 100, "试听强度槽 p[59] 必须 100 (修试听减半)");
     assert_eq!(p.rank_type_gain[0], 25, "评分点 = 25%");
     assert_eq!(p.rank_type_gain[9], 45, "释放技能 = 45%");
     assert_eq!(p.rank_type_gain[14], 40, "怪物死亡 = 40%");
@@ -430,6 +431,7 @@ fn job_act_base_is_frozen_snapshot() {
     let base = sorahk::config::act1_base_params();
     assert_eq!(base[6], 35, "职业基底仍是 v19.5 定稿值 (连击增强 35)");
     assert_eq!(base[16], 65, "职业基底仍是 v19.5 定稿值 (命中 65)");
+    assert_eq!(base[59], 100, "职业基底试听强度槽必须 100 (修试听减半)");
     let preset = sorahk::config::default_vibration_presets()
         .into_iter()
         .find(|p| p.name == "ACT1 特供")

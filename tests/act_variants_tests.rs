@@ -2,9 +2,10 @@
 //! 约束: S4 路线不可见 (过滤), 不修改 S4 原表; ACT 变体事件强度/衰减按 ACT 档位。
 
 use sorahk::config::{
-    act_build_params, act_general_presets, act_motor_item_lr, act_rank_lr, act_tier_from_max,
-    default_vibration_presets, ensure_act_general_variants, is_act_base_name,
-    is_act_variant_name, visible_preset_entries, ActSignature, ActTier, VibrationPreset,
+    act_build_params, act_general_presets, act_ladder, act_motor_item_lr, act_out_smooth,
+    act_rank_lr, act_tier_from_max, default_vibration_presets, ensure_act_general_variants,
+    is_act_base_name, is_act_variant_name, visible_preset_entries, ActSignature, ActTier,
+    VibrationPreset,
 };
 use sorahk::job_presets::{available_jobs, builtin_jobs, builtin_jobs_act};
 
@@ -35,11 +36,11 @@ fn act_build_params_shapes_and_signatures() {
     assert_eq!(p[11], 20, "IVL 压到 20");
     assert_eq!(
         [p[12], p[13], p[14], p[15], p[16], p[17]],
-        [19, 51, 24, 10, 61, 37],
-        "Heavy 档事件阶梯 (v19.5 ACT1 锚定)"
+        [10, 100, 14, 10, 92, 72],
+        "Heavy 档事件阶梯 (2026-12-05 舒适版)"
     );
-    assert_eq!([p[35], p[36], p[37], p[38]], [25, 55, 45, 55], "Heavy 衰减");
-    assert_eq!([p[0], p[4], p[9]], [100, 68, 90], "三闸: 攻击/档位上限/总调");
+    assert_eq!([p[35], p[36], p[37], p[38]], [30, 60, 44, 24], "Heavy 衰减");
+    assert_eq!([p[0], p[4], p[9]], [100, 72, 90], "三闸: 攻击/档位上限/总调");
     /* 特殊主体 → 特殊 > 命中 */
     let q = act_build_params(&base(), ActTier::Light, ActSignature::Special, None);
     assert!(q[13] > q[16], "特殊主体应高于命中: {} vs {}", q[13], q[16]);
@@ -69,7 +70,7 @@ fn act_advanced_rebuild_and_motor_language() {
     combo[21] = 12;
     let p = act_build_params(&combo, ActTier::Heavy, ActSignature::Hit, None);
     assert_eq!([p[29], p[31], p[33]], [35, 40, 60], "高连击密度配置");
-    assert_eq!(p[47], 140, "高连击倍率上限压低");
+    assert_eq!(p[47], 125, "高连击倍率上限收窄到 125");
     assert_eq!([p[21], p[22], p[39]], [12, 40, 1800], "走位型能量积累");
     assert_eq!([p[23], p[26], p[28]], [380, 45, 4], "移动质感统一");
     /* 重击 + 站桩原型 */
@@ -79,6 +80,7 @@ fn act_advanced_rebuild_and_motor_language() {
     heavy[21] = 2;
     let h = act_build_params(&heavy, ActTier::Max, ActSignature::Hit, None);
     assert_eq!([h[29], h[31], h[33]], [65, 20, 75], "重击密度配置");
+    assert_eq!(h[47], 145, "重击倍率上限收窄到 145");
     assert_eq!([h[21], h[22], h[39]], [2, 10, 1000], "站桩型能量积累");
     /* 马达语言: 命中偏右 / 受击偏左 / 特殊偏右 / DOT 微轻 */
     let lr = act_motor_item_lr(ActTier::Heavy);
@@ -106,15 +108,15 @@ fn act_general_presets_keep_their_philosophy() {
         assert!(!p.user_modified);
         assert!(p.params[11] <= 20, "{} IVL", p.name);
     }
-    /* 高振幅 = 最重档 (上限 75 / 命中 72) */
+    /* 高振幅 = 最重档 (上限 84 / 命中 100) */
     let hi = find("高振幅-ACT");
-    assert_eq!((hi[4], hi[16]), (75, 68), "高振幅-ACT 应是最重档");
+    assert_eq!((hi[4], hi[16]), (84, 100), "高振幅-ACT 应是最重档");
     /* 极简轻巧 = 最轻 (上限压到 50) */
     let light = find("极简轻巧-ACT");
     assert_eq!(light[4], 50, "极简轻巧-ACT 上限压到 50");
     assert!(light[16] < hi[16], "极简轻巧应比高振幅轻");
     /* 高频攻击 = 轻盈档 */
-    assert_eq!(find("高频攻击职业-ACT")[4], 58);
+    assert_eq!(find("高频攻击职业-ACT")[4], 62);
     /* 低频攻击 = 特殊主体 (重击型) */
     let low = find("低频攻击职业-ACT");
     assert!(low[13] > low[16], "低频攻击-ACT 特殊应为主体");
@@ -123,7 +125,7 @@ fn act_general_presets_keep_their_philosophy() {
     assert!(comp[17] > comp[16], "实战竞技-ACT 受击应为主体");
     /* 节奏律动 = 轻脆 + 特殊主体 */
     let rhythm = find("节奏律动-ACT");
-    assert_eq!(rhythm[35], 20, "节奏律动-ACT 命中衰减应最短");
+    assert_eq!(rhythm[35], 26, "节奏律动-ACT 命中衰减应最短");
     assert!(rhythm[13] > rhythm[16], "节奏律动-ACT 特殊应为主体");
     /* 不含 ACT1 特供 / 测试版 */
     assert!(!list.iter().any(|p| p.name == "ACT1 特供-ACT"));
@@ -151,7 +153,7 @@ fn ensure_act_variants_inserts_after_base_and_heals() {
     let idx = presets.iter().position(|p| p.name == "高振幅-ACT").unwrap();
     presets[idx].params[16] = 1;
     assert!(ensure_act_general_variants(&mut presets, true), "陈旧值触发自愈");
-    assert_eq!(presets[idx].params[16], 68, "高振幅-ACT 命中应回到最重档");
+    assert_eq!(presets[idx].params[16], 100, "高振幅-ACT 命中应回到最重档");
 
     // 用户覆盖过的条目不动
     presets[idx].user_modified = true;
@@ -204,26 +206,26 @@ fn job_act_variants_shape_and_route_gate() {
         assert!(j.base_job.ends_with("-ACT"), "命名后缀: {}", j.base_job);
         for c in &j.classes {
             assert!(
-                [58u32, 63, 68, 75].contains(&c.params[4]),
+                [62u32, 67, 72, 78, 84].contains(&c.params[4]),
                 "{} 力度档上限 (实={})",
                 c.name,
                 c.params[4]
             );
             assert!(
-                (46..=72).contains(&c.params[16]),
+                (80..=100).contains(&c.params[16]),
                 "{} ACT 命中区间 (实={})",
                 c.name,
                 c.params[16]
             );
             assert!(c.params[11] <= 20, "{} ACT IVL", c.name);
             assert!(
-                c.params[35] <= 30 && c.params[36] <= 70,
+                (26..=34).contains(&c.params[35]) && (48..=72).contains(&c.params[36]),
                 "{} ACT 衰减区间",
                 c.name
             );
         }
     }
-    /* 力度档映射抽查: 剑魂 原上限 30 → Light 档 (上限 55 / 命中 50 / 衰减 20) */
+    /* 力度档映射抽查: 剑魂 原上限 30 → Light 档 (上限 62 / 命中 84 / 衰减 26) */
     let jh = act
         .iter()
         .find(|j| j.base_job == "鬼剑士（男）-ACT")
@@ -232,7 +234,7 @@ fn job_act_variants_shape_and_route_gate() {
         .iter()
         .find(|c| c.name == "剑魂")
         .unwrap();
-    assert_eq!((jh.params[4], jh.params[16], jh.params[35]), (58, 50, 20));
+    assert_eq!((jh.params[4], jh.params[16], jh.params[35]), (62, 84, 26));
     /* 专属算法保留 */
     let base_jh = base_jobs
         .iter()
@@ -250,6 +252,135 @@ fn job_act_variants_shape_and_route_gate() {
         available_jobs(true).iter().all(|j| j.base_job.ends_with("-ACT")),
         "S1 职业表全部为 -ACT"
     );
+}
+
+/// ★2026-12-05: 试听强度槽 p[59] 必须全幅 100 —— 该槽只服务「试听」,
+/// 此前 ACT1 特供/职业基底写 50 导致「试听 1 秒只有一半」。
+#[test]
+fn test_strength_is_full_on_act_side() {
+    for p in default_vibration_presets() {
+        if p.name != "测试版(全0)" {
+            assert_eq!(p.params[59], 100, "{} 试听强度槽必须 100", p.name);
+        }
+    }
+    for p in act_general_presets() {
+        assert_eq!(p.params[59], 100, "{} 试听强度槽必须 100", p.name);
+    }
+    assert_eq!(
+        sorahk::config::act1_base_params()[59],
+        100,
+        "职业基底试听槽必须 100"
+    );
+    for j in builtin_jobs() {
+        for c in &j.classes {
+            assert_eq!(c.params[59], 100, "{} 试听强度槽必须 100", c.name);
+        }
+    }
+    for j in builtin_jobs_act() {
+        for c in &j.classes {
+            assert_eq!(c.params[59], 100, "{} 试听强度槽必须 100", c.name);
+        }
+    }
+}
+
+/// ★2026-12-05 舒适版: ACT 变体上限 (62/67/72/78/84) 必须能反查回它自己的力度档 ——
+/// 修前 58/63/68/75 全落 Max, 应用职业预设时马达语言永远取最重档。
+#[test]
+fn act_variant_cap_resolves_back_to_its_tier() {
+    let base_jobs = builtin_jobs();
+    for j in builtin_jobs_act() {
+        let base_name = j.base_job.trim_end_matches("-ACT");
+        let base = base_jobs
+            .iter()
+            .find(|b| b.base_job == base_name)
+            .unwrap_or_else(|| panic!("找不到 ACT 变体的原职业: {}", j.base_job));
+        for c in &j.classes {
+            let orig = base
+                .classes
+                .iter()
+                .find(|b| b.name == c.name)
+                .unwrap_or_else(|| panic!("{} 原职业里找不到转职 {}", base_name, c.name));
+            let orig_tier = act_tier_from_max(orig.params[4]);
+            let act_tier = act_tier_from_max(c.params[4]);
+            assert!(
+                orig_tier == act_tier,
+                "{}: 原上限 {} 与变体上限 {} 档位反查不一致",
+                c.name,
+                orig.params[4],
+                c.params[4]
+            );
+        }
+    }
+}
+
+/// ★2026-12-05 舒适版: 五档上限/命中/受击/DOT/状态严格递增, 特殊全档 = 100 且 ≥ 命中;
+/// 马达语言逐档分层 (特殊只断言 R>0, 重档特殊 L 权重转正不算异常)。
+#[test]
+fn act_ladder_is_monotonic_and_layered() {
+    let tiers = [
+        ActTier::Light,
+        ActTier::Medium,
+        ActTier::Heavy,
+        ActTier::Extreme,
+        ActTier::Max,
+    ];
+    let mut prev: Option<(u32, u32, u32, u32, u32)> = None;
+    for &t in &tiers {
+        let (max, hit, special, taken, dot, state, _) = act_ladder(t);
+        assert_eq!(special, 100, "特殊全档 = 100");
+        assert!(special >= hit, "特殊必须不低于命中: {} vs {}", special, hit);
+        if let Some((pmax, phit, ptaken, pdot, pstate)) = prev {
+            assert!(
+                max > pmax && hit > phit && taken > ptaken && dot > pdot && state > pstate,
+                "五档必须严格递增: 上限 {}→{} 命中 {}→{} 受击 {}→{} DOT {}→{} 状态 {}→{}",
+                pmax,
+                max,
+                phit,
+                hit,
+                ptaken,
+                taken,
+                pdot,
+                dot,
+                pstate,
+                state
+            );
+        }
+        prev = Some((max, hit, taken, dot, state));
+    }
+    let mut prev_hit_l = i32::MIN;
+    let mut prev_tk_l = i32::MIN;
+    for &t in &tiers {
+        let w = act_motor_item_lr(t);
+        let s = |x: u32| x as i32;
+        assert!(
+            s(w[11 * 2]) < 0 && s(w[11 * 2 + 1]) > 0,
+            "命中 L<0<R (偏右清脆)"
+        );
+        assert!(
+            s(w[12 * 2]) > 0 && s(w[12 * 2 + 1]) < 0,
+            "受击 L>0 且 R<0 (偏左低吼)"
+        );
+        assert!(s(w[10 * 2 + 1]) > 0, "特殊 R>0");
+        assert!(
+            s(w[7 * 2]) < 0 && s(w[7 * 2 + 1]) < 0,
+            "DOT L<0 且 R<0"
+        );
+        assert!(
+            s(w[9 * 2]) < 0 && s(w[9 * 2 + 1]) < 0,
+            "状态 L<0 且 R<0"
+        );
+        assert!(s(w[11 * 2]) > prev_hit_l, "命中 L 随档位递增");
+        assert!(s(w[12 * 2]) > prev_tk_l, "受击 L 随档位递增");
+        prev_hit_l = s(w[11 * 2]);
+        prev_tk_l = s(w[12 * 2]);
+    }
+    let mut prev_smooth = u32::MAX;
+    for &t in &tiers {
+        let sm = act_out_smooth(t);
+        assert!((58..=66).contains(&sm), "输出平滑范围 58..=66 (实={})", sm);
+        assert!(sm < prev_smooth, "输出平滑随档位单调递减");
+        prev_smooth = sm;
+    }
 }
 
 /// ★v24.14: 导出文件的路线标识与按路线过滤 —— ACT 导出带 "-ACT", 且导入列表

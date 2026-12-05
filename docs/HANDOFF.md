@@ -4300,9 +4300,9 @@ elease` 目录树出现
 - **不变**: S4 原表（57 职业 + 7 通用预设）一个数没改；「ACT1 特供」除 p[59] 外全部保持
   用户 2026-09-13 手调定稿；职业基底仍是 `act1_base_params()` 冻结快照。
 - **验证**: 云端 CI。第一次探针提交（run `47443938532`）只有临时探针按预期失败，
-  45 项输出基线全部落在设计目标 ±2.5 内（节奏律动/实战竞技右马达 +8% 允许内）；
+  46 项输出基线全部落在设计目标 ±2.5 内（节奏律动/实战竞技右马达 +8% 允许内）；
   收尾提交删除探针后 CI 全绿（run `47448389034`）。探针逻辑已固化为永久守卫
-  `act_mode0_output_peaks_lock`（45 项，容差 ±1.5，位于 `src/vibration/s1.rs`）；
+  `act_mode0_output_peaks_lock`（46 项，容差 ±1.5，位于 `src/vibration/s1.rs`）；
   固化守卫后的新 CI run 见本分支 Actions 页
   `https://github.com/118coder/DfoVibration/actions?query=branch%3Afeat%2Fact-preset-data-tuning`。
 - **回滚**: `git checkout -- src/config.rs src/job_presets/mod.rs tests/` 可整包回退

@@ -3124,7 +3124,7 @@ mod legacy_route_tests {
      * 锁的是什么:
      *   S1 经典管线 (legacy_output_mode = 0)、单事件冷启动、20 帧、满幅 65535
      *   的百分比峰值。覆盖五档 × 命中/特殊/受击/状态/DOT，以及 7 个通用 -ACT
-     *   预设 × 命中/特殊/受击，共 45 项。
+     *   预设 × 命中/特殊/受击，共 46 项（五档 25 + 七个通用 21）。
      * 为什么确定性:
      *   每帧 tick 前把 last_output 拨到 now_ms().wrapping_sub(15), dt 恒为 15ms;
      *   不 sleep、不依赖真实时间。仅 now_ms() 偶尔跨毫秒时某帧 dt 可能变成 16ms,
@@ -3272,7 +3272,7 @@ mod legacy_route_tests {
             }
         }
 
-        assert_eq!(rows.len(), 45, "ACT 模式0输出峰值锁定表应为 45 项");
+        assert_eq!(rows.len(), 46, "ACT 模式0输出峰值锁定表应为 46 项");
 
         let mut failed = Vec::new();
         for (i, (_, al, ar, el, er)) in rows.iter().enumerate() {

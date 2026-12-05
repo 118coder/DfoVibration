@@ -995,59 +995,62 @@ pub enum ActSignature {
 }
 
 /// 力度档查表: 职业原上限 (v21 五档 30/33/37/41/46) → ACT 力度档; 兼作 ACT 变体上限
-/// (58/63/68/75, 见 `act_ladder`; 最重档 82 落 `_`) 的反查 —— 应用职业预设时马达语言按
+/// (62/67/72/78, 见 `act_ladder`; 最重档 84 落 `_`) 的反查 —— 应用职业预设时马达语言按
 /// `act_tier_from_max(变体.params[4])` 取档。★2026-12-05 之前变体 p[4] 全部落到 Max,
 /// 39 个职业清一色用最重档的 L/R 权重 (分档马达语言从未生效)。
+/// ★2026-12-05 舒适版: 变体上限改 62/67/72/78/84, 反查行同步更新; 84 仍落 `_ => Max`。
 pub fn act_tier_from_max(orig_max: u32) -> ActTier {
     match orig_max {
         0..=30 => ActTier::Light,
         31..=33 => ActTier::Medium,
         34..=37 => ActTier::Heavy,
         38..=41 => ActTier::Extreme,
-        58 => ActTier::Light,  /* ★2026-12-05 ACT 变体上限反查 (应用职业预设时取马达语言用) */
-        63 => ActTier::Medium,
-        68 => ActTier::Heavy,
-        75 => ActTier::Extreme,
+        62 => ActTier::Light,  /* ★2026-12-05 舒适版 ACT 变体上限反查 */
+        67 => ActTier::Medium,
+        72 => ActTier::Heavy,
+        78 => ActTier::Extreme,
         _ => ActTier::Max,
     }
 }
 
 /// (上限, 命中, 特殊, 受击, DOT, 状态, 特效) —— ACT 事件力度阶梯 (职业与通用 -ACT 变体共用)。
-/// ★2026-12-05 重定 (S1 经典管线按 65535 满幅仿真反推, 见 docs/ACT全职业特调表_v19.md):
-///   命中保持克制 (32→64, 峰值约 17%→24%), 特殊明显拉开 (80→100, 峰值约 29%→45%,
-///   约为命中的 1.7-1.8 倍且都在「连击爆发期右马达地板」之上), 受击 60 全档靠 L 权重递增,
-///   状态/DOT 压成轻提示。命中不能定太高: 爆发期右马达地板 = 30%×命中, 会把特殊淹没。
+/// ★2026-12-05 舒适版 (Xbox 360 手柄长期佩戴舒适性重定, 见 docs/ACT全职业特调表_v19.md):
+///   五档命中 84→100、特殊全档 100、受击 64→80、DOT 8→12、状态 12→16, 档内上限 62→84;
+///   频繁事件轻而短, 稀有事件才给重量且左右分担; 起始帧要越过 ERM 马达起动阈值。
 /// ⚠ 职业 ACT 变体的基底是 `act1_base_params()` 的定稿快照, 不随「ACT1 特供」预设联动。
 pub fn act_ladder(t: ActTier) -> (u32, u32, u32, u32, u32, u32, u32) {
     match t {
-        ActTier::Light => (58, 32, 80, 60, 10, 14, 8),
-        ActTier::Medium => (63, 40, 86, 60, 12, 16, 9),
-        ActTier::Heavy => (68, 48, 92, 60, 14, 18, 10),
-        ActTier::Extreme => (75, 56, 96, 60, 16, 22, 10),
-        ActTier::Max => (82, 64, 100, 60, 18, 26, 11),
+        ActTier::Light => (62, 84, 100, 64, 8, 12, 8),
+        ActTier::Medium => (67, 88, 100, 68, 9, 13, 9),
+        ActTier::Heavy => (72, 92, 100, 72, 10, 14, 10),
+        ActTier::Extreme => (78, 96, 100, 76, 11, 15, 10),
+        ActTier::Max => (84, 100, 100, 80, 12, 16, 11),
     }
 }
 
 /// 四类衰减 (命中/特殊/受击/状态) —— 轻快档更脆, 重击档更沉
+/// ★2026-12-05 舒适版: 命中 26→34 / 特殊 48→72 / 受击 36→52 / 状态 22→26 (ms);
+/// 整体略拉长以降低频繁事件的重复冲击, 状态衰减反而压短, 避免提示音拖尾。
 pub fn act_decay(t: ActTier) -> (u32, u32, u32, u32) {
     match t {
-        ActTier::Light => (22, 60, 40, 26),
-        ActTier::Medium => (24, 68, 44, 28),
-        ActTier::Heavy => (26, 76, 48, 30),
-        ActTier::Extreme => (28, 84, 52, 32),
-        ActTier::Max => (30, 92, 56, 34),
+        ActTier::Light => (26, 48, 36, 22),
+        ActTier::Medium => (28, 54, 40, 23),
+        ActTier::Heavy => (30, 60, 44, 24),
+        ActTier::Extreme => (32, 66, 48, 25),
+        ActTier::Max => (34, 72, 52, 26),
     }
 }
 
 /// ★2026-12-05 ACT 职业变体的输出平滑 % (一阶低通系数 k = 平滑%×0.9, 越大起振越快):
 /// 轻档脆 (起振快), 重档沉 (略慢)。原先全档写死 35 —— 首帧只有目标的 31%, 轻重档手感糊在一起。
+/// ★2026-12-05 舒适版: 66/64/62/60/58, 每档再快一点, 保证起始帧足够越过马达起动阈值。
 pub fn act_out_smooth(t: ActTier) -> u32 {
     match t {
-        ActTier::Light => 62,
-        ActTier::Medium => 60,
-        ActTier::Heavy => 58,
-        ActTier::Extreme => 56,
-        ActTier::Max => 54,
+        ActTier::Light => 66,
+        ActTier::Medium => 64,
+        ActTier::Heavy => 62,
+        ActTier::Extreme => 60,
+        ActTier::Max => 58,
     }
 }
 
@@ -1068,6 +1071,13 @@ pub fn act1_base_params() -> [u32; 60] {
 /// ★v19.4 ACT 高级算法组重建 (职业与通用预设共用): 按源参数的"职业原型标记"
 /// 重写密度自适应/连击倍率/命中自适应/移动/窗口/脉冲 —— 原型 = 高连击 / 重击 /
 /// 通用 (由源阈值推断) × 走位 / 站桩 / 中性。曲线 (19/20) 保留源值 (饱和个性)。
+///
+/// ★2026-12-05 舒适版 (Xbox 360 手柄基准): 只改五个参数值 ——
+///   p[40] DOT 保持/衰减窗口 150/200 → 90ms, 降低 DOT 跳字密集时的连续拖尾;
+///   p[43] 爆发保底 30/40 → 0, 去掉爆发期右马达常驻底噪;
+///   连击倍率上限 140/170/155 → 125/145/135, 连击加成封顶收窄;
+///   p[56] 唤醒 40/80 → 40、p[57] 里程碑 40/80 → 40, 压低偶发提示的突兀峰值。
+/// 其余阈值、分支和算法逻辑一律不动。
 pub fn act_rebuild_advanced(p: &mut [u32; 60], src: &[u32; 60]) {
     /* 原型标记一律取自 src (职业/预设的原始画像), 值写入 p */
     let combo_heavy = src[29] <= 35 || src[47] <= 145;
@@ -1075,15 +1085,11 @@ pub fn act_rebuild_advanced(p: &mut [u32; 60], src: &[u32; 60]) {
     let mobile = src[21] >= 10;
     let static_ = src[21] <= 3;
     let src_reduce = src[31];
-    let src_dot = src[40];
     let src_period = src[41];
     let src_burst = src[42];
-    let src_burst_min = src[43];
     let src_counter = src[44];
     let src_silence = src[54];
     let src_counter_mul = src[55];
-    let src_wake = src[56];
-    let src_milestone = src[57];
     let src_intr_pulse = src[58];
 
     /* 移动质感统一 (v22.1 全职业一致) + 走位能量积累按原型 */
@@ -1134,17 +1140,17 @@ pub fn act_rebuild_advanced(p: &mut [u32; 60], src: &[u32; 60]) {
     /* 连击倍率/窗口/中断门槛 */
     if combo_heavy {
         p[45] = 2200;
-        p[47] = 140;
+        p[47] = 125;
         p[48] = 33;
         p[49] = 30;
     } else if heavy {
         p[45] = 1100;
-        p[47] = 170;
+        p[47] = 145;
         p[48] = 43;
         p[49] = 50;
     } else {
         p[45] = 1500;
-        p[47] = 155;
+        p[47] = 135;
         p[48] = 38;
         p[49] = 40;
     }
@@ -1163,37 +1169,39 @@ pub fn act_rebuild_advanced(p: &mut [u32; 60], src: &[u32; 60]) {
     }
 
     /* 窗口 (DOT/特效/爆发/反击/空闲; 连击窗已按原型) */
-    p[40] = if src_dot >= 200 { 200 } else { 150 };
+    p[40] = 90; /* ★2026-12-05 舒适版: DOT 保持/衰减压到 90ms */
     p[41] = if src_period <= 80 { 80 } else { 90 };
     p[42] = if src_burst <= 300 { 250 } else { 600 };
-    p[43] = if src_burst_min >= 40 { 40 } else { 30 };
+    p[43] = 0; /* ★2026-12-05 舒适版: 爆发保底关闭 */
     p[44] = if src_counter >= 800 { 1000 } else { 800 };
     p[46] = 3000;
 
     /* 静默/反击/脉冲 */
     p[54] = if src_silence >= 200 { 250 } else { 200 };
     p[55] = if src_counter_mul >= 150 { 150 } else { 130 };
-    p[56] = if src_wake >= 70 { 80 } else { 40 };
-    p[57] = if src_milestone >= 70 { 80 } else { 40 };
+    p[56] = 40; /* ★2026-12-05 舒适版: 唤醒统一 40 */
+    p[57] = 40; /* ★2026-12-05 舒适版: 里程碑统一 40 */
     p[58] = if src_intr_pulse >= 40 { 40 } else { 30 };
 }
 
 /// ★v19.4 ACT 马达语言 (item_lr[26]): 命中偏右清脆 / 受击偏左低吼 / 特殊偏右 /
 /// DOT/状态轻提示; 幅度随档位递增 (轻档右马达清脆点射, 重档左马达逐步吃重)。
+/// ★2026-12-05 舒适版: 特殊改为左右分担 (重档 L 转正), 受击 L 更轻/R 更柔;
+/// DOT 回落到 (-15,-15), 状态 (-12,-12), 减少持续底噪。
 pub fn act_motor_item_lr(tier: ActTier) -> [u32; 26] {
     /* (命中 L/R, 特殊 L/R, 受击 L/R): 轻档 = 右马达清脆点射, 重档 = 左马达逐步吃重 */
     let (hit_l, hit_r, sp_l, sp_r, tk_l, tk_r): (i32, i32, i32, i32, i32, i32) = match tier {
-        ActTier::Light => (-25, 5, -25, 5, 5, -15),
-        ActTier::Medium => (-20, 8, -20, 8, 15, -18),
-        ActTier::Heavy => (-15, 10, -15, 8, 25, -20),
-        ActTier::Extreme => (-10, 12, -15, 10, 35, -22),
-        ActTier::Max => (-5, 15, -10, 10, 42, -25),
+        ActTier::Light => (-30, 10, 0, 5, 8, -15),
+        ActTier::Medium => (-22, 14, 0, 8, 12, -16),
+        ActTier::Heavy => (-16, 18, 2, 11, 16, -17),
+        ActTier::Extreme => (-10, 21, 4, 14, 20, -18),
+        ActTier::Max => (-5, 25, 6, 17, 24, -20),
     };
     let mut w = [0u32; 26];
     w[7 * 2] = lr(-15); /* DOT 微轻 */
     w[7 * 2 + 1] = lr(-15);
-    w[9 * 2] = lr(-10); /* 状态 轻提示 */
-    w[9 * 2 + 1] = lr(-10);
+    w[9 * 2] = lr(-12); /* 状态 轻提示 */
+    w[9 * 2 + 1] = lr(-12);
     w[10 * 2] = lr(sp_l); /* 特殊 */
     w[10 * 2 + 1] = lr(sp_r);
     w[11 * 2] = lr(hit_l); /* 命中偏右清脆 */
@@ -1312,14 +1320,14 @@ fn act_general_design(name: &str) -> (ActTier, ActSignature, Option<u32>) {
 /// ACT 线性量纲却把轻信号整体压扁: "最重档"高振幅-ACT 的命中峰值反而低于默认-ACT。
 fn act_general_tune(name: &str) -> (u32, u32) {
     match name {
-        "默认" => (100, 60),
-        "低频攻击职业" => (100, 54),
-        "高频攻击职业" => (95, 66),
-        "高振幅" => (100, 54),
-        "节奏律动" => (100, 64),
-        "极简轻巧" => (110, 40),
-        "实战竞技" => (100, 58),
-        _ => (100, 58),
+        "默认" => (100, 64),
+        "低频攻击职业" => (100, 56),
+        "高频攻击职业" => (95, 68),
+        "高振幅" => (100, 56),
+        "节奏律动" => (100, 66),
+        "极简轻巧" => (110, 44),
+        "实战竞技" => (100, 60),
+        _ => (100, 60),
     }
 }
 

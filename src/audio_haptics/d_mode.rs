@@ -271,6 +271,7 @@ mod tests {
             punch_pct: 50,
             background_suppress_pct: 50,
             multiband: false,
+            carrier_hz: 0, // 载波关闭才测左右对称（载波开启会引入相位差）
         });
         assert!(out.active);
         assert!((out.target_l - out.target_r).abs() < 1e-5, "非 multiband 应左右对称");

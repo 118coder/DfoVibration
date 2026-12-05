@@ -4284,9 +4284,9 @@ elease` 目录树出现
 ## 2026-12-05：ACT 预设数据调优 + 试听减半修复（分支 feat/act-preset-data-tuning）
 
 - **分支**: `feat/act-preset-data-tuning`（基于 `origin/main` `232e719`；本机不编译，验证全部走云端 CI）。
-- **触发**: 用户实机反馈两件事 —— ①「ACT1 特供」点「试听 1 秒」只有一半；
-  ② ACT 路线五档力度几乎一样响、特殊只比命中响约 1.3 倍、状态/DOT 跟命中一样响、
-  最重的「高振幅-ACT」反而比默认-ACT 轻。
+- **触发**: 用户实机反馈「ACT1 特供」点「试听 1 秒」只有一半，并要求重新调 ACT 预设数据；
+  负责人仿真分析另发现 ACT 路线五档力度几乎一样响、特殊只比命中响约 1.3 倍、
+  状态/DOT 跟命中一样响、最重的「高振幅-ACT」反而比默认-ACT 轻。
 - **修复**:
   - 「ACT1 特供」预设与 `act1_base_params()` 的试听强度槽 `p[59]` 50→100
     （`src/vibration/mod.rs:535` 试听输出 = 65535 × p[59]%，50 就是只有一半）。
@@ -4301,7 +4301,10 @@ elease` 目录树出现
   用户 2026-09-13 手调定稿；职业基底仍是 `act1_base_params()` 冻结快照。
 - **验证**: 云端 CI。第一次探针提交（run `47443938532`）只有临时探针按预期失败，
   45 项输出基线全部落在设计目标 ±2.5 内（节奏律动/实战竞技右马达 +8% 允许内）；
-  收尾提交删除探针后 CI 全绿。各测试二进制通过数见本次交接文档。
+  收尾提交删除探针后 CI 全绿（run `47448389034`）。探针逻辑已固化为永久守卫
+  `act_mode0_output_peaks_lock`（45 项，容差 ±1.5，位于 `src/vibration/s1.rs`）；
+  固化守卫后的新 CI run 见本分支 Actions 页
+  `https://github.com/118coder/DfoVibration/actions?query=branch%3Afeat%2Fact-preset-data-tuning`。
 - **回滚**: `git checkout -- src/config.rs src/job_presets/mod.rs tests/` 可整包回退
   （若已合并则 revert 本分支提交）。
 - **未做**: 未合并 main、未开 PR、未发版、未打 tag；改动只在 `feat/act-preset-data-tuning`。

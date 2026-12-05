@@ -550,6 +550,103 @@ pub const XBOX_PRESETS: &[Preset] = &[
         vocal_low_hz: 600,
         vocal_high_hz: 4200,
     },
+    /* ── 以下四档对应 HapticsRouter 的 haptic_mode 语义（none/lowpass/envelope/multiband） ── */
+    Preset {
+        name: "D 低通柔和",
+        // haptic_mode=lowpass：只留低频、砍掉刺耳高频，长时间不累。
+        master_gain_pct: 72,
+        low_gain_pct: 110,
+        high_gain_pct: 55,
+        punch_pct: 70,
+        mask_threshold: 320,
+        adaptive_threshold: true,
+        auto_profile: true,
+        music_mask_pct: 60,
+        quiet_mask: true,
+        rhythm_pct: 40,
+        texture_pct: 10,
+        attack_pct: 35,
+        release_pct: 20,
+        dead_zone_pct: 6,
+        map_max: 4600,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 500,     // 低通 = 低带更宽
+        vocal_low_hz: 600,
+        vocal_high_hz: 2800,
+    },
+    Preset {
+        name: "D 包络饱满",
+        // haptic_mode=envelope：固定频率正弦载波 + 慢 Attack/Release，充实饱满。
+        master_gain_pct: 88,
+        low_gain_pct: 100,
+        high_gain_pct: 95,
+        punch_pct: 95,
+        mask_threshold: 280,
+        adaptive_threshold: true,
+        auto_profile: false,
+        music_mask_pct: 50,
+        quiet_mask: true,
+        rhythm_pct: 55,
+        texture_pct: 35,
+        attack_pct: 25,        // 慢起振 = 饱满
+        release_pct: 30,       // 长释放 = 余韵
+        dead_zone_pct: 4,
+        map_max: 5000,
+        dual_motor: false,     // 同步模式 = 正弦载波双马达同频
+        vocal_only: false,
+        bass_high_hz: 700,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    },
+    Preset {
+        name: "D 多频厚重",
+        // haptic_mode=multiband + 飞智冲击增强：多频段加权，低频重量感最强。
+        master_gain_pct: 95,
+        low_gain_pct: 135,
+        high_gain_pct: 100,
+        punch_pct: 120,
+        mask_threshold: 340,
+        adaptive_threshold: true,
+        auto_profile: false,
+        music_mask_pct: 70,
+        quiet_mask: true,
+        rhythm_pct: 75,
+        texture_pct: 20,
+        attack_pct: 58,
+        release_pct: 12,
+        dead_zone_pct: 5,
+        map_max: 5400,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 850,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    },
+    Preset {
+        name: "D 干净利落",
+        // envelope 变体：短 Attack/Release（README:"想要干净利落可减少 Attack 和 Release"）。
+        master_gain_pct: 90,
+        low_gain_pct: 100,
+        high_gain_pct: 105,
+        punch_pct: 115,
+        mask_threshold: 300,
+        adaptive_threshold: true,
+        auto_profile: false,
+        music_mask_pct: 75,
+        quiet_mask: true,
+        rhythm_pct: 65,
+        texture_pct: 12,
+        attack_pct: 68,        // 快起 = 干净
+        release_pct: 6,        // 快落 = 利落
+        dead_zone_pct: 7,
+        map_max: 5200,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 750,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    },
 ];
 
 /// 按名字取 Xbox 预设（D 模式用）。
@@ -729,8 +826,10 @@ mod tests {
         assert_eq!(presets_for_mode(AUDIO_ALGO_B).len(), 3);
         assert_eq!(presets_for_mode(AUDIO_ALGO_C).len(), 3);
         // ★D 模式用 Xbox 预设表（HapticsRouter xbox.* 维度重标定）
-        assert_eq!(XBOX_PRESETS.len(), 3);
+        assert_eq!(XBOX_PRESETS.len(), 7);
         assert!(xbox_preset_by_name("Xbox 冲击").is_some());
+        assert!(xbox_preset_by_name("D 多频厚重").is_some());
+        assert!(xbox_preset_by_name("D 干净利落").is_some());
         assert!(xbox_preset_by_name("不存在").is_none());
         assert_eq!(
             CLASSIC_PRESETS[0].name, "音效清晰",

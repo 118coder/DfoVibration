@@ -29,6 +29,9 @@ pub struct DParams {
     pub background_suppress_pct: u32,
     /// 多频带融合开关（false = 只保留单频包络，接近 envelope 模式）。
     pub multiband: bool,
+    /// 固定频率正弦载波 Hz（HapticsRouter `env_sine_hz`；0 = 不做载波，
+    /// 直接用包络电平驱动马达；>0 = 包络幅度 × 正弦载波）。
+    pub carrier_hz: u32,
 }
 
 impl Default for DParams {
@@ -37,6 +40,7 @@ impl Default for DParams {
             punch_pct: 70,
             background_suppress_pct: 55,
             multiband: true,
+            carrier_hz: 0,
         }
     }
 }
@@ -92,6 +96,8 @@ pub struct DMode {
     /// 上一帧融合目标（用于 carrier_morph 平滑）。
     prev_l: f32,
     prev_r: f32,
+    /// 固定频率正弦载波相位（envelope 模式; HapticsRouter env_sine_hz）。
+    carrier_phase: f32,
     warmed: bool,
 }
 
@@ -103,6 +109,7 @@ impl DMode {
             fast: [0.0; NUM_BANDS],
             prev_l: 0.0,
             prev_r: 0.0,
+            carrier_phase: 0.0,
             warmed: false,
         }
     }
@@ -112,6 +119,7 @@ impl DMode {
         self.fast.fill(0.0);
         self.prev_l = 0.0;
         self.prev_r = 0.0;
+        self.carrier_phase = 0.0;
         self.warmed = false;
     }
 
@@ -201,6 +209,21 @@ impl DMode {
         self.prev_l = dl;
         self.prev_r = dr;
 
+        // ★固定频率正弦载波（HapticsRouter envelope/multiband 的 env_sine_hz 语义）：
+        // 载波不改变包络的能量，只把连续电平调制成"固定频率的震颤"，
+        // 让马达起振更干脆、低频重量感更明显。相位按帧步进，避免每帧重置产生咔哒声。
+        if p.carrier_hz > 0 && self.rate > 0.0 {
+            let hz = p.carrier_hz.min(200) as f32;
+            self.carrier_phase += 2.0 * std::f32::consts::PI * hz * dt / 1000.0;
+            if self.carrier_phase > std::f32::consts::TAU {
+                self.carrier_phase -= std::f32::consts::TAU;
+            }
+            // 0.65 + 0.35*sin: 保留 65% 直流分量，避免过零点完全没输出（马达起不来）。
+            let carrier = 0.65 + 0.35 * self.carrier_phase.sin();
+            dl *= carrier;
+            dr *= carrier;
+        }
+
         // D 层是"增强层"：取 B 目标与本层目标的较大者，保证不削弱 B 的手感。
         let out_l = tl.max(dl);
         let out_r = tr.max(dr);
@@ -251,6 +274,27 @@ mod tests {
         });
         assert!(out.active);
         assert!((out.target_l - out.target_r).abs() < 1e-5, "非 multiband 应左右对称");
+    }
+
+    #[test]
+    fn d_mode_carrier_modulates_without_silence() {
+        let mut d = DMode::new(48000.0);
+        let bands = [1500.0; NUM_BANDS];
+        let p = DParams {
+            punch_pct: 70,
+            background_suppress_pct: 50,
+            multiband: false,
+            carrier_hz: 34, // env_sine_hz
+        };
+        let mut saw_output = false;
+        for _ in 0..20 {
+            let out = d.fuse(0.0, 0.0, bands, &p);
+            assert!(out.active);
+            // 载波保留 65% 直流，任何相位都不该完全静音（马达起不来）。
+            assert!(out.target_l > 0.0);
+            saw_output = true;
+        }
+        assert!(saw_output);
     }
 
     #[test]

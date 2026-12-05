@@ -577,6 +577,9 @@ impl Analyzer {
                 punch_pct: p.c_upgrade,
                 background_suppress_pct: p.c_sustain_suppress,
                 multiband: p.c_bgm_filter,
+                // dual_motor=false 的包络类预设（如「D 包络饱满」）启用固定频率正弦载波，
+                // 对应 HapticsRouter env_sine_hz（内置 34Hz，与 B 的微颤纹理同频）。
+                carrier_hz: if p.dual_motor { 0 } else { 34 },
             };
             let dout = self.d_mode.fuse(tl, tr, d_bands, &dp);
             if dout.active {

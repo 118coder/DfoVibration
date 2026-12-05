@@ -120,7 +120,7 @@ impl SorahkGui {
     fn render_minimal_audio_section(&mut self, ui: &mut egui::Ui) {
         use crate::state::audio_state::{
             audio_status_name, resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C,
-            AUDIO_STATUS_NO_DEVICE, AUDIO_STATUS_OFF, AUDIO_STATUS_PAUSED, AUDIO_STATUS_RUNNING,
+            AUDIO_ALGO_D, AUDIO_STATUS_NO_DEVICE, AUDIO_STATUS_OFF, AUDIO_STATUS_PAUSED, AUDIO_STATUS_RUNNING,
             AUDIO_STATUS_WAIT_GAME, AUDIO_STATUS_WAIT_SOUND,
         };
         let th = self.theme();
@@ -205,17 +205,19 @@ impl SorahkGui {
         let mode_idx = match mode {
             AUDIO_ALGO_B => 1,
             AUDIO_ALGO_C => 2,
+            AUDIO_ALGO_D => 3,
             _ => 0,
         };
-        if let Some(picked) = widgets::mode_segment(
+        if let Some(picked) = widgets::mode_segment4(
             ui,
             &th,
             mode_idx,
-            &["A 经典", "B 智能", "C 事件"],
+            &["A 经典", "B 智能", "C 事件", "D 仿飞智"],
             &[
                 "A 经典：原手感",
                 "B 智能：远近高低自适应",
                 "C 事件：BGM 筛选 + 事件包络",
+                "D 仿飞智：多频带冲击增强",
             ],
             "minimal_audio_mode",
             300.0,
@@ -223,7 +225,8 @@ impl SorahkGui {
             let next = match picked {
                 0 => AUDIO_ALGO_A,
                 1 => AUDIO_ALGO_B,
-                _ => AUDIO_ALGO_C,
+                2 => AUDIO_ALGO_C,
+                _ => AUDIO_ALGO_D,
             };
             if next != mode {
                 self.backend.set_audio_algorithm_mode(next);
@@ -234,7 +237,8 @@ impl SorahkGui {
         ui.label(th.hint_text(match mode_idx {
             0 => "A 经典：原手感，逐字节不变",
             1 => "B 智能：远近高低自适应",
-            _ => "C 事件：BGM 筛选 + 事件包络",
+            2 => "C 事件：BGM 筛选 + 事件包络",
+            _ => "D 仿飞智：多频带加权 + 冲击增强",
         }));
     }
 

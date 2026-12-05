@@ -466,11 +466,104 @@ pub const CLASSIC_PRESETS: &[Preset] = &[
     },
 ];
 
-/// 按当前震动模式取内置预设表：A 经典 = 六档原版；B/C 智能 = 三档精简版。
+/// ★D 模式 Xbox 预设（2026-12-06）。
+///
+/// 来源：HapticsRouter v2.5 Xbox 页（`xbox.*`）经 IDA Pro 反编译导出的配置维度：
+/// `period_ms / gain / deadzone / output_gate / gamma / attack_ms / release_ms /
+/// kick / kick_ms / adaptive_floor / transient_focus / fatigue_protect /
+/// background_protect / max_output / motor_gain / vib_multiplier / input_gain /
+/// auto_calibrate / balance_preset / enable_left / enable_right`。
+///
+/// HapticsRouter 仓库"仅文档"、无源码，默认数值运行期生成不可静态读取，
+/// 所以这里是**按同维度重新标定**到本项目 Preset 字段，不是抄原值。
+/// 三档语义：均衡 = 日常；冲击 = 强调 kick/transient（对应 multiband 冲击增强）；
+/// 持久 = 强调 fatigue/background protect（长时间游玩）。
+pub const XBOX_PRESETS: &[Preset] = &[
+    Preset {
+        name: "Xbox 均衡",
+        master_gain_pct: 85,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
+        punch_pct: 100,        // xbox.gamma 中性
+        mask_threshold: 300,   // xbox.deadzone / adaptive_floor
+        adaptive_threshold: true,
+        auto_profile: true,    // xbox.auto_calibrate / balance_preset
+        music_mask_pct: 45,    // xbox.background_protect
+        quiet_mask: true,      // xbox.output_gate
+        rhythm_pct: 60,        // xbox.period_ms 节奏跟随
+        texture_pct: 25,
+        attack_pct: 45,        // xbox.attack_ms
+        release_pct: 14,       // xbox.release_ms
+        dead_zone_pct: 4,
+        map_max: 5000,         // xbox.max_output
+        dual_motor: true,      // xbox.enable_left / enable_right
+        vocal_only: false,
+        bass_high_hz: 750,     // xbox.motor_gain 低频分配
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    },
+    Preset {
+        name: "Xbox 冲击",
+        // xbox.kick / kick_ms / transient_focus 拉满：短促重击，配 D 模式 multiband。
+        master_gain_pct: 100,
+        low_gain_pct: 120,
+        high_gain_pct: 110,
+        punch_pct: 135,        // gamma 扩张，只让重击顶出来
+        mask_threshold: 360,
+        adaptive_threshold: true,
+        auto_profile: false,
+        music_mask_pct: 65,    // 背景压得更狠
+        quiet_mask: true,
+        rhythm_pct: 85,        // kick 节奏
+        texture_pct: 15,
+        attack_pct: 62,        // 快速起振 = kick
+        release_pct: 8,        // 短 kick_ms
+        dead_zone_pct: 6,
+        map_max: 5600,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 820,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    },
+    Preset {
+        name: "Xbox 持久",
+        // xbox.fatigue_protect / background_protect：长时间游玩更柔和。
+        master_gain_pct: 70,
+        low_gain_pct: 90,
+        high_gain_pct: 85,
+        punch_pct: 82,
+        mask_threshold: 260,
+        adaptive_threshold: true,
+        auto_profile: true,
+        music_mask_pct: 80,    // 背景保护最强
+        quiet_mask: true,
+        rhythm_pct: 35,
+        texture_pct: 20,
+        attack_pct: 38,
+        release_pct: 22,       // 更长余韵，减少频繁冲击
+        dead_zone_pct: 5,
+        map_max: 4200,
+        dual_motor: true,
+        vocal_only: false,
+        bass_high_hz: 700,
+        vocal_low_hz: 600,
+        vocal_high_hz: 4200,
+    },
+];
+
+/// 按名字取 Xbox 预设（D 模式用）。
+pub fn xbox_preset_by_name(name: &str) -> Option<&'static Preset> {
+    XBOX_PRESETS.iter().find(|p| p.name == name)
+}
+
+/// 按当前震动模式取内置预设表：A 经典 = 六档原版；B/C/D 智能 = 三档精简版。
 pub fn presets_for_mode(mode: u8) -> &'static [Preset] {
-    use crate::state::audio_state::AUDIO_ALGO_A;
+    use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_D};
     if mode == AUDIO_ALGO_A {
         CLASSIC_PRESETS
+    } else if mode == AUDIO_ALGO_D {
+        XBOX_PRESETS
     } else {
         PRESETS
     }
@@ -538,11 +631,12 @@ pub fn migrate_preset_label(label: &mut String, mode: u8) {
     }
 }
 
-/// 按名字取预设 (找不到 → None)。两张表都查：B/C 三档在前，A 经典六档在后。
+/// 按名字取预设 (找不到 → None)。三张表都查：B/C 三档、A 经典六档、D/Xbox 三档。
 pub fn preset_by_name(name: &str) -> Option<&'static Preset> {
     PRESETS
         .iter()
         .chain(CLASSIC_PRESETS.iter())
+        .chain(XBOX_PRESETS.iter())
         .find(|p| p.name == name)
 }
 
@@ -634,6 +728,10 @@ mod tests {
         assert_eq!(presets_for_mode(AUDIO_ALGO_A).len(), 6);
         assert_eq!(presets_for_mode(AUDIO_ALGO_B).len(), 3);
         assert_eq!(presets_for_mode(AUDIO_ALGO_C).len(), 3);
+        // ★D 模式用 Xbox 预设表（HapticsRouter xbox.* 维度重标定）
+        assert_eq!(XBOX_PRESETS.len(), 3);
+        assert!(xbox_preset_by_name("Xbox 冲击").is_some());
+        assert!(xbox_preset_by_name("不存在").is_none());
         assert_eq!(
             CLASSIC_PRESETS[0].name, "音效清晰",
             "R2.19d Owner 要求经典推荐档改名；参数不变"

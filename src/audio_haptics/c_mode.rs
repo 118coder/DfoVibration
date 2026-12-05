@@ -1581,7 +1581,7 @@ mod tests {
     #[test]
     fn resolve_mode_semantics() {
         use crate::state::audio_state::{
-            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C,
+            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D,
         };
         // 旧配置 (None): 由 smart_enabled 推导 —— 升级零变化
         assert_eq!(resolve_algorithm_mode(None, false), AUDIO_ALGO_A);
@@ -1591,6 +1591,8 @@ mod tests {
         assert_eq!(resolve_algorithm_mode(Some("b"), false), AUDIO_ALGO_B);
         assert_eq!(resolve_algorithm_mode(Some("c"), false), AUDIO_ALGO_C);
         assert_eq!(resolve_algorithm_mode(Some("C"), true), AUDIO_ALGO_C);
+        assert_eq!(resolve_algorithm_mode(Some("d"), false), AUDIO_ALGO_D);
+        assert_eq!(resolve_algorithm_mode(Some("D"), true), AUDIO_ALGO_D);
         // 非法 → 降级 B
         assert_eq!(resolve_algorithm_mode(Some("x"), true), AUDIO_ALGO_B);
         assert_eq!(resolve_algorithm_mode(Some(""), true), AUDIO_ALGO_B);

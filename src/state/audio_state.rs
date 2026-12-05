@@ -37,12 +37,15 @@ pub fn audio_status_name(status: u8) -> &'static str {
 pub const AUDIO_ALGO_A: u8 = 0; // A 经典 (智能层旁路)
 pub const AUDIO_ALGO_B: u8 = 1; // B AI 智能 (SmartEnhancer)
 pub const AUDIO_ALGO_C: u8 = 2; // C 事件模式 (B 下一代: 多带事件 + BGM 筛选)
+/// ★D 模式 仿飞智系音频算法（HapticsRouter multiband 语义: 多频带加权 + 冲击增强）。
+pub const AUDIO_ALGO_D: u8 = 3;
 
 /// 算法模式编号 → 名 (GUI/日志用)。
 pub fn algorithm_mode_name(m: u8) -> &'static str {
     match m {
         AUDIO_ALGO_B => "B",
         AUDIO_ALGO_C => "C",
+        AUDIO_ALGO_D => "D",
         _ => "A",
     }
 }
@@ -56,6 +59,7 @@ pub fn resolve_algorithm_mode(mode_cfg: Option<&str>, smart_enabled: bool) -> u8
         Some(m) if m.eq_ignore_ascii_case("a") => AUDIO_ALGO_A,
         Some(m) if m.eq_ignore_ascii_case("b") => AUDIO_ALGO_B,
         Some(m) if m.eq_ignore_ascii_case("c") => AUDIO_ALGO_C,
+        Some(m) if m.eq_ignore_ascii_case("d") => AUDIO_ALGO_D,
         Some(_) => AUDIO_ALGO_B,
         None => {
             if smart_enabled {

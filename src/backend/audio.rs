@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use super::BackendService;
 use crate::state::audio_state::{
-    AudioHapState, AudioTelemetry, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C,
+    AudioHapState, AudioTelemetry, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D,
 };
 use crate::ui_api::Commit;
 
@@ -87,14 +87,15 @@ impl BackendService {
         ret
     }
 
-    /// A/B/C 算法选择的唯一写入口：同步 `smart_enabled` + `audio_algorithm_mode`
-    /// 双字段（A = false/"a"，B = true/"b"，C = true/"c"），避免两个字段各写一半
+    /// A/B/C/D 算法选择的唯一写入口：同步 `smart_enabled` + `audio_algorithm_mode`
+    /// 双字段（A = false/"a"，B = true/"b"，C = true/"c"，D = true/"d"），避免两个字段各写一半
     /// 导致界面显示与引擎实际模式不一致。
     pub fn set_audio_algorithm_mode(&self, mode: u8) {
         let (smart, tag) = match mode {
             AUDIO_ALGO_A => (false, "a"),
             AUDIO_ALGO_B => (true, "b"),
             AUDIO_ALGO_C => (true, "c"),
+            AUDIO_ALGO_D => (true, "d"),
             _ => return,
         };
         self.update_audio_config(|cfg| {

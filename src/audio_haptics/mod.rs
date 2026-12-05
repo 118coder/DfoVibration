@@ -24,6 +24,7 @@
 //! - 自检脉冲: 绕过 DSP 直写马达, 一击区分"音频链"与"马达链"。
 
 pub mod c_mode;
+pub mod d_mode;
 pub mod dsp;
 pub mod mapping;
 pub mod resample;

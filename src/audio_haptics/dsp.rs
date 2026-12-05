@@ -25,12 +25,13 @@ use std::collections::VecDeque;
 use rustfft::{num_complex::Complex, FftPlanner};
 
 use super::c_mode::{self, CFrameInput, N_GROUPS as C_GROUPS};
+use super::d_mode::{self, DParams};
 use super::mapping::{
     self, classify_content, map_value_gamma, smooth_signal, EngineParams, MODE_MUSIC, MODE_QUIET,
     MODE_VOCAL,
 };
 use super::smart::{SmartEnhancer, SmartInput, SmartParams};
-use crate::state::audio_state::AUDIO_ALGO_C;
+use crate::state::audio_state::{AUDIO_ALGO_C, AUDIO_ALGO_D};
 
 /// int16 尺度换算: 归一化 RMS × 32768 = xbox6 标定域的 RMS。
 pub const XSCALE: f32 = 32768.0;
@@ -182,6 +183,8 @@ pub struct Analyzer {
     smart: SmartEnhancer,
     /* ── ★C 模式 (B 下一代事件层; mode!=C 时零计算) ── */
     c_mode: c_mode::CMode,
+    /* ── ★D 模式 (仿飞智 multiband; mode!=D 时零计算) ── */
+    d_mode: d_mode::DMode,
     /// 最近一帧左右平衡系数 (finish_tick 传入; C 事件路由用; 默认 1.0)
     pan_l: f32,
     pan_r: f32,
@@ -215,6 +218,7 @@ impl Analyzer {
             last_process: 0,
             smart: SmartEnhancer::default(),
             c_mode: c_mode::CMode::new(rate),
+            d_mode: d_mode::DMode::new(rate),
             pan_l: 1.0,
             pan_r: 1.0,
             bin_group: {
@@ -267,6 +271,10 @@ impl Analyzer {
         let voc_hi = (p.vocal_high_hz as f32).clamp(voc_lo + 100.0, 16000.0);
         /* ★C 模式开关 (tick 级; 切模式即停/启 C 特征收集, 状态冷启动重暖机) */
         let c_on = p.algorithm_mode == AUDIO_ALGO_C;
+        /* ★D 模式开关 (multiband 增强层; mode!=D 时零计算) */
+        let d_on = p.algorithm_mode == AUDIO_ALGO_D;
+        /* D 层本帧五频带 RMS (int16 尺度); 仅 d_on 时填充 */
+        let mut d_bands = [0f32; NUM_BANDS];
         while self.buf.len() >= FFT_SIZE {
             let frame: Vec<f32> = self.buf.iter().take(FFT_SIZE).cloned().collect();
             // 总 RMS: 时域直接算 (不加重叠窗畸变, 与 xbox6 口径一致)
@@ -335,6 +343,12 @@ impl Analyzer {
             }
 
             // 显示频带平滑 (旧口径 /256, 与 v24.59 频谱观感一致)
+            if d_on {
+                for i in 0..NUM_BANDS {
+                    d_bands[i] = disp_sq[i].sqrt() / RMS_NORM * XSCALE;
+                }
+            }
+
             for i in 0..NUM_BANDS {
                 let e = disp_sq[i].sqrt() / (FFT_SIZE / 4) as f32;
                 let tau: f32 = if e > self.bands_smooth[i] { 80.0 } else { 300.0 };
@@ -552,6 +566,25 @@ impl Analyzer {
                 release = (release + out.release_add).clamp(0.001, 1.0);
             }
             c_out = out;
+        }
+
+        /* ── ★D 模式多频带冲击增强层 (HapticsRouter multiband 语义) ──
+         * 复用 C 的三个用户旋钮作为 D 层强度/背景抑制/分频开关，不新增 config 字段
+         *（不碰 TOML 契约与架构守卫）。mode!=D → d_on=false → 整块跳过，
+         * A/B/C 输出逐字节不变。 */
+        if d_on {
+            let dp = DParams {
+                punch_pct: p.c_upgrade,
+                background_suppress_pct: p.c_sustain_suppress,
+                multiband: p.c_bgm_filter,
+            };
+            let dout = self.d_mode.fuse(tl, tr, d_bands, &dp);
+            if dout.active {
+                tl = dout.target_l;
+                tr = dout.target_r;
+                // D 层冲击走 smart 的 attack 通道（让瞬态更跟手），不引入新平滑字段。
+                attack = (attack * (1.0 + dout.punch * 0.5)).clamp(0.001, 1.0);
+            }
         }
 
         // 攻/放平滑 + 死区 (xbox6); prev_* 供引擎做"起振"跳变检测

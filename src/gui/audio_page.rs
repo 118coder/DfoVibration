@@ -73,30 +73,32 @@ impl SorahkGui {
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
         use crate::state::audio_state::{
-            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C,
+            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D,
         };
         let mut dirty = false;
         let mode =
             resolve_algorithm_mode(audio.audio_algorithm_mode.as_deref(), audio.smart_enabled);
-        let (is_a, is_b, is_c) = (
+        let (is_a, is_b, is_c, is_d) = (
             mode == AUDIO_ALGO_A,
             mode == AUDIO_ALGO_B,
             mode == AUDIO_ALGO_C,
+            mode == AUDIO_ALGO_D,
         );
         th.card(ui, Some("震动模式"), |ui| {
             /* 分段选择器: 与极简模式共用 widgets::mode_segment, 三段互斥一眼可见。
              * 宽度自适应 (最多 420), 窄窗口下也不会挤成一团。 */
             let seg_w = ui.available_width().min(420.0).max(240.0);
-            let sel = if is_a { 0 } else if is_b { 1 } else { 2 };
-            if let Some(picked) = widgets::mode_segment(
+            let sel = if is_a { 0 } else if is_b { 1 } else if is_c { 2 } else { 3 };
+            if let Some(picked) = widgets::mode_segment4(
                 ui,
                 th,
                 sel,
-                &["A 经典", "B 智能", "C 事件"],
+                &["A 经典", "B 智能", "C 事件", "D 仿飞智"],
                 &[
                     "原手感：声音直接映射成震动，和老版本逐字节一致。没有专属参数。",
                     "智能：判断声音远近与高低，近的更猛更脆、远的更轻。不装模型、不联网。",
                     "事件：在 B 上再分出「一记一记」的冲击，纯算法压低 BGM 背景。",
+                    "仿飞智系音频算法：多频带加权 + 冲击增强，参考 HapticsRouter multiband 语义。",
                 ],
                 "audio_page_mode",
                 seg_w,
@@ -104,7 +106,8 @@ impl SorahkGui {
                 let next = match picked {
                     0 => AUDIO_ALGO_A,
                     1 => AUDIO_ALGO_B,
-                    _ => AUDIO_ALGO_C,
+                    2 => AUDIO_ALGO_C,
+                    _ => AUDIO_ALGO_D,
                 };
                 self.backend.set_audio_algorithm_mode(next);
                 /* ★R2.19c: 切模式时同步预设标签 —— 从 B/C 切回 A 要能选中经典档，
@@ -124,6 +127,10 @@ impl SorahkGui {
                 "原手感：声音怎么响，手柄就怎么震。想调整体力度，到「手感调节」里拖滑条。"
             } else if is_b {
                 "智能：近的声音更猛更脆、收得快；远的更轻、拖尾长。"
+            } else if is_c {
+                "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
+            } else if is_d {
+                "仿飞智系音频算法：多频带加权 + 瞬态冲击增强，压低持续背景，只让「一记一记」顶出来。"
             } else {
                 "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
             };

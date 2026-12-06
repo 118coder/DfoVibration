@@ -161,14 +161,16 @@ fn pick_dll_to_inject(
     // 客户端身份: 进程名直判最权威; DNF.exe 一名多客时借**单代**部署判 ——
     // 两代并存 = 部署歧义, 不拿任何一代的标签当身份 (否则误放入的 OLD.dll 会否决
     // 正确的新一代 DLL), 交给路线优先级排序。
-    // ★2026-12-07: 原 "只有新代 DLL 就硬编码 90CN" 会让 90CNX/95CN 被判身份冲突
-    // 拒绝注入 (上一轮靠假进程名绕过, 但运行时全是 DNF.exe)。只对新版本标签放行
-    // 自证身份; 90CN/90US 老标签仍走旧默认 90CN (保住「90US 误放进 90CN 目录拒绝」)。
+    // ★2026-12-07: 原 "只有新代 DLL 就硬编码 90CN" 会让新版本被判身份冲突拒注
+    // (上一轮靠假进程名绕过, 但运行时全是 DNF.exe)。只对新版本标签放行自证身份;
+    // 90CN/90US 老标签仍走旧默认 90CN (保住「90US 误放进 90CN 目录拒绝」)。
+    // S4A21(用户称 86) 也走 S4 体系(DfoVibration.dll), 一并放行; 它是插件型 DLL,
+    // 注入成功后由 `call_plugin_init_if_present` 补调 ClientPatchPluginInit 启动采集。
     let kind = match process_kind {
         Some(k) => Some(k),
         None => match (dir_old_tag, dir_new_tag) {
             (Some(t), None) => Some(t),
-            (None, Some(t)) if t == "90CNX" || t == "95CN" => Some(t),
+            (None, Some(t)) if matches!(t, "90CNX" | "95CN" | "S4A21") => Some(t),
             (None, Some(_)) => Some("90CN"),
             (None, None) => Some("90CN"),
             (Some(_), Some(_)) => None,
@@ -646,10 +648,17 @@ pub unsafe fn inject_process(pid: u32, dll_path: &str) -> Result<(), String> {
             let _ = CloseHandle(h_thread);
             // 清理远端缓冲(LoadLibraryW 已复制路径到内核)
             let _ = VirtualFreeEx(h_target, remote, 0, MEM_RELEASE);
-            let _ = CloseHandle(h_target);
             if exit_code == 0 {
+                let _ = CloseHandle(h_target);
                 Err("远程 LoadLibraryW 返回 0 —— DLL 加载失败 (路径无效或依赖缺失)".into())
             } else {
+                /* ★2026-12-07 插件型 DLL(如 S4A21): 它的 DllMain 只做最小登记,
+                 * 真正启动采集的入口是导出 `ClientPatchPluginInit()`。宿主 LoadLibrary
+                 * 只触发 DllMain、不调导出 → 采集不启动(日志写着注入成功却永不震动)。
+                 * 这里注入成功后探测该导出, 有就远程无参调一次; 普通 DLL 静默跳过。
+                 * 必须在 CloseHandle(h_target) 之前 —— 解析导出表要读目标进程内存。 */
+                call_plugin_init_if_present(h_target, exit_code as u64);
+                let _ = CloseHandle(h_target);
                 Ok(())
             }
         }
@@ -658,6 +667,39 @@ pub unsafe fn inject_process(pid: u32, dll_path: &str) -> Result<(), String> {
             let _ = CloseHandle(h_target);
             Err(format!("CreateRemoteThread: {}", e))
         }
+    }
+}
+
+/// 遥在目标进程里无参调用 `ClientPatchPluginInit()`(若存在该导出)。
+///
+/// 参数 `module_base` = 刚注入的 HMODULE (即远程 LoadLibrary 的返回值, 模块基址)。
+/// GameGaurd/ClientPatch 插件 ABI 要求加载器 LoadLibrary 后调此导出; 宿主走
+/// CreateRemoteThread(LoadLibrary) 注入时不会自动调用, 故补这一步。
+/// 无此导出(老式普通 DLL) → 直接返回, 不打扰。
+unsafe fn call_plugin_init_if_present(h_target: HANDLE, module_base: u64) {
+    const EXPORT: &str = "ClientPatchPluginInit";
+    let Some(addr) = read_pe_export_addr(h_target, module_base, EXPORT) else {
+        return; // 不是插件型 DLL
+    };
+    // SAFETY: addr 来自目标模块导出表, 是目标进程内的 32 位代码地址; 入口为
+    // 无参 cdecl(__cdecl BOOL ClientPatchPluginInit(void)), 远程线程传 NULL 参数。
+    let start: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32 =
+        std::mem::transmute(addr as usize);
+    match windows::Win32::System::Threading::CreateRemoteThread(
+        h_target, None, 0, Some(start), None, 0, None,
+    ) {
+        Ok(h) => {
+            let _ = windows::Win32::System::Threading::WaitForSingleObject(h, 5000);
+            let mut code: u32 = 0;
+            let _ = windows::Win32::System::Threading::GetExitCodeThread(h, &mut code);
+            let _ = CloseHandle(h);
+            // 1 = 采集已启动 (签名校验通过); 0 = DLL 自检拒绝(客户端不匹配, 属其保护逻辑)
+            ilog(&format!(
+                "插件入口 {} 已调用, 返回值={} (1=采集启动, 0=DLL自检拒绝)",
+                EXPORT, code
+            ));
+        }
+        Err(e) => ilog(&format!("插件入口 {} 远程调用失败: {}", EXPORT, e)),
     }
 }
 
@@ -1013,11 +1055,11 @@ mod decision_tests {
         }
     }
 
-    /// V-B 新代两版本 (90CNX/95CN): DNF.exe + 只有新代 DLL, 靠标签自证身份注入
+    /// V-B 新代版本 (90CNX/95CN/S4A21=86): DNF.exe + 只有新代 DLL, 靠标签自证身份注入
     /// (旧逻辑硬编码 90CN 会把它们判成冲突拒注 —— 本轮修的核心 bug)
     #[test]
     fn vb_new_profile_tagged_injects() {
-        for tag in ["90CNX", "95CN"] {
+        for tag in ["90CNX", "95CN", "S4A21"] {
             let c = cands(&[(NEW, false, Some(tag))]);
             assert_eq!(
                 pick_dll_to_inject(&c, false, None, Some(tag), None, false),

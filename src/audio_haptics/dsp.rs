@@ -583,23 +583,22 @@ impl Analyzer {
             c_out = out;
         }
 
-        /* ── ★D 模式多频带冲击增强层 (HapticsRouter multiband 语义) ──
-         * 复用 C 的三个用户旋钮作为 D 层强度/背景抑制/分频开关，不新增 config 字段
-         *（不碰 TOML 契约与架构守卫）。mode!=D → d_on=false → 整块跳过，
-         * A/B/C 输出逐字节不变。 */
+        /* ── ★D 模式：HapticsRouter layered 原版算法忠实复刻 ──
+         * 默认档（Xbox 均衡）= exe 工厂 mb.* 的真实默认值（tr_gain=5.0 / bg_mix=0.12），
+         * 其余档由预设字段连续映射到不同算法强度：punch_pct→瞬态放大、music_mask→背景封顶。
+         * c_upgrade=0 → 整层旁路；mode!=D → 整块跳过；A/B/C 输出逐字节不变。 */
         if d_on {
-            let dp = DParams {
-                punch_pct: p.c_upgrade,
-                background_suppress_pct: p.c_sustain_suppress,
-                multiband: p.c_bgm_filter,
-                // multiband=true → 用 exe 7 带表内各自的载波（65/72/78/96Hz，结构复刻）；
-                // multiband=false（=envelope 单带，如「D 包络饱满」）→ 用固定 env_sine_hz
-                // 34Hz 覆盖，对应原版 envelope 模式的单频载波（sub_140063550 case2）。
-                carrier_hz: if p.c_bgm_filter { 0 } else { 34 },
-                // ★复用 C 模式 HPSS+REPET 的 BGM 门控（D 模式也推 push_frame，
-                // 但不调 C::fuse，避免双重处理）：持续 BGM 段压制背景、保留冲击。
-                bgm_gate: if p.c_bgm_filter { self.c_mode.bgm_gate() } else { 0.0 },
-            };
+            let mut dp = DParams::from_engine(
+                p.punch_pct,
+                p.music_mask_pct,
+                p.c_bgm_filter,
+                // ★C 模式 BGM 门控：默认档不用（忠实原版），仅非默认档借它进一步增强。
+                // 用 music_mask>基准 45 表示"用户要更强 BGM 压制"时启用。
+                if p.music_mask_pct > 45 { self.c_mode.bgm_gate() } else { 0.0 },
+            );
+            // 强度旋钮（c_upgrade）覆盖：0 = 旁路，其余档缩放 punch_pct 输入。
+            dp.punch_pct = p.c_upgrade;
+            dp.background_suppress_pct = p.c_sustain_suppress;
             let dout = self.d_mode.fuse(tl, tr, d_bands, &dp);
             if dout.active {
                 tl = dout.target_l;

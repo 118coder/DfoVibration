@@ -8,6 +8,39 @@ use crate::config::VibrationConfig;
 use super::*;
 
 impl AppState {
+    /// 游戏配置批次令牌: 偶数稳定 / 奇数写入中（振动线程读取参数前记录）。
+    pub fn vibration_config_token(&self) -> u64 {
+        self.vibration_config_seq.load(Ordering::Acquire)
+    }
+
+    /// 令牌是否仍是同一稳定代。
+    pub fn vibration_config_stable(&self, token: u64) -> bool {
+        token & 1 == 0 && self.vibration_config_seq.load(Ordering::Acquire) == token
+    }
+
+    /// 游戏配置写锁（backend 的 keep_params 镜像与全量镜像共用，防交错）。
+    pub(crate) fn lock_vibration_config_write(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.vibration_config_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 游戏配置开始: 序号转奇数 + 同锁清 game 并 dispatch（audio 不动）。
+    pub(crate) fn begin_vibration_config_update(&self) {
+        self.vibration_config_seq.fetch_add(1, Ordering::AcqRel);
+        /* 马达倍率属于游戏配置，但音频线程会用它们缩放 D 输出：只拒绝在途块，
+         * 不清理 audio 贡献、不推进 audio epoch。 */
+        self.audio_hap.begin_motor_config_update();
+        let _ = self.audio_hap.output_arbiter.invalidate_game();
+    }
+
+    /// 游戏配置结束: 再次清 game + dispatch，序号恢复偶数。
+    pub(crate) fn end_vibration_config_update(&self) {
+        let _ = self.audio_hap.output_arbiter.invalidate_game();
+        self.audio_hap.end_motor_config_update();
+        self.vibration_config_seq.fetch_add(1, Ordering::Release);
+    }
+
     /// ★v24.13: VibrationConfig → 60 槽参数数组 (启动装配 / S1↔S4 切换共用, 防两处漂移)。
     /// ★D 方案: 映射唯一写法在 vibration/params.rs, 此处保留原签名作委托 (callers 不动)。
     pub(super) fn vibration_params_from(c: &VibrationConfig) -> [u32; 60] {
@@ -21,6 +54,8 @@ impl AppState {
     /// 注意: **不动** `vibration_algo_id` / `vibration_algo_ap` —— 那是 JobVibration 职业叠加,
     /// 不属于 VibrationConfig, 由职业预设路径单独管理。
     pub fn apply_vibration_config(&self, cfg: &VibrationConfig) {
+        let _writer = self.lock_vibration_config_write();
+        self.begin_vibration_config_update();
         self.vibration_enabled.store(cfg.enabled, Ordering::Relaxed);
         for i in 0..15 {
             self.vibration_rank_type_gain[i].store(cfg.rank_type_gain[i], Ordering::Relaxed);
@@ -90,5 +125,6 @@ impl AppState {
         for i in 0..60 {
             self.vibration_params[i].store(p[i], Ordering::Relaxed);
         }
+        self.end_vibration_config_update();
     }
 }

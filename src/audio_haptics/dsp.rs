@@ -25,6 +25,7 @@ use std::collections::VecDeque;
 use rustfft::{num_complex::Complex, FftPlanner};
 
 use super::c_mode::{self, CFrameInput, N_GROUPS as C_GROUPS};
+use super::d_mode;
 use super::mapping::{
     self, classify_content, map_value_gamma, smooth_signal, EngineParams, MODE_MUSIC, MODE_QUIET,
     MODE_VOCAL,
@@ -182,6 +183,12 @@ pub struct Analyzer {
     smart: SmartEnhancer,
     /* ── ★C 模式 (B 下一代事件层; mode!=C 时零计算) ── */
     c_mode: c_mode::CMode,
+    /* ── ★D 模式 (原版 Xbox 独立 RMS 路径; mode!=D 时零计算) ── */
+    d_mode: d_mode::DMode,
+    /// 上一次 tick 是否为 D；切回 B/C 时清掉 D 的块状态。
+    d_mode_active: bool,
+    /// 当前 D 预设指纹；预设切换时重置 XboxChannel，避免旧状态跨预设。
+    d_profile: Option<(d_mode::XboxProfile, u8)>,
     /// 最近一帧左右平衡系数 (finish_tick 传入; C 事件路由用; 默认 1.0)
     pan_l: f32,
     pan_r: f32,
@@ -215,6 +222,9 @@ impl Analyzer {
             last_process: 0,
             smart: SmartEnhancer::default(),
             c_mode: c_mode::CMode::new(rate),
+            d_mode: d_mode::DMode::new(rate),
+            d_mode_active: false,
+            d_profile: None,
             pan_l: 1.0,
             pan_r: 1.0,
             bin_group: {
@@ -285,12 +295,13 @@ impl Analyzer {
             let half = FFT_SIZE / 2;
             let (mut bass_sq, mut high_sq, mut voc_sq) = (0f32, 0f32, 0f32);
             let mut disp_sq = [0f32; NUM_BANDS];
-            /* C 模式单遍暂存 (栈数组, 每帧复用; 仅 c_on 时填充) */
+            /* 谱特征单遍暂存 (栈数组, 每帧复用; C 做 HPSS/REPET 背景分离) */
+            let need_spec = c_on;
             let mut power = [0f32; FFT_SIZE / 2];
             for bin in 1..half {
                 let freq = bin as f32 * self.rate / FFT_SIZE as f32;
                 let m2 = cplx[bin].norm_sqr();
-                if c_on {
+                if need_spec {
                     power[bin] = m2;
                 }
                 if freq < bass_hi {
@@ -310,10 +321,10 @@ impl Analyzer {
             self.voc_rms = voc_sq.sqrt() / RMS_NORM * XSCALE;
             got_frame = true;
 
-            /* ── ★C 模式: 本帧谱特征收集 (mode=C 才计算, A/B 零开销) ──
+            /* ── ★谱特征收集 (mode=C；A/B/D 零开销) ──
              * 复用同一遍 FFT bin 循环的结果: 5 频带 RMS (int16 尺度) + 24 个
              * 对数谱组功率 + 功率谱 (谱平坦度/谐波性)。不重算 FFT。 */
-            if c_on {
+            if need_spec {
                 let mut c_band = [0f32; 5];
                 for (i, &sq) in disp_sq.iter().enumerate() {
                     c_band[i] = sq.sqrt() / RMS_NORM * XSCALE;
@@ -334,7 +345,6 @@ impl Analyzer {
                 });
             }
 
-            // 显示频带平滑 (旧口径 /256, 与 v24.59 频谱观感一致)
             for i in 0..NUM_BANDS {
                 let e = disp_sq[i].sqrt() / (FFT_SIZE / 4) as f32;
                 let tau: f32 = if e > self.bands_smooth[i] { 80.0 } else { 300.0 };
@@ -592,6 +602,62 @@ impl Analyzer {
             c_degraded: c_out.degraded,
         }
     }
+
+    /// ★D 模式：独立原版 Xbox 路径。
+    ///
+    /// 与 `process()` 完全分离：不读 FFT、不构造 7 带、不跑 B/C/Smart、
+    /// 不做公共 `map_value_gamma`/`smooth_signal`/deadzone。输入是原始交错 PCM，
+    /// 由 `DMode` 按 `48*period_ms`（48kHz/8ms=384）样本累计 L/R RMS 后，
+    /// 每块调用左右各一个 `XboxChannel::step(rms, 125Hz, &XboxParams)`。
+    pub fn process_d_pcm(
+        &mut self,
+        _now_ms: u64,
+        p: &EngineParams,
+        data: &[f32],
+        channels: usize,
+    ) -> FrameOut {
+        self.process_d_pcm_with_callback(p, data, channels, &mut |_, _| {})
+    }
+
+    /// ★逐块输出：遥测仍返回末值，发送方通过回调接收每个完整窗口。
+    pub fn process_d_pcm_with_callback<F: FnMut(f32, f32)>(
+        &mut self,
+        p: &EngineParams,
+        data: &[f32],
+        channels: usize,
+        on_block: &mut F,
+    ) -> FrameOut {
+        let profile = (d_mode::profile_for_engine(p), p.d_profile_revision);
+        /* 从 B/C 切入 D，或 D→B→D，或 D 预设切换：清旧块/旧平滑。 */
+        if !self.d_mode_active || self.d_profile != Some(profile) {
+            self.d_mode.reset();
+            self.buf.clear();
+            self.vib_l = 0.0;
+            self.vib_r = 0.0;
+            self.d_mode_active = true;
+            self.d_profile = Some(profile);
+        }
+        let xp = d_mode::params_for_engine(p);
+        let (level_l, level_r) = if data.is_empty() || channels == 0 {
+            // 原版空队列：第一 tick 输出 0/0，core 与 partial 冻结，不 reset。
+            self.d_mode.idle_output()
+        } else {
+            self.d_mode.push_pcm_with_callback(data, channels, &xp, on_block)
+        };
+        let prev_l = self.vib_l;
+        let prev_r = self.vib_r;
+        self.vib_l = level_l.clamp(0.0, 1.0);
+        self.vib_r = level_r.clamp(0.0, 1.0);
+        FrameOut {
+            level_l: self.vib_l,
+            level_r: self.vib_r,
+            mode: self.mode,
+            noise_floor: self.noise_floor,
+            prev_l,
+            prev_r,
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -659,6 +725,8 @@ mod tests {
             smart_strength: 70,
             smart_duration: 70,
             algorithm_mode: 0, // A 经典 (既有测试语义零变化)
+            d_profile_id: 255,
+            d_profile_revision: 0,
             c_upgrade: 70,
             c_sustain_suppress: 90,
             c_bgm_filter: true,

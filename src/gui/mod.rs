@@ -39,6 +39,8 @@ pub mod headless_shots;
 /// ★R2.17 简易版 (Lite) 界面壳: 只保留白名单 + 音频震动两页。
 /// 独立 bin `sorahk-lite` 从这里进入; 主版 `main.rs` 不受影响。
 pub mod lite;
+/// 独立 Xbox 原版路线测试界面，不实例化宿主后端。
+pub mod haptics_xbox;
 
 use crate::config::AppConfig;
 use crate::gui::theme::Theme;

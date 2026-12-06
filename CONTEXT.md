@@ -35,6 +35,10 @@
 |------|------|
 | **60 槽参数** | 引擎参数向量：0-18 基础具名（attack/damage/.../rhythm），19-59 高级（= config.advanced[槽-19] 位置对应）。**下标常量 P_* 与 config↔槽位映射的唯一写法在 `src/vibration/params.rs`** |
 | **L/R 马达** | 低频/高频马达；`item_lr[26]`（各基础项权重）与 `rank_lr[30]`（评分族权重）成对调控 |
+| **D 原版 Xbox** | 独立复刻参考机器码基准 v2.5 的 XBOX 音频路线：左右音频 RMS 分别映射到左右马达，默认 8ms；不使用 B/C、共享 mb 多频带或正弦载波。原版均衡与其他预设变体分开；设备增益及与游戏事件的合流属于宿主行为，不属于原版核心。 |
+| **逐块输出仲裁** | 主程序音频与游戏事件共享的发送边界：保存各自贡献，锁内检查有效代次与开关、左右分别取最大值并发送。D 每个完整窗口单独发布，包括重复值；最新电平仅用于显示。关闭、切源或切模式使旧批次失效，退出后拒绝重新起振。 |
+| **模式记忆** | `AudioModeSnapshots` 为ABCD分别保存完整音频参数和预设身份，当前活动投影优先。后端切换一次捕获/恢复，公共开关、音源、白名单和预设库不回滚；GUI不得渲染时套默认。 |
+| **D调校版本** | `d_profile_id`稳定标识均衡/强劲/轻松/轻柔/绵长/厚重/清晰；revision=0保留旧参数，1为2026-12-07校准内置。显示名不决定算法，旧指纹仅兼容迁移，自定义保存身份和版本。 |
 | **事件通道** | DLL 上报的战斗事件：命中 0x01 / 伤害飘字 / 评分 / 怪物死亡 / 移动 …（`VEV_*` 事件号，`push_event` 消费） |
 | **ACT 梯度** | ACT 老客户端的逐职业特调体系（ActTier/ActSignature/act_ladder，config.rs 979-1364）；`act_build_params_from` 重建 60 槽 |
 | **特供预设** | 「ACT1 特供」= 用户实机调优定稿的通用预设；`act1_base_params()` 是 v19.5 定稿快照（改它会连带 39 个职业变体） |
@@ -71,6 +75,9 @@ src/
 ├── main.rs              完整版装配: 线程启动顺序 / 托盘 / 信号 / auto_inject
 ├── lite_main.rs         简版 bin 入口 (只调 sorahk::lite::run)
 ├── lite.rs              简版装配: 两个引擎线程 / 更新 / LiteTray / 开窗；不装任何输入钩子
+├── haptics_xbox_main.rs 独立 Xbox 原版测试 bin 入口（`--replay` 无设备回放）
+├── haptics_xbox/        独立 Xbox 路线：config/原版conf导入、pipeline逐块处理、runtime事件驱动采集、replay
+├── gui/haptics_xbox.rs  独立测试界面（默认停止，不装配宿主后端）
 ├── lite_tray.rs         ★R2.19b 简版专用托盘: 直接持 Arc<AppState>，不读全局态、无连发暂停项
 ├── config.rs            AppConfig·KeyMapping·VibrationConfig·ACT 梯度·持久化 (serde 字段=冻结契约；
 │                        ★R2.19d 出厂默认 mappings/presets 均为空，不再预置 Q→Q 连发)
@@ -87,10 +94,13 @@ src/
 │   └── tests.rs         内嵌测试 (原 state.rs mod tests)
 ├── vibration/           震动引擎
 │   ├── mod.rs           引擎线程循环 run() / push_event / tick / SHM 布局 / send_vibration
+│   ├── output.rs        逐块输出仲裁纯状态、倍率与保护；core.rs 包装共享锁和 XInput sink
 │   └── params.rs        ★P_* 槽位常量 + config↔槽位双向映射宏表 (单一事实源)
 ├── audio_haptics/       音频震动引擎 (完整版/Lite 两个 bin 编同一份源码，算法同源)
 │   ├── mod.rs           WASAPI 环回采集/解码 + 引擎循环 + 占空比保护
-│   ├── dsp.rs           频带电平跟随 / 噪声底 / 内容三分类 + A·B·C 融合
+│   ├── dsp.rs           A/B/C 频谱与映射；D 独立入口不叠加 B/C 输出
+│   ├── d_mode.rs        D 原版 Xbox：左右 PCM 分块 RMS、8ms 控制周期、预设变体
+│   ├── xbox_original.rs 参考机器码基准 v2.5 的 0x140074240 纯计算复刻；每声道40字节状态
 │   ├── mapping.rs       ★R2.19d 预设分表: PRESETS(B/C 三档) / CLASSIC_PRESETS(A 六档，
 │   │                    首档「音效清晰」) / presets_for_mode / 模式感知标签迁移
 │   ├── smart.rs         B 智能空间层
@@ -131,4 +141,5 @@ crate::gui / gui 依赖允许清单 / config 叶子化 / serde 契约快照）�
 
 主线程(GUI) · keyboard_hook · mouse_hook · worker×N(连发注入) · seq-runner(按需) · xinput_thread · rawinput_thread · vibration_thread · auto_inject · tray · key-record-poller · svg-prewarm · ui-keepalive。
 简版(Lite)只起：主线程(GUI) · audio_haptics_thread · vibration_thread · lite-tray（**没有** keyboard_hook / mouse_hook / worker / auto_inject；这是「零全局按键拦截」契约的来源）。
-GUI 与引擎的唯一耦合面 = 60 槽原子参数 + 具名原子量；这正是 params.rs 单一事实源存在的理由。
+GUI 参数与引擎的耦合面 = 60 槽原子参数 + 具名原子量；这正是 params.rs 单一事实源存在的理由。
+音频与游戏事件的最终发送共用 `AudioHapState.output_arbiter`：短锁内更新贡献、检查代次、合流并写出；D 每个完整窗口强制提交（含重复值），最新电平原子量用于显示，不再承载窗口队列。

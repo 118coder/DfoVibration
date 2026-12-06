@@ -1,5 +1,52 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-07：D预设校准与ABCD模式记忆（测试分支，最终构建全绿）
+
+- 保留当前均衡核心与逐块输出；D七档名称/说明改为直白手感表达，revision1六档重新校准。旧profile revision0保留旧数值，显示旧名alias不写回；用户明确点击新版内置才用新表。
+- 新增config/audio_snapshot.rs：ABCD各自快照（预设+20通用+5增强+D身份/版本），现有活动字段为权威；后端保存旧槽/恢复新槽一次完成，公共开关/白名单/音源不回滚。GUI所有自动套D均衡移除，切换后本帧不再使用旧快照写入。
+- D稳定ID与revision贯穿配置/运行态/EngineParams，自定义完整保存；首次模式与显式预设应用都遵守同名自定义优先。Lite仅新装默认B并落盘，旧配置保留推导模式。
+- 131组候选×25案例已实测，生产126参数+21倍率与定版JSON一致。最终云端run47676782363全成功：24套件1179 passed/0 failed/4 ignored/2 filtered，额外高压5通过；release opt-level=z下8项模式记忆、8项校准、11项输出测试全通过，核心3350/3350输出精确，1帧状态1ULP。
+- 证据：外部实验输出（d_presets_20261207）中的 recommended_params.json、summary.csv、revision1_verification。Soft会压掉弱短音效；Full长尾是零PCM测试，不保证无包空闲时拖尾；Crisp不做BGM识别。
+- 用户追加名称清理由code-pro完成：13文件21行纯文本更新，相关旧项目名称在源码/注释/文档/测试说明检索无残留；不改变算法及fixture数据，不改许可证或无关第三方引用。
+- 最终代码（含引导文案）远程fddc85ffed511115e57efa1be1c304c2155b8f60，本地47507adcaddaddddf162f65bd5fa2b77bceb00d1；云端run47680342412全成功。测试包目录：E:\网页小工具\DfoVibration V3版本\CI测试包_引导文案_20261207。
+- 主程序DfoVibration-Sorahk_R2.19.exe：10221056 B，SHA256 f166a4c4dacc126f636d657e69034f397de28b0ba4d8548c3e7ee0e3a86fb84d；Lite为7001600 B，SHA256 8b3ca96c34fdf76a3b92b825a90d036b29d6b06c4cfad8881da1e529a0cd85d6。上一包CI测试包_D预设与模式记忆_20261207保留备查（主程序SHA f209f690…386cd6）。
+- ZIP SHA256 d586923850b46e1b2d10e84f21de7f3e3977f568f02b75b04ad90bf9653c989b，与GitHub artifact digest一致；包内build-info/verification核对提交、哈希和大小。
+- 无设备headless深浅主题截图已检查七卡/选中/说明/布局，首屏需滚动，不代表真实鼠标交互或实机手感验收。交接：E:\网页小工具\DfoVibration V3版本\交接_D预设校准与模式记忆_20261207.md。未合并主线、未正式发版。
+- 新手引导：「不是，仅用连发」改为「不是，仅使用音频震动与连发映射」，说明保留音频震动与连发映射、仅隐藏DFO战斗事件震动页；快速上手补充音频震动入口。行为仍为dfo_player=false只关DFO战斗事件震动，音频震动独立可用。云端run47680342412。
+
+## 2026-12-06：D 逐块输出修复（测试分支，构建全绿）
+
+- 一次1152帧输入的生产记录sink完整收到46260→46260→21331，旧D只返回最后21331。DMode/Analyzer逐块callback经倍率、保护和统一仲裁即时发布，重复值/零块均保留；游戏线程只提交自身贡献，取消旧音频快照覆盖。
+- 音频/游戏独立epoch，配置写入串行，倍率有独立token；关闭、切源、模式切换、异常和退出不允许旧块复活。游戏在D音频关闭时继续正常保活。原版Xbox核心公式未改。
+- 云端run47665914424全成功，代码远程a1858daf7004ad71c6e2b9e31e3c320bd83ee39b（本地45c58133aaf8d62f3f47fd3b536bbf6492070492）。全量22套件1155 passed/0 failed/4 ignored/2 filtered，额外高压复跑5项通过；release opt-level=z的11项D输出集成测试全部通过。
+- release核心oracle3350/3350 u8精确一致，3349/3350全状态字节一致，剩余1帧smoothed差1 ULP。独立回放冒烟通过。
+- 最终源码本地edition2024/opt-level=z同样本复验：8类、72秒、384/1152分包共18000个双声道记录sink结果，数量/顺序/u16全等。证据：外部实验输出（d_output_fix_final_z）中的 results.json（SHA256 07e3dde24524e01a0b71b7180d11796da200c64507bf0aaab9b52502f8c76f80）。这是生产纯函数/回调/仲裁对照，不是硬件时序实测；云端集成另覆盖实际共享包装。
+- 测试包：E:\网页小工具\DfoVibration V3版本\CI测试包_D逐块输出修复_20261206\DfoVibration-Sorahk_R2.19.exe，10107392 B，SHA256 39448372c2f8b1f1a331ecc4b5758bc41b10b00e48f9c8442f0e42f511f05759。
+- 同目录Lite：DfoVibration-Lite_R2.19.exe，6909440 B，SHA256 eeea47a0c7d4f2245ec21f8eea434edad7cd5b9e1950b94f40e14af4b1afe28d。ZIP SHA256 f1fe4cd5a35705c497ef675374b54181d54406b5b72e09957a4548161771a771与GitHub digest一致；两个EXE均核对build-info的提交/大小/哈希，未启动真实硬件。
+- 初次本地测试发现DutyGuard零起点前5秒误限幅，已修复；首次云端Rust2024保留字gen编译失败已修复。失败记录保留。
+- 未合并主线/发正式Release。详细交接：E:\网页小工具\DfoVibration V3版本\交接_D模式逐块输出修复_20261206.md。实际WASAPI、XInput及手柄机械时序未做A/B，不宣称整个程序与原版完全等价。
+
+## 2026-12-06：独立 Xbox 原版路线测试程序（测试分支，云端全绿）
+
+- 新增独立 bin `haptics-xbox`（产物 `DfoHaptics-Xbox-Test.exe`）：不启动宿主引擎、连发、注入或游戏事件震动；事件驱动读取 WASAPI，按原版 10ms 请求/200ms 等待排空采集包，48k 整数相位重采样，每 384 帧逐块计算并立即写 XInput，不保留最后值、不另设定时发送线程。
+- 复用 `xbox_original.rs` 的原版 074240 核心与 `xinput.rs` 动态 XInput 加载；独立配置 `HapticsXbox.toml`，可导入原版 `.conf`，不会改原配置。界面默认停止、默认只选 1 号手柄，参数运行前锁定。
+- 云端 run `47642221965` success（commit `74ea3d24`）：22 套件 1133 passed/0 failed/4 ignored/2 filtered；`haptics_xbox_pipeline_tests` 13 项、`haptics_xbox_oracle_tests` 3 项全过；release opt-level=z 原版核心 3350/3350 u8 精确、1 帧 float 1 ULP、非 float 全等；无设备回放冒烟通过。
+- 产物已下载并校验：`CI测试包_独立Xbox原版_20261206\DfoHaptics-Xbox-Test.exe`，4,513,280 B，SHA256 `a3a7da95d559919e02da5e9e7d9c8fda1f8930ea12567c47ab515b6b18c8271d`；交付前已本地跑 `--help` 与 `--replay`（不接手柄）。
+- 安全差异（刻意，不同原版）：音源失败不回退 Desktop；停止/错误只归零本次选中的手柄（原版显式停止会清全部 4 个）；更严格的错误处理。真实 WASAPI 时序、手柄驱动与实际手感仍需实机验收。
+- 分支 `feat/standalone-xbox-original`；未合并、未发版。独立程序不改变现有 A/B/C/D 行为。
+
+## 2026-12-06：D 改为真正的 Xbox 路线（本地修改，未整包编译）
+
+- 撤回此前 layered/FFT“忠实复刻”结论。原版 Xbox 是 `0x140074240` 左右 RMS 独立状态机，不走共享 mb 链；旧 `max(B,D)` 无法压低 B 背景。
+- 新增 `src/audio_haptics/xbox_original.rs`；重写 D wrapper/接线，恢复固定48k/384样本、原版线性重采样、SILENT包零采样、空队列输出0但冻结状态；跨D切模式在入样前重建状态。D不使用B/C增强、公共gamma或C旋钮。
+- 原机器码差分：合成3,350帧、WAV67,500帧，全部u8输出一致；合计9帧内部单float差1ULP，严格state全等未通过。opt1/opt3一致。最终wrapper/core离线测试9通过，Rust语法解析成功。
+- 未完成全项目类型检查、Cargo测试、架构守卫、UI/WASAPI实机及手感验收：本地依赖无缓存，未下载，未push。没有新EXE，旧包不能代表本次源码。
+- 仍有发送时序差异：多块PCM仅保留最后控制值，生产者/消费者独立8ms；宿主设备倍率、占空比保护及游戏事件合流保留。不能称完整手感复刻。
+- 分支 `feat/audio-d-mode-xbox-preset`，基线 `2c287eeb34f799847c0a37161a6c1bfbb7b299d7`，本地未提交/未发布；Config.toml未改。
+- 详细交接：`E:\网页小工具\DfoVibration V3版本\交接_D模式_Xbox真实算法与机器码对照_20261206.md`；验证摘要：外部实验输出中的 `final_summary.json`。
+- 注意 `sync_and_build.sh` 仍指向旧 `SorahkDFO源码`；活动源码是 `ws/repo`，不得误构旧版。
+
+
 ## 2026-12-02：云端工作流整合为单一文件（本地已改，待推送验证）
 
 - **起因**：仓库原有 6 个工作流文件，`build-windows.yml` 与 `ci.yml` 每次 push main 都重复跑测试；

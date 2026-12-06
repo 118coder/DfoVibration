@@ -1,0 +1,535 @@
+//! 统一震动出口仲裁 —— **纯逻辑模块**。
+//!
+//! 设计边界（重要）:
+//! - 本文件不得引用 `crate::state` / `crate::xinput` / Windows，任何外部线程可直接
+//!   `#[path = ".../vibration/output.rs"] mod output;` 引入做离线对照驱动。
+//! - 实际写马达的包装（XInput sink + Mutex）在 `vibration/mod.rs` 的 `OutputArbiter`；
+//!   本文件只保存可测状态机与纯函数。
+//! - `audio_epoch` 与 `game_epoch` **完全独立**:
+//!   * 音频 idle / 切源 / 音频配置变化只失效 audio，绝不清 game；
+//!   * 游戏配置变化只失效 game，绝不清 audio，也绝不复活 stopped；
+//!   * `stop()` 是永久停止（进程退出），之后只允许零输出且不再接受非零。
+//! - D 模式逐块 `force=true`（重复值也发）；普通 game tick 在 D 下贡献未变直接
+//!   suppressed（不补发 D 末值）。ABC 的 game 不抑制，交给低层 250ms 刷新保活。
+//!
+//! 锁纪律由包装层保证: 本模块的 `submit_*` 必须在同一把锁内完成
+//! 校验 → 记录贡献 → max → 发送决策 → sink.write，模块本身不做任何阻塞操作。
+
+/// 输出批次代号。每次音频源/配置/设备边界 +1；旧批次提交直接拒绝。
+pub type Epoch = u64;
+
+/// 一次马达输出帧（左右各 0..=65535）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Contribution {
+    pub left: u16,
+    pub right: u16,
+}
+
+impl Contribution {
+    pub const ZERO: Self = Self { left: 0, right: 0 };
+
+    #[inline]
+    pub fn is_zero(self) -> bool {
+        self.left == 0 && self.right == 0
+    }
+
+    #[inline]
+    pub fn max_with(self, other: Self) -> Self {
+        Self {
+            left: self.left.max(other.left),
+            right: self.right.max(other.right),
+        }
+    }
+}
+
+/// 低层实际写出接口（生产 = XInput 第一可用槽；测试 = 记录式）。
+///
+/// 返回值 = 是否真正写进设备（无手柄 / 被低层去重跳过 = false）。
+pub trait OutputSink: Send + Sync {
+    /// `force=true` 必须绕过所有去重真正写一次（D 每块、含重复值，包括零块）。
+    fn write(&self, frame: Contribution, force: bool) -> bool;
+
+    /// 退出/永久停止时的“释放自己最后写入的槽”。默认实现等于强写零
+    /// （测试 recording sink 能记录到真实清理）；生产实现会覆盖为
+    /// `send_vibration_force_zero`，只释放本进程最后写过的非零槽。
+    fn release(&self) -> bool {
+        self.write(Contribution::ZERO, true)
+    }
+}
+
+/// 提交来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitKind {
+    Audio,
+    Game,
+}
+
+/// 单次提交结果（供测试断言 / 诊断）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitOutcome {
+    /// 已调用 sink 且成功写出。
+    Sent,
+    /// 被策略抑制（重复值 / 无设备 / 低层去重）。
+    Suppressed,
+    /// 提交代号落后于当前 epoch（配置/模式/设备边界后的旧批次）。
+    RejectedEpoch,
+    /// 已永久停止，任何提交都不再放行。
+    Stopped,
+}
+
+/// 低层非零输出的周期刷新间隔 ms（与 core::XINPUT_REFRESH_MS 同口径）。
+pub const DEFAULT_REFRESH_MS: u64 = 250;
+
+/// 纯发送决策（与 core 写入去重同语义，额外支持 force）。
+///
+/// - `last=None`: 从未写过；目标非零才写（空闲期一个字节都不写）；
+/// - 与上次相同: 非零且到达刷新间隔才补写；目标全零时仅在“释放”那一次写；
+/// - 与上次不同: 写。
+pub fn should_send(
+    last: Option<Contribution>,
+    next: Contribution,
+    force: bool,
+    elapsed_ms: u64,
+    refresh_ms: u64,
+) -> bool {
+    if force {
+        return true;
+    }
+    match last {
+        None => !next.is_zero(),
+        Some(prev) => {
+            if next == prev {
+                if next.is_zero() {
+                    false
+                } else {
+                    elapsed_ms >= refresh_ms
+                }
+            } else {
+                true
+            }
+        }
+    }
+}
+
+/// 纯仲裁状态。`OutputArbiter` 用 Mutex 包住它；离线驱动可直接构造。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputState {
+    pub audio_epoch: Epoch,
+    pub game_epoch: Epoch,
+    pub stopped: bool,
+    /// 最近一次音频贡献（未混音）。
+    pub audio: Contribution,
+    /// 最近一次游戏贡献（未混音）。
+    pub game: Contribution,
+    /// 最近一次真正写出的合成帧。
+    pub last_sent: Option<Contribution>,
+    /// 最近一次真正写出的时刻（调用方时基, ms）。
+    pub last_sent_at_ms: u64,
+}
+
+impl Default for OutputState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OutputState {
+    pub const fn new() -> Self {
+        Self {
+            audio_epoch: 0,
+            game_epoch: 0,
+            stopped: false,
+            audio: Contribution::ZERO,
+            game: Contribution::ZERO,
+            last_sent: None,
+            last_sent_at_ms: 0,
+        }
+    }
+
+    /// 音频边界: 只失效/清空 audio，**不碰 game、不碰 stopped**。
+    /// 返回新 epoch；调用方用它提交后续音频块。
+    pub fn begin_audio_epoch(&mut self) -> Epoch {
+        self.audio_epoch = self.audio_epoch.wrapping_add(1);
+        self.audio = Contribution::ZERO;
+        self.audio_epoch
+    }
+
+    /// 游戏边界: 只失效/清空 game，**不碰 audio、不碰 stopped**。
+    pub fn begin_game_epoch(&mut self) -> Epoch {
+        self.game_epoch = self.game_epoch.wrapping_add(1);
+        self.game = Contribution::ZERO;
+        self.game_epoch
+    }
+
+    /// 永久停止（进程退出）: 两个 epoch 同时前移并清空贡献。
+    /// 之后任何提交都返回 [`SubmitOutcome::Stopped`]；没有“恢复”方法。
+    pub fn stop(&mut self) {
+        self.stopped = true;
+        self.audio_epoch = self.audio_epoch.wrapping_add(1);
+        self.game_epoch = self.game_epoch.wrapping_add(1);
+        self.audio = Contribution::ZERO;
+        self.game = Contribution::ZERO;
+    }
+
+    #[inline]
+    pub fn current_audio_epoch(&self) -> Epoch {
+        self.audio_epoch
+    }
+
+    #[inline]
+    pub fn current_game_epoch(&self) -> Epoch {
+        self.game_epoch
+    }
+
+    /// 外部直写马达后调用: 上层缓存不再代表硬件真实状态，下一次必须重发。
+    /// 只清“上次发送”记录，不动 audio/game 贡献与 epoch。
+    pub fn forget_last_sent(&mut self) {
+        self.last_sent = None;
+        self.last_sent_at_ms = 0;
+    }
+
+    /// 音频提交。D 每块 `force=true`；A/B/C `force=false` 走 250ms 低层刷新。
+    ///
+    /// 返回值:
+    /// - `RejectedEpoch`: `epoch != audio_epoch`（配置/模式/设备边界后的旧块）；
+    /// - `Stopped`: 已永久停止；
+    /// - `Sent` / `Suppressed`: 记录贡献后按合成帧决策。
+    pub fn submit_audio(
+        &mut self,
+        epoch: Epoch,
+        value: Contribution,
+        force: bool,
+        now_ms: u64,
+        refresh_ms: u64,
+        sink: &dyn OutputSink,
+    ) -> SubmitOutcome {
+        if self.stopped {
+            return SubmitOutcome::Stopped;
+        }
+        if epoch != self.audio_epoch {
+            return SubmitOutcome::RejectedEpoch;
+        }
+        self.audio = value;
+        self.dispatch(force, now_ms, refresh_ms, sink)
+    }
+
+    /// 音频边界: 同锁内推进 epoch、清 audio，并立即把新的 max(game) 发出去。
+    /// 若 sink 写失败，`last_sent` 不变，下一次提交会重试。
+    pub fn invalidate_audio(
+        &mut self,
+        now_ms: u64,
+        refresh_ms: u64,
+        sink: &dyn OutputSink,
+    ) -> Epoch {
+        let epoch = self.begin_audio_epoch();
+        self.dispatch(false, now_ms, refresh_ms, sink);
+        epoch
+    }
+
+    /// 游戏边界: 同锁内推进 epoch、清 game，并立即把新的 max(audio) 发出去。
+    /// 不触碰 audio 与 stopped。
+    pub fn invalidate_game(
+        &mut self,
+        now_ms: u64,
+        refresh_ms: u64,
+        sink: &dyn OutputSink,
+    ) -> Epoch {
+        let epoch = self.begin_game_epoch();
+        self.dispatch(false, now_ms, refresh_ms, sink);
+        epoch
+    }
+
+    /// 永久停止 + 经 sink 的 release 清理（测试记录、生产只释放自己最后槽）。
+    pub fn stop_and_flush(&mut self, _now_ms: u64, sink: &dyn OutputSink) {
+        self.stop();
+        sink.release();
+    }
+
+    /// 游戏提交（未混音）。
+    ///
+    /// `suppress_unchanged`: **只有 D 模式传 true** —— 贡献未变且非 force 时不补发
+    /// （避免普通 15ms tick 把 D 末值当游戏值反复刷出）。ABC 传 false，交给低层
+    /// 250ms 刷新保持马达通电（否则相同 game 会被永久抑制）。
+    pub fn submit_game(
+        &mut self,
+        epoch: Epoch,
+        value: Contribution,
+        force: bool,
+        suppress_unchanged: bool,
+        now_ms: u64,
+        refresh_ms: u64,
+        sink: &dyn OutputSink,
+    ) -> SubmitOutcome {
+        if self.stopped {
+            return SubmitOutcome::Stopped;
+        }
+        if epoch != self.game_epoch {
+            return SubmitOutcome::RejectedEpoch;
+        }
+        let unchanged = value == self.game;
+        self.game = value;
+        if unchanged && suppress_unchanged && !force {
+            return SubmitOutcome::Suppressed;
+        }
+        self.dispatch(force, now_ms, refresh_ms, sink)
+    }
+
+    /// 把当前贡献合成（逐马达 max）并按 `should_send` 决策后实际写出。
+    fn dispatch(
+        &mut self,
+        force: bool,
+        now_ms: u64,
+        refresh_ms: u64,
+        sink: &dyn OutputSink,
+    ) -> SubmitOutcome {
+        /* stop 之后的配置边界/invalidate 绝不能借 dispatch 再发普通输出；
+         * 停止清理只走 `stop_and_flush` 的 sink.release()。 */
+        if self.stopped {
+            return SubmitOutcome::Stopped;
+        }
+        let frame = self.audio.max_with(self.game);
+        let elapsed = now_ms.saturating_sub(self.last_sent_at_ms);
+        if !should_send(self.last_sent, frame, force, elapsed, refresh_ms) {
+            return SubmitOutcome::Suppressed;
+        }
+        if sink.write(frame, force) {
+            self.last_sent = Some(frame);
+            self.last_sent_at_ms = now_ms;
+            SubmitOutcome::Sent
+        } else {
+            SubmitOutcome::Suppressed
+        }
+    }
+}
+
+/// D 生产倍率链 —— 原始 level (0..1) 只乘一次:
+/// `master% * low/high% * motorL/R% * 65535`，clamp 后转 u16。
+///
+/// 该函数是生产 `finish_tick` 的唯一倍率实现；离线驱动必须调用它做对照，
+/// 不得复制公式。
+pub fn scale_d_output(
+    raw_l: f32,
+    raw_r: f32,
+    master_pct: u32,
+    low_pct: u32,
+    high_pct: u32,
+    motor_l_pct: u32,
+    motor_r_pct: u32,
+) -> Contribution {
+    let master = master_pct as f32 / 100.0;
+    let low = low_pct as f32 / 100.0;
+    let high = high_pct as f32 / 100.0;
+    let ml = motor_l_pct as f32 / 100.0;
+    let mr = motor_r_pct as f32 / 100.0;
+    let l = (raw_l * master * low).clamp(0.0, 1.0) * ml * 65535.0;
+    let r = (raw_r * master * high).clamp(0.0, 1.0) * mr * 65535.0;
+    Contribution {
+        left: l.clamp(0.0, 65535.0) as u16,
+        right: r.clamp(0.0, 65535.0) as u16,
+    }
+}
+
+/// 占空比保护阈值/窗口（与历史常量一致）。
+pub const DUTY_HIGH: f32 = 0.85;
+pub const DUTY_WINDOW_MS: u64 = 10_000;
+pub const DUTY_COOLDOWN_MS: u64 = 5_000;
+pub const DUTY_CAP: f32 = 0.60;
+
+/// 占空比保护纯状态机（D 每块发送前调用；A/B/C 保持原规则）。
+///
+/// `last_cap_started_ms = None` 表示从未触发限幅 —— 旧实现用 `0` 当哨兵，
+/// 当调用方时钟从 0 附近起算时前 5 秒会被误判为“正在限幅”（单脉冲被乘 0.6）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DutyGuard {
+    high_since_ms: Option<u64>,
+    last_cap_started_ms: Option<u64>,
+    logged: bool,
+}
+
+impl DutyGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn in_cap(&self, now_ms: u64) -> bool {
+        matches!(self.last_cap_started_ms, Some(start)
+            if now_ms.saturating_sub(start) < DUTY_COOLDOWN_MS)
+    }
+
+    /// 输入本块目标输出，返回保护后的输出。`now_ms` 单调毫秒。
+    pub fn apply(&mut self, now_ms: u64, input: Contribution) -> Contribution {
+        let high = input.left as f32 / 65535.0 > DUTY_HIGH
+            || input.right as f32 / 65535.0 > DUTY_HIGH;
+        let capped = self.in_cap(now_ms);
+        if high {
+            if self.high_since_ms.is_none() {
+                self.high_since_ms = Some(now_ms);
+            }
+        } else if !capped {
+            /* 限幅期间输出本身低于 85%，不能当成“恢复正常”清掉限幅计时。 */
+            self.high_since_ms = None;
+            self.logged = false;
+        }
+        if let Some(since) = self.high_since_ms {
+            let high_for = now_ms.saturating_sub(since);
+            let since_last_cap = match self.last_cap_started_ms {
+                Some(start) => now_ms.saturating_sub(start),
+                None => u64::MAX,
+            };
+            if high_for >= DUTY_WINDOW_MS && since_last_cap >= DUTY_COOLDOWN_MS {
+                self.last_cap_started_ms = Some(now_ms);
+                self.high_since_ms = Some(now_ms);
+            }
+        }
+        if self.in_cap(now_ms) {
+            Contribution {
+                left: (input.left as f32 * DUTY_CAP) as u16,
+                right: (input.right as f32 * DUTY_CAP) as u16,
+            }
+        } else {
+            input
+        }
+    }
+
+    /// 是否正在限幅（调用方可据此记一行日志，日志在锁外）。
+    pub fn is_capped(&self, now_ms: u64) -> bool {
+        self.in_cap(now_ms)
+    }
+
+    /// 本次限幅是否已经记过日志（防止每块刷屏）。
+    pub fn take_log_once(&mut self) -> bool {
+        if self.logged {
+            false
+        } else {
+            self.logged = true;
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingSink {
+        rows: Mutex<Vec<(Contribution, bool)>>,
+    }
+
+    impl OutputSink for RecordingSink {
+        fn write(&self, frame: Contribution, force: bool) -> bool {
+            self.rows.lock().unwrap().push((frame, force));
+            true
+        }
+    }
+
+    impl RecordingSink {
+        fn rows(&self) -> Vec<(Contribution, bool)> {
+            self.rows.lock().unwrap().clone()
+        }
+    }
+
+    fn c(l: u16, r: u16) -> Contribution {
+        Contribution { left: l, right: r }
+    }
+
+    #[test]
+    fn force_repeats_are_all_written() {
+        let sink = RecordingSink::default();
+        let mut s = OutputState::new();
+        let e = s.begin_audio_epoch();
+        for v in [46260, 46260, 21331] {
+            assert_eq!(
+                s.submit_audio(e, c(v, v), true, 0, DEFAULT_REFRESH_MS, &sink),
+                SubmitOutcome::Sent
+            );
+        }
+        assert_eq!(sink.rows(), vec![(c(46260, 46260), true), (c(46260, 46260), true), (c(21331, 21331), true)]);
+    }
+
+    #[test]
+    fn non_force_duplicate_is_refreshed_only_after_interval() {
+        let sink = RecordingSink::default();
+        let mut s = OutputState::new();
+        let e = s.begin_audio_epoch();
+        assert_eq!(s.submit_audio(e, c(100, 100), false, 0, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(s.submit_audio(e, c(100, 100), false, 10, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Suppressed);
+        assert_eq!(s.submit_audio(e, c(100, 100), false, 250, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(sink.rows().len(), 2);
+    }
+
+    #[test]
+    fn audio_epoch_does_not_clear_game_and_vice_versa() {
+        let sink = RecordingSink::default();
+        let mut s = OutputState::new();
+        let _ae = s.begin_audio_epoch();
+        let ge = s.begin_game_epoch();
+        assert_eq!(s.submit_game(ge, c(300, 0), true, true, 0, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        let _ae2 = s.begin_audio_epoch();
+        assert_eq!(s.game, c(300, 0), "音频边界不得清 game");
+        /* 音频 epoch 前移不影响 game epoch：同一 ge 仍有效（值未变被 D 策略抑制）。 */
+        assert_eq!(
+            s.submit_game(ge, c(300, 0), false, true, 1, DEFAULT_REFRESH_MS, &sink),
+            SubmitOutcome::Suppressed
+        );
+        let ge2 = s.begin_game_epoch();
+        assert_eq!(s.audio, Contribution::ZERO);
+        assert_eq!(
+            s.submit_game(ge, c(1, 1), true, true, 2, DEFAULT_REFRESH_MS, &sink),
+            SubmitOutcome::RejectedEpoch,
+            "旧 game epoch 必须被拒绝"
+        );
+        assert_eq!(
+            s.submit_game(ge2, c(1, 1), true, true, 2, DEFAULT_REFRESH_MS, &sink),
+            SubmitOutcome::Sent
+        );
+    }
+
+    #[test]
+    fn game_config_update_does_not_clear_audio_or_revive_stop() {
+        let sink = RecordingSink::default();
+        let mut s = OutputState::new();
+        let ae = s.begin_audio_epoch();
+        assert_eq!(s.submit_audio(ae, c(500, 0), true, 0, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        let ge = s.begin_game_epoch();
+        assert_eq!(s.audio, c(500, 0), "游戏边界不得清 audio");
+        s.stop();
+        assert_eq!(s.submit_game(ge, c(1, 1), true, true, 1, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Stopped);
+        assert_eq!(s.begin_game_epoch(), s.game_epoch, "game epoch 仍前移, 但不复活 stopped");
+        assert_eq!(s.submit_audio(ae, c(2, 2), true, 2, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Stopped);
+    }
+
+    #[test]
+    fn d_unchanged_game_suppressed_abc_not_suppressed() {
+        let sink = RecordingSink::default();
+        let mut s = OutputState::new();
+        let ge = s.begin_game_epoch();
+        assert_eq!(s.submit_game(ge, c(200, 200), true, true, 0, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(s.submit_game(ge, c(200, 200), false, true, 15, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Suppressed);
+        // ABC: 不抑制; 15ms 未到刷新 → 低层 Suppressed; 250ms → 补发
+        assert_eq!(s.submit_game(ge, c(200, 200), false, false, 30, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Suppressed);
+        assert_eq!(s.submit_game(ge, c(200, 200), false, false, 280, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+    }
+
+    #[test]
+    fn scale_multiplies_once_and_clamps() {
+        assert_eq!(scale_d_output(1.0, 1.0, 100, 100, 100, 100, 100), c(65535, 65535));
+        assert_eq!(scale_d_output(0.5, 0.5, 100, 100, 100, 100, 100), c(32767, 32767));
+        assert_eq!(scale_d_output(2.0, -1.0, 100, 100, 100, 100, 100), c(65535, 0));
+        assert_eq!(scale_d_output(0.5, 0.5, 50, 100, 100, 50, 100), c(8191, 16383));
+    }
+
+    #[test]
+    fn duty_guard_caps_after_10s_and_releases_after_5s() {
+        let mut g = DutyGuard::new();
+        let hot = c(60000, 60000);
+        for t in (0..10_000).step_by(100) {
+            assert_eq!(g.apply(t, hot), hot);
+        }
+        assert_eq!(g.apply(10_000, hot), c(36000, 36000));
+        assert_eq!(g.apply(14_999, hot), c(36000, 36000));
+        assert_eq!(g.apply(15_000, hot), hot);
+        assert_eq!(g.apply(15_100, hot), hot);
+    }
+}

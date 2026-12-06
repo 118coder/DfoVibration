@@ -352,6 +352,10 @@ pub struct AppState {
     /// 下游缓存 (XInput 组合位图 / 切换键掩码 / 独占键表) 都只认同一个代次,
     /// 排查「是不是哪个缓存没跟上新配置」时有据可查, 不用再靠猜。
     config_epoch: std::sync::atomic::AtomicU64,
+    /// 游戏震动配置发布序号 (奇=写入中, 偶=稳定)。游戏出口批次用它做锁内守卫。
+    vibration_config_seq: std::sync::atomic::AtomicU64,
+    /// 游戏震动配置写入串行锁 (apply_vibration_config / keep_params 共用)。
+    vibration_config_write: Mutex<()>,
     /// ★v24.31 序列宏: 全局暂停 (KeySequenceToggle/Pause/Continue 切换)
     pub sequence_paused: std::sync::atomic::AtomicBool,
     /// ★v24.31 按设备登记的执行中序列 (同一设备上一条没跑完时忽略新触发)
@@ -780,6 +784,8 @@ impl AppState {
             ),
             mappings_revision: std::sync::atomic::AtomicU64::new(0),
             config_epoch: std::sync::atomic::AtomicU64::new(1),
+            vibration_config_seq: std::sync::atomic::AtomicU64::new(0),
+            vibration_config_write: Mutex::new(()),
             sequence_paused: std::sync::atomic::AtomicBool::new(false),
             sequence_runs: std::sync::Mutex::new(HashMap::new()),
             key_record: std::sync::Mutex::new(None),

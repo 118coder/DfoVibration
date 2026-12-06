@@ -37,18 +37,22 @@ pub fn audio_status_name(status: u8) -> &'static str {
 pub const AUDIO_ALGO_A: u8 = 0; // A 经典 (智能层旁路)
 pub const AUDIO_ALGO_B: u8 = 1; // B AI 智能 (SmartEnhancer)
 pub const AUDIO_ALGO_C: u8 = 2; // C 事件模式 (B 下一代: 多带事件 + BGM 筛选)
+/// ★D 模式 独立 XBOX 音频算法（参考计算核心的 `xbox.*` 路线；
+/// 默认「Xbox 均衡」= 原版核心默认参数，其余档为 Xbox 参数变体；不走 B 增强层）。
+pub const AUDIO_ALGO_D: u8 = 3;
 
 /// 算法模式编号 → 名 (GUI/日志用)。
 pub fn algorithm_mode_name(m: u8) -> &'static str {
     match m {
         AUDIO_ALGO_B => "B",
         AUDIO_ALGO_C => "C",
+        AUDIO_ALGO_D => "D",
         _ => "A",
     }
 }
 
-/// ★C 模式 模式解析 (纯函数, 可单测; 语义对齐设计文档 §5.2):
-/// * `Some("a"/"b"/"c")` = 显式选择 (大小写不敏感);
+/// ★C/D 模式 模式解析 (纯函数, 可单测; 语义对齐设计文档 §5.2):
+/// * `Some("a"/"b"/"c"/"d")` = 显式选择 (大小写不敏感; "d" = 原版独立 Xbox 路线);
 /// * `Some(其他)` = 非法 → 降级 B (调用方记一次日志);
 /// * `None` = 旧配置无此字段 → 由 smart_enabled 推导 (升级零变化)。
 pub fn resolve_algorithm_mode(mode_cfg: Option<&str>, smart_enabled: bool) -> u8 {
@@ -56,6 +60,7 @@ pub fn resolve_algorithm_mode(mode_cfg: Option<&str>, smart_enabled: bool) -> u8
         Some(m) if m.eq_ignore_ascii_case("a") => AUDIO_ALGO_A,
         Some(m) if m.eq_ignore_ascii_case("b") => AUDIO_ALGO_B,
         Some(m) if m.eq_ignore_ascii_case("c") => AUDIO_ALGO_C,
+        Some(m) if m.eq_ignore_ascii_case("d") => AUDIO_ALGO_D,
         Some(_) => AUDIO_ALGO_B,
         None => {
             if smart_enabled {
@@ -175,9 +180,13 @@ pub struct AudioHapState {
     pub smart_strength: AtomicU32,
     /// 持续时间/收尾影响 % 0..=100
     pub smart_duration: AtomicU32,
-    // ── ★C 模式 (B 下一代) 参数镜像 ──
-    /// 音频算法模式 (AUDIO_ALGO_A/B/C; 由 audio_algorithm_mode + smart_enabled 解析)
+    // ── ★C/D 模式 参数镜像 ──
+    /// 音频算法模式 (AUDIO_ALGO_A/B/C/D; 由 audio_algorithm_mode + smart_enabled 解析)
     pub algorithm_mode: AtomicU8,
+    /// 稳定 D 身份：0..6 对应七档，255 为未知/未迁移旧配置。
+    pub d_profile_id: AtomicU8,
+    /// 0 保留旧原生参数，1 为新版内置档。
+    pub d_profile_revision: AtomicU8,
     /// C 事件层增强 % 0..=100 (0 = 整层旁路 = 无损回 B)
     pub c_upgrade: AtomicU32,
     /// BGM 持续层抑制 % 0..=100 (MUSIC_LOCK 时生效)
@@ -190,6 +199,17 @@ pub struct AudioHapState {
     pub out_l: AtomicU16,
     pub out_r: AtomicU16,
     pub status: AtomicU8,
+    /// ★统一出口仲裁: 音频块与游戏 tick 的唯一汇合点。锁覆盖
+    /// epoch/stopped 校验 → 贡献记录 → max 合成 → 发送决策 → XInput 写出。
+    /// 音频边界只失效 audio；游戏边界只失效 game；stop 永久生效。
+    pub(crate) output_arbiter: crate::vibration::core::OutputArbiter,
+    /// 音频配置发布序号 (奇=写入中, 偶=稳定)。引擎批次读它判断参数快照是否一致。
+    pub(crate) audio_config_seq: AtomicU64,
+    /// 音频配置写入串行锁: 多 writer (启动/reload/GUI) 不得交错把奇数翻回偶数。
+    audio_config_write: Mutex<()>,
+    /// 游戏震动配置中“马达倍率段”的发布序号 (奇=写入中, 偶=稳定)。
+    /// 音频回调读取 motor_l/r 前捕获；变化只拒绝当前块，不清理已有音频贡献。
+    motor_config_seq: AtomicU64,
     /// 遥测 (Mutex 因含 String/Vec; 引擎与 GUI 都 try_lock)
     pub telemetry: Mutex<AudioTelemetry>,
 }
@@ -232,6 +252,8 @@ impl Default for AudioHapState {
             smart_strength: AtomicU32::new(70),
             smart_duration: AtomicU32::new(70),
             algorithm_mode: AtomicU8::new(AUDIO_ALGO_A),
+            d_profile_id: AtomicU8::new(255),
+            d_profile_revision: AtomicU8::new(0),
             c_upgrade: AtomicU32::new(70),
             c_sustain_suppress: AtomicU32::new(90),
             c_bgm_filter: AtomicBool::new(true),
@@ -239,6 +261,10 @@ impl Default for AudioHapState {
             out_l: AtomicU16::new(0),
             out_r: AtomicU16::new(0),
             status: AtomicU8::new(AUDIO_STATUS_OFF),
+            output_arbiter: crate::vibration::core::OutputArbiter::production(),
+            audio_config_seq: AtomicU64::new(0),
+            audio_config_write: Mutex::new(()),
+            motor_config_seq: AtomicU64::new(0),
             telemetry: Mutex::new(AudioTelemetry::default()),
         }
     }
@@ -260,7 +286,10 @@ impl AudioHapState {
         )
     }
 
-    /// 归零输出 + 状态 (关闭/暂停/等待时调用)。
+    /// 更新显示/状态并归零电平条 —— **不触碰仲裁输出**。
+    ///
+    /// 输出清理一律走 `invalidate_audio_output`（同锁 clear+dispatch）或在引擎
+    /// 本批 `publish_audio_idle_block(epoch, token)` 中进行，避免旧调用把新代音频清零。
     pub fn set_idle(&self, status: u8) {
         self.out_l.store(0, Ordering::Relaxed);
         self.out_r.store(0, Ordering::Relaxed);
@@ -273,9 +302,139 @@ impl AudioHapState {
         }
     }
 
+    /// 本批空包 audio=0 发布：使用**本批捕获的 epoch + config token**，
+    /// 不读取最新 epoch（防止旧批次空包清掉新配置的音频）。
+    pub fn publish_audio_idle_block(&self, epoch: u64, token: u64) {
+        let _ = self.output_arbiter.submit_audio_checked_display(
+            epoch,
+            crate::vibration::output::Contribution::ZERO,
+            false,
+            /* 锁内实时检查（不能先算 bool 缓存），配置写入中直接拒绝。 */
+            &|| self.audio_config_stable(token),
+            Some((&self.out_l, &self.out_r)),
+        );
+    }
+
+    /// 音频块提交（D per-block / A/B/C 每 tick）。guard 在仲裁锁内检查
+    /// `epoch` + 本批 config token，旧批次/配置写入中直接 RejectedEpoch。
+    pub fn submit_audio_block(
+        &self,
+        epoch: u64,
+        value: crate::vibration::output::Contribution,
+        force: bool,
+        token: u64,
+    ) -> crate::vibration::output::SubmitOutcome {
+        /* 兼容入口: motor token 在调用瞬间取，不是批次快照；生产音频线程应使用
+         * `submit_audio_block_checked` 并在本轮读 motor 倍率前捕获 motor_token。 */
+        self.submit_audio_block_checked(epoch, value, force, token, self.motor_config_token())
+    }
+
+    /// 音频块提交（audio token + motor token 双锁内实时守卫）。
+    pub fn submit_audio_block_checked(
+        &self,
+        epoch: u64,
+        value: crate::vibration::output::Contribution,
+        force: bool,
+        token: u64,
+        motor_token: u64,
+    ) -> crate::vibration::output::SubmitOutcome {
+        self.output_arbiter.submit_audio_checked_display(
+            epoch,
+            value,
+            force,
+            /* 锁内实时检查：两套配置稳定 + 非零输出必须处于启用/自检闸门内。 */
+            &|| {
+                self.audio_config_stable(token)
+                    && self.motor_config_stable(motor_token)
+                    && (value.is_zero() || self.is_enabled() || self.self_check_active())
+            },
+            Some((&self.out_l, &self.out_r)),
+        )
+    }
+
+    /// 音频边界 (关闭/设备错误/白名单切换/模式切换): 只失效 audio，
+    /// **绝不清游戏贡献、绝不复活 stopped**。
+    pub fn invalidate_audio_output(&self, status: u8) {
+        self.out_l.store(0, Ordering::Relaxed);
+        self.out_r.store(0, Ordering::Relaxed);
+        self.status.store(status, Ordering::Relaxed);
+        /* invalidate_audio 内部同锁清 audio + dispatch 新 max(game)，不碰 game。 */
+        let _ = self.output_arbiter.invalidate_audio();
+        if let Ok(mut t) = self.telemetry.try_lock() {
+            t.level_l = 0.0;
+            t.level_r = 0.0;
+            t.smart_active = false;
+            t.smart_duration_ms = 0.0;
+        }
+    }
+
+    /// 条件音频边界（供设备错误/白名单/切源等旧批次来源）：
+    /// 只有 `epoch` 仍是当前音频 epoch 且 config token 稳定时，才同锁清 audio
+    /// 并 dispatch。返回新的 epoch 供调用方刷新；旧批次返回 None。
+    pub fn invalidate_audio_output_checked(
+        &self,
+        status: u8,
+        epoch: u64,
+        token: u64,
+    ) -> Option<u64> {
+        let result = self
+            .output_arbiter
+            .invalidate_audio_checked(epoch, &|| self.audio_config_stable(token));
+        if result.is_some() {
+            self.out_l.store(0, Ordering::Relaxed);
+            self.out_r.store(0, Ordering::Relaxed);
+            self.status.store(status, Ordering::Relaxed);
+            if let Ok(mut t) = self.telemetry.try_lock() {
+                t.level_l = 0.0;
+                t.level_r = 0.0;
+                t.smart_active = false;
+                t.smart_duration_ms = 0.0;
+            }
+        }
+        result
+    }
+
+    /// 马达倍率配置令牌: 偶数稳定 / 奇数写入中。音频批次读取 motor_l/r 前捕获。
+    pub fn motor_config_token(&self) -> u64 {
+        self.motor_config_seq.load(Ordering::Acquire)
+    }
+
+    pub fn motor_config_stable(&self, token: u64) -> bool {
+        token & 1 == 0 && self.motor_config_seq.load(Ordering::Acquire) == token
+    }
+
+    /// 游戏配置开始/结束的马达段窗口: 只拒绝在途音频块，不清理已有音频贡献。
+    pub fn begin_motor_config_update(&self) {
+        self.motor_config_seq.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn end_motor_config_update(&self) {
+        self.motor_config_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// 音频批次一致性令牌: 偶数 = 配置稳定；奇数 = apply_config 正在写参数。
+    /// 引擎在读取参数前记录它，提交前核对，避免新 epoch 配上旧/混合参数。
+    pub fn audio_config_token(&self) -> u64 {
+        self.audio_config_seq.load(Ordering::Acquire)
+    }
+
+    /// 令牌是否仍是同一稳定代 (偶且未变)。
+    pub fn audio_config_stable(&self, token: u64) -> bool {
+        token & 1 == 0 && self.audio_config_seq.load(Ordering::Acquire) == token
+    }
+
     /// 配置 → 原子量镜像 (AppState::new 与 reload_config 共用)。
+    ///
+    /// 并发边界: 开始时把 `audio_config_seq` 置奇数（引擎看到即放弃本批），
+    /// 全字段写完后 `invalidate_audio` 推进音频 epoch 并清掉旧音频贡献，
+    /// 最后恢复偶数。游戏贡献全程不动。
     pub fn apply_config(&self, c: &crate::config::AudioHapticsConfig) {
+        /* 多 writer 串行: 否则 A 的结束偶数会把 B 的“写入中奇数”覆盖成稳定。 */
+        let _writer = self.audio_config_write.lock().unwrap_or_else(|e| e.into_inner());
         let rel = Ordering::Relaxed;
+        self.audio_config_seq.fetch_add(1, Ordering::AcqRel);
+        /* 起始边界: 立即推进 audio epoch，任何在途旧 PCM 批次作废。 */
+        self.output_arbiter.invalidate_audio();
         self.enabled.store(c.enabled, rel);
         self.master_gain.store(c.master_gain_pct.clamp(0, 150), rel);
         self.low_gain.store(c.low_gain_pct.clamp(0, 200), rel);
@@ -314,11 +473,11 @@ impl AudioHapState {
         self.smart_enabled.store(c.smart_enabled, rel);
         self.smart_strength.store(c.smart_strength_pct.clamp(0, 100), rel);
         self.smart_duration.store(c.smart_duration_pct.clamp(0, 100), rel);
-        /* ★C 模式: 解析显式模式字段 (None = 旧配置按 smart_enabled 推导)。
+        /* ★C/D 模式: 解析显式模式字段 (None = 旧配置按 smart_enabled 推导)。
          * 非法字符串降级 B 并记一次日志 (不刷屏)。 */
         let mode = resolve_algorithm_mode(c.audio_algorithm_mode.as_deref(), c.smart_enabled);
         if let Some(raw) = c.audio_algorithm_mode.as_deref() {
-            if !matches!(raw.to_ascii_lowercase().as_str(), "a" | "b" | "c") {
+            if !matches!(raw.to_ascii_lowercase().as_str(), "a" | "b" | "c" | "d") {
                 static LOGGED: AtomicBool = AtomicBool::new(false);
                 if !LOGGED.swap(true, Ordering::Relaxed) {
                     crate::vibration::vib_log(&format!(
@@ -327,14 +486,45 @@ impl AudioHapState {
                 }
             }
         }
+        if self.algorithm_mode.load(rel) != mode || mode == AUDIO_ALGO_D {
+            self.calibrate_until.store(0, rel);
+            self.calib_result.store(0, rel);
+        }
         self.algorithm_mode.store(mode, rel);
+        self.d_profile_id.store(crate::config::audio_snapshot::d_profile_code(c.d_profile_id.as_deref()), rel);
+        self.d_profile_revision.store(c.d_profile_revision, rel);
         self.c_upgrade.store(c.c_upgrade_pct.clamp(0, 100), rel);
         self.c_sustain_suppress
             .store(c.c_sustain_suppress_pct.clamp(0, 100), rel);
         self.c_bgm_filter.store(c.c_bgm_filter, rel);
+        /* 结束边界: 再次同锁推进 epoch + 清 audio + dispatch；旧批次已无法进入。 */
+        let _ = self.output_arbiter.invalidate_audio();
         if !c.enabled {
+            /* 仅状态/遥测；输出已在上一行同一把仲裁锁内清空。 */
             self.set_idle(AUDIO_STATUS_OFF);
         }
+        self.audio_config_seq.fetch_add(1, Ordering::Release);
+        drop(_writer);
+    }
+
+    /// 测试/自检注入 sink（起线程前调用）。生产不直接绕过 XInput 的测试需要显式注入。
+    pub fn set_output_sink(&mut self, sink: Box<dyn crate::vibration::output::OutputSink>) {
+        self.output_arbiter.set_sink(sink);
+    }
+
+    /// 当前音频输出 epoch（测试/诊断）。
+    pub fn audio_output_epoch(&self) -> u64 {
+        self.output_arbiter.audio_epoch()
+    }
+
+    /// 当前游戏输出 epoch（测试/诊断）。
+    pub fn game_output_epoch(&self) -> u64 {
+        self.output_arbiter.game_epoch()
+    }
+
+    /// 永久停止出口（测试可直接验证 stop 后拒绝非零；生产退出走同实现）。
+    pub fn stop_output(&self) {
+        self.output_arbiter.stop();
     }
 
     /// ★v24.51 马达自检: 让引擎绕过 DSP 直接写 500ms 固定满幅脉冲,
@@ -351,9 +541,27 @@ impl AudioHapState {
         self.self_check_until.load(Ordering::Relaxed) > crate::vibration::now_ms_u64()
     }
 
+    /// 拒绝切模式/改配置前已在途的校准结果；与 apply_config 串行检查后写入。
+    pub fn publish_calibration_result(&self, value: u32, token: u64) -> bool {
+        let _writer = self.audio_config_write.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.audio_config_stable(token)
+            || self.algorithm_mode.load(Ordering::Relaxed) == AUDIO_ALGO_D
+        {
+            return false;
+        }
+        self.calib_result.store(value, Ordering::Relaxed);
+        true
+    }
+
     /// ★v24.60 自动屏蔽校准: 引擎在 3 秒内只记录背景噪声峰值,
     /// 结束后给出建议门槛 (写入 calib_result, 由 GUI 取走应用)。
     pub fn request_calibration(&self) {
+        let _writer = self.audio_config_write.lock().unwrap_or_else(|e| e.into_inner());
+        if self.algorithm_mode.load(Ordering::Relaxed) == AUDIO_ALGO_D {
+            self.calibrate_until.store(0, Ordering::Relaxed);
+            self.calib_result.store(0, Ordering::Relaxed);
+            return;
+        }
         let now = crate::vibration::now_ms_u64();
         self.calib_result.store(0, Ordering::Relaxed);
         self.calibrate_until
@@ -435,6 +643,34 @@ mod tests {
             until > now && until - now <= 3100,
             "校准窗口应为 3 秒: until={until} now={now}"
         );
+    }
+
+    #[test]
+    fn mode_switch_clears_calibration_and_rejects_late_results() {
+        let s = AudioHapState::default();
+        s.request_calibration();
+        let old = s.audio_config_token();
+        assert!(s.publish_calibration_result(333, old));
+        let mut c = AudioHapticsConfig::default();
+        c.audio_algorithm_mode = Some("b".into());
+        s.apply_config(&c);
+        assert_eq!(s.calibrate_until.load(Ordering::Relaxed), 0);
+        assert_eq!(s.calib_result.load(Ordering::Relaxed), 0);
+        assert!(!s.publish_calibration_result(444, old));
+        c.audio_algorithm_mode = Some("d".into());
+        c.d_profile_id = Some("crisp".into());
+        c.d_profile_revision = 1;
+        s.apply_config(&c);
+        s.request_calibration();
+        assert_eq!(s.calibrate_until.load(Ordering::Relaxed), 0);
+        assert!(!s.publish_calibration_result(555, s.audio_config_token()));
+        assert_eq!(s.d_profile_id.load(Ordering::Relaxed), 6);
+        assert_eq!(s.d_profile_revision.load(Ordering::Relaxed), 1);
+        // 身份不再依赖可调参数。
+        c.punch_pct = 8;
+        c.attack_pct = 6;
+        s.apply_config(&c);
+        assert_eq!(s.d_profile_id.load(Ordering::Relaxed), 6);
     }
 
     /// ★C 模式: apply_config 镜像 algorithm_mode/C 参数; 旧配置 (无 mode 字段)

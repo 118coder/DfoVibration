@@ -71,21 +71,22 @@ pub fn run() -> anyhow::Result<()> {
         crate::util::crash_log("PANIC", &format!("{}{loc}", info));
     }));
 
+    let existing_config = std::path::Path::new("Config.toml").exists();
     let mut config = match AppConfig::load_or_create("Config.toml") {
         Ok(cfg) => cfg,
         Err(e) => return show_error(&format!("Failed to load configuration: {e}")),
     };
 
-    // ★R2.19 简版默认 B（智能增强）；与无头截图共用同一份规则。
-    // 必须先定模式再迁标签：A 经典要还原原名，B/C 才用三档新名。
-    apply_lite_defaults(&mut config);
+    // 仅新建配置选 B；已有旧配置的 None 仍按原 smart_enabled 推导，不能升级时改手感。
+    if !existing_config {
+        apply_lite_defaults(&mut config);
+    }
 
-    /* ★R2.19c 预设标签按模式迁移 (只改名字, 不动参数) —— 与完整版同一份。 */
-    let mode = crate::state::audio_state::resolve_algorithm_mode(
-        config.audio_haptics.audio_algorithm_mode.as_deref(),
-        config.audio_haptics.smart_enabled,
-    );
-    crate::audio_haptics::mapping::migrate_preset_label(&mut config.audio_haptics.preset, mode);
+    // 旧配置只补模式记忆和稳定身份；显示别名由界面处理。
+    config.audio_haptics.capture_active_mode();
+    if !existing_config {
+        config.save_config_only("Config.toml")?;
+    }
 
     let (language, always_on_top) = (config.language, config.always_on_top);
 

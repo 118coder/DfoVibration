@@ -1,0 +1,28 @@
+# 本次参考机器码基准 v2.5 的 XBOX 音频对照配置；程序打开后默认停止。
+period_ms = 8
+motor_gain = 1.0
+vib_multiplier = 1.0
+enable_left = true
+enable_right = true
+pads = [true, false, false, false]
+trace = false
+
+[source]
+kind = "Process"
+pid = 0
+name = "DFO.exe"
+
+[params]
+gain = 1.5
+deadzone = 0.095
+output_gate = 54
+gamma = 1.28
+attack_ms = 3.0
+release_ms = 20.0
+kick = 180
+kick_ms = 12.0
+adaptive_floor = 0.24
+transient_focus = 0.36
+fatigue_protect = 0.24
+background_protect = 0.16
+max_output = 235

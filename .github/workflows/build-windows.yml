@@ -129,6 +129,31 @@ jobs:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: z
         run: cargo build --release --locked
 
+      - name: 独立 Xbox 原版核心交付档差分
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        run: cargo test --release --locked --test haptics_xbox_oracle_tests -- --nocapture
+
+      - name: D 模式逐块输出交付档回归
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        run: cargo test --release --locked --test d_mode_output_tests -- --nocapture
+
+      - name: D 预设校准及四模式记忆回归
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        run: cargo test --release --locked --test d_presets_calibration_tests --test audio_mode_memory_tests -- --nocapture
+
+      - name: 独立 Xbox 无设备回放冒烟
+        shell: pwsh
+        run: |
+          & "target/release/haptics-xbox.exe" --help
+          if ($LASTEXITCODE -ne 0) { throw "Xbox help failed" }
+          & "target/release/haptics-xbox.exe" --replay "tests/fixtures/haptics_xbox_smoke.json" "target/release/xbox-replay.jsonl"
+          if ($LASTEXITCODE -ne 0) { throw "Xbox replay failed" }
+          $events = @(Get-Content "target/release/xbox-replay.jsonl" | ForEach-Object { $_ | ConvertFrom-Json })
+          if ($events.Count -ne 2 -or $events[0].kind -ne 'Idle' -or $events[1].kind -ne 'Stop') { throw "Unexpected replay events" }
+
       - name: 改名 + 体积守卫 + SHA256
         shell: pwsh
         run: |
@@ -151,6 +176,26 @@ jobs:
           "version=$env:SORAHK_VER edition=lite bytes=$liteSize sha256=$liteHash commit=$env:GITHUB_SHA opt-level=z" | Set-Content "target/release/build-info-lite.txt" -Encoding utf8NoBOM
           Get-Content "target/release/build-info-lite.txt"
           if ($liteSize -ge 11000000) { throw "Lite EXE exceeds byte limit: $liteSize (must be < 11000000)" }
+
+      - name: 独立 Xbox 测试产物校验
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "target/release/xbox-test" | Out-Null
+          $path = "target/release/xbox-test/DfoHaptics-Xbox-Test.exe"
+          Copy-Item "target/release/haptics-xbox.exe" $path
+          $size = (Get-Item $path).Length
+          $hash = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+          "$hash  DfoHaptics-Xbox-Test.exe" | Set-Content "target/release/xbox-test/SHA256SUMS.txt" -Encoding utf8NoBOM
+          "edition=xbox-test bytes=$size sha256=$hash commit=$env:GITHUB_SHA opt-level=z" | Set-Content "target/release/xbox-test/build-info.txt" -Encoding utf8NoBOM
+          Copy-Item "docs/haptics-xbox/README.md" "target/release/xbox-test/README.md"
+          Copy-Item "docs/haptics-xbox/HapticsXbox.toml" "target/release/xbox-test/HapticsXbox.toml"
+          if ($size -ge 11000000) { throw "Xbox EXE exceeds byte limit: $size" }
+
+      - name: 上传独立 Xbox 测试包
+        uses: actions/upload-artifact@v4
+        with:
+          name: DfoHaptics-Xbox-Test
+          path: target/release/xbox-test/*
 
       - name: 上传测试包
         uses: actions/upload-artifact@v4

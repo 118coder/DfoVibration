@@ -18,6 +18,11 @@ path = "src/main.rs"
 name = "sorahk-lite"
 path = "src/lite_main.rs"
 
+# 独立原版 Xbox 路线测试程序：不启动宿主引擎、注入或连发线程。
+[[bin]]
+name = "haptics-xbox"
+path = "src/haptics_xbox_main.rs"
+
 [build-dependencies]
 embed-resource = "3.0.6"
 

@@ -40,21 +40,26 @@ impl SorahkGui {
                             "选「是」: 显示「通用震动」与「全职业预设」两个页面 —— 游戏内攻击/受击/评分\n等战斗事件会实时驱动手柄马达震动, 震动参数与职业预设均可在页内调校。",
                         ));
                         ui.add_space(theme::SP_XS);
-                        ui.label(th.hint_text("选「不是」: 仅保留连发功能, 界面更清爽。"));
+                        ui.label(th.hint_text(
+                            "选「不是」: 仅使用「音频震动」与「连发映射」—— 按任意游戏/影音的\n声音驱动手柄, 不显示 DFO 战斗事件震动的两个页面, 界面更清爽。",
+                        ));
                         ui.add_space(theme::SP_M);
                         ui.vertical_centered(|ui| {
                             let yes =
-                                ui.add_sized([240.0, 34.0], th.primary_button("🎮 是, 我是 DFO 玩家"));
+                                ui.add_sized([300.0, 34.0], th.primary_button("🎮 是, 我是 DFO 玩家"));
                             ui.add_space(theme::SP_XS);
-                            let no =
-                                ui.add_sized([240.0, 34.0], th.secondary_button("⌨️ 不是, 仅用连发"));
+                            let no = ui.add_sized(
+                                [300.0, 34.0],
+                                th.secondary_button("🎧 不是, 仅使用音频震动与连发映射"),
+                            );
                             if yes.clicked() || no.clicked() {
                                 /* ★R2.14: dfo_player + 震动总开关联动写入走 backend
                                  * (set_dfo_player = config + 运行态镜像 + 落盘) */
                                 let dfo = yes.clicked();
                                 let _ = self.backend.set_dfo_player(dfo);
                                 self.dfo_ask_answered = true;
-                                /* ★v24.10: 选「仅用连发」→ 震动页入口同步隐藏 */
+                                /* 非 DFO 玩家 → 隐藏「通用震动/全职业预设」两个战斗事件页;
+                                 * 音频震动与连发映射保留可用 */
                                 if !dfo
                                     && matches!(
                                         self.active_page,
@@ -64,7 +69,7 @@ impl SorahkGui {
                                     self.active_page = Page::Gamepad;
                                 }
                                 /* DFO 玩家 → 第 1.5 弹问客户端版本 (S1 ACT / S4+ 新版);
-                                 * 非 DFO 玩家 (无震动) → 直接进第 2 弹使用说明 */
+                                 * 非 DFO 玩家 → 直接进第 2 弹使用说明 (音频震动与连发可用) */
                                 if dfo {
                                     self.show_edition_ask = true;
                                     self.modal_defer = 1; /* 防同帧点击穿透 */
@@ -188,8 +193,9 @@ impl SorahkGui {
                         let steps: Vec<(&str, &str)> = vec![
                             ("① 连发映射 — 核心功能", "「+ 新增映射」把键盘/鼠标/手柄按键连发成任意目标键; 切换热键 DELETE 一键启停"),
                             ("② 手柄映射 — 即点即用", "直接点手柄图上的按键绑定目标键, 修改立即生效; 已配置按键列在下方, 点击可快速跳转编辑"),
-                            ("③ 极简模式 — 小窗挂机", "顶栏「简」一键切到只保留连发/震动开关的小窗, 「完整界面」随时返回"),
-                            ("④ 托盘常驻 — 关窗不退出", "点 × 最小化到托盘继续运行; 托盘图标右键可暂停/打开/退出"),
+                            ("③ 音频震动 — 任何游戏都能用", "「音频震动」页按游戏/影音的声音驱动手柄, 不依赖 DFO 事件; 默认关闭, 需要时到页内打开"),
+                            ("④ 极简模式 — 小窗挂机", "顶栏「简」一键切到只保留连发/震动开关的小窗, 「完整界面」随时返回"),
+                            ("⑤ 托盘常驻 — 关窗不退出", "点 × 最小化到托盘继续运行; 托盘图标右键可暂停/打开/退出"),
                         ];
                         for (t, d) in &steps {
                             ui.label(

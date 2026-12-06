@@ -4,9 +4,14 @@
 //! 日志、XInput 输出与写入去重、评分强度映射。
 //! 两条引擎 (s1.rs / s4.rs) 各自持有自己的状态机与参数解读逻辑, 互不引用。
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+
+use super::output::{
+    Contribution, Epoch, OutputSink, OutputState, SubmitKind, SubmitOutcome, DEFAULT_REFRESH_MS,
+};
 use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XINPUT_VIBRATION};
 
 pub(super) const VIB_SHM_MAGIC: u32 = 0x564F4656;
@@ -344,12 +349,14 @@ pub(super) fn log_budget(slot: &AtomicU32, now: u32) -> Option<u32> {
 /// u64::MAX = 从未写过 (哨兵)。打包 = slot<<32 | L<<16 | R。
 static LAST_XINPUT_WRITE: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(u64::MAX);
-/// 最近一次真正写入的时间戳 (now_ms; 0 = 从未)。非零输出的周期刷新用。
+/// 最近一次真正写入的时间戳 (now_ms; 0 = 从未)。仅退出归零记录用。
 static LAST_XINPUT_WRITE_AT: AtomicU32 = AtomicU32::new(0);
+/// 外部直写代次: 设备测试/重置直写 XInput 后 +1。仲裁层看到代次变化会清空
+/// 自己的 `last_sent`，保证下一次输出不会被上层缓存错误抑制。
+static XINPUT_EXTERNAL_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
-/// 非零输出的周期刷新间隔 ms —— 部分国产/蓝牙手柄驱动需要定期重写才保持震动;
-/// 值不变也每 250ms 补写一次 (对别的程序的影响可忽略: 250ms vs 旧实现 15ms)。
-/// 归零输出**不刷新** (空闲期一个字节都不写, 见 xinput_write_needed)。
+/// 非零输出的周期刷新间隔 ms (仲裁层 `output::DEFAULT_REFRESH_MS` 同值)。
 const XINPUT_REFRESH_MS: u32 = 250;
 
 /// 写入是否需要发送 (纯函数, 便于单测)。
@@ -388,61 +395,247 @@ fn pack_xinput_write(slot: u32, left: u16, right: u16) -> u64 {
 pub fn invalidate_xinput_write_cache() {
     LAST_XINPUT_WRITE.store(u64::MAX, Ordering::Relaxed);
     LAST_XINPUT_WRITE_AT.store(0, Ordering::Relaxed);
+    XINPUT_EXTERNAL_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+#[inline]
+pub(super) fn xinput_external_generation() -> u64 {
+    XINPUT_EXTERNAL_GENERATION.load(Ordering::Acquire)
 }
 
 /// 向"当前已连接"的 XInput 槽位输出震动 (每次输出时扫描 0..4)。
 /// 旧实现硬编码 0 号槽 —— 非 0 号槽位的手柄收不到任何游戏震动。
-pub(super) fn send_vibration(left: u16, right: u16) {
+///
+/// **写入去重已统一上移到 `output::OutputState`**：本函数只负责“真的写”。
+/// 仲裁层决定是否调用；`force` 仅保留给低层语义/测试，不再做第二层缓存。
+/// 返回是否真正调用 `XInputSetState` 成功。锁内不打印日志。
+pub(super) fn send_vibration(left: u16, right: u16, _force: bool) -> bool {
     for slot in 0..4u32 {
         let mut st = XINPUT_STATE::default();
         if unsafe { crate::xinput::xinput_get_state(slot, &mut st) } == 0 {
             let now = now_ms();
-            if !xinput_write_needed(
-                LAST_XINPUT_WRITE.load(Ordering::Relaxed),
-                LAST_XINPUT_WRITE_AT.load(Ordering::Relaxed),
-                now,
-                slot,
-                left,
-                right,
-            ) {
-                return;
-            }
             let vib = XINPUT_VIBRATION {
                 wLeftMotorSpeed: left,
                 wRightMotorSpeed: right,
             };
             unsafe {
-                /* 仅在写入成功时记账 (失败时下次仍会尝试, 不丢输出) */
                 if crate::xinput::xinput_set_state(slot, &vib) == 0 {
                     LAST_XINPUT_WRITE.store(pack_xinput_write(slot, left, right), Ordering::Relaxed);
                     LAST_XINPUT_WRITE_AT.store(now, Ordering::Relaxed);
+                    return true;
                 }
             }
-            return;
+            return false;
         }
     }
-    /* ★v24.43c 诊断: 4 个槽位都 get_state 失败 = 没有任何 XInput 设备被枚举到
-     * (手柄没连/被独占/驱动问题) —— 此时引擎怎么算都没用。 */
-    if left > 0 || right > 0 {
-        vib_log(&format!(
-            "[XW] NO-PAD L={} R={} (0..4 槽全 get_state 失败)",
-            left, right
-        ));
+    false
+}
+
+/// 生产 XInput sink: 仲裁锁内调用；只做一次槽位扫描 + 可选强制写，不打印日志。
+struct XInputSink;
+
+impl OutputSink for XInputSink {
+    fn write(&self, frame: Contribution, force: bool) -> bool {
+        /* 普通发送（包括 D 的零块 force）一律走第一可用槽真实写入；
+         * 只有 stop 的 release 才使用“只释放自己最后槽”的语义。 */
+        send_vibration(frame.left, frame.right, force)
+    }
+
+    fn release(&self) -> bool {
+        send_vibration_force_zero()
     }
 }
 
+/// 生产共享仲裁包装 (Mutex + XInput sink)。
+///
+/// 锁覆盖: epoch/stopped 校验 → 贡献记录 → max 合成 → 发送决策 → sink.write。
+/// 锁内不做 DSP / 日志 / join；守卫闭包只能是原子读，禁止再拿其它锁。
+pub struct OutputArbiter {
+    state: Mutex<OutputState>,
+    sink: Box<dyn OutputSink>,
+    /// 上次观察到的外部直写代次；变化即清空上层 `last_sent`（单一缓存协调）。
+    external_generation: std::sync::atomic::AtomicU64,
+}
+
+impl OutputArbiter {
+    pub fn new(sink: Box<dyn OutputSink>) -> Self {
+        Self {
+            state: Mutex::new(OutputState::new()),
+            sink,
+            external_generation: std::sync::atomic::AtomicU64::new(xinput_external_generation()),
+        }
+    }
+
+    /// 生产用: 第一可用 XInput 槽。
+    pub fn production() -> Self {
+        Self::new(Box::new(XInputSink))
+    }
+
+    /// 测试注入: 替换 sink（必须在起线程前调用）。
+    pub fn set_sink(&mut self, sink: Box<dyn OutputSink>) {
+        self.sink = sink;
+    }
+
+    fn sync_external_write(&self, state: &mut OutputState) {
+        let generation = xinput_external_generation();
+        if self.external_generation.swap(generation, Ordering::AcqRel) != generation {
+            state.forget_last_sent();
+        }
+    }
+
+    pub fn audio_epoch(&self) -> Epoch {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).current_audio_epoch()
+    }
+
+    pub fn game_epoch(&self) -> Epoch {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).current_game_epoch()
+    }
+
+    /// 永久停止: 标记 stopped + 双 epoch 前移 + 经注入 sink 强写零。
+    pub fn stop(&self) {
+        let now = now_ms_u64();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_external_write(&mut state);
+        state.stop_and_flush(now, &*self.sink);
+    }
+
+    /// 音频边界: 同锁推进 epoch、清 audio 并立即 dispatch 新 max；不碰 game/stopped。
+    pub fn invalidate_audio(&self) -> Epoch {
+        let now = now_ms_u64();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_external_write(&mut state);
+        state.invalidate_audio(now, DEFAULT_REFRESH_MS, &*self.sink)
+    }
+
+    /// 条件音频边界: 只有“提交批次 epoch 仍是当前 + config token 稳定”才清理。
+    /// 设备错误/白名单拦截来自旧批次时返回 None，绝不误清新配置的音频。
+    pub fn invalidate_audio_checked(
+        &self,
+        epoch: Epoch,
+        guard: &dyn Fn() -> bool,
+    ) -> Option<Epoch> {
+        let now = now_ms_u64();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_external_write(&mut state);
+        if !guard() || epoch != state.current_audio_epoch() {
+            return None;
+        }
+        Some(state.invalidate_audio(now, DEFAULT_REFRESH_MS, &*self.sink))
+    }
+
+    /// 游戏边界: 同锁推进 epoch、清 game 并立即 dispatch 新 max；不碰 audio/stopped。
+    pub fn invalidate_game(&self) -> Epoch {
+        let now = now_ms_u64();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_external_write(&mut state);
+        state.invalidate_game(now, DEFAULT_REFRESH_MS, &*self.sink)
+    }
+
+    /// 音频提交（带配置令牌守卫）。守卫在锁内执行，只允许原子读。
+    pub fn submit_audio_checked(
+        &self,
+        epoch: Epoch,
+        value: Contribution,
+        force: bool,
+        guard: &dyn Fn() -> bool,
+    ) -> SubmitOutcome {
+        self.submit_audio_checked_display(epoch, value, force, guard, None)
+    }
+
+    /// 音频提交 + 显示原子量同锁更新。
+    ///
+    /// `display` 只在 epoch/token 守卫通过后写入（Sent 或策略 Suppressed 都更新），
+    /// 被拒绝/停止的旧批次绝不污染显示值；GUI/ABC 消费者不会看到已作废批次。
+    pub fn submit_audio_checked_display(
+        &self,
+        epoch: Epoch,
+        value: Contribution,
+        force: bool,
+        guard: &dyn Fn() -> bool,
+        display: Option<(&AtomicU16, &AtomicU16)>,
+    ) -> SubmitOutcome {
+        let now = now_ms_u64();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_external_write(&mut state);
+        if !guard() {
+            return SubmitOutcome::RejectedEpoch;
+        }
+        let outcome = state.submit_audio(epoch, value, force, now, DEFAULT_REFRESH_MS, &*self.sink);
+        if matches!(outcome, SubmitOutcome::Sent | SubmitOutcome::Suppressed) {
+            if let Some((l, r)) = display {
+                l.store(value.left, Ordering::Relaxed);
+                r.store(value.right, Ordering::Relaxed);
+            }
+        }
+        outcome
+    }
+
+    /// 游戏提交（带配置令牌守卫 + D/ABC 抑制策略）。守卫在锁内执行。
+    pub fn submit_game_checked(
+        &self,
+        epoch: Epoch,
+        value: Contribution,
+        force: bool,
+        suppress_unchanged: &dyn Fn() -> bool,
+        guard: &dyn Fn() -> bool,
+    ) -> SubmitOutcome {
+        let now = now_ms_u64();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_external_write(&mut state);
+        if !guard() {
+            return SubmitOutcome::RejectedEpoch;
+        }
+        state.submit_game(
+            epoch,
+            value,
+            force,
+            suppress_unchanged(),
+            now,
+            DEFAULT_REFRESH_MS,
+            &*self.sink,
+        )
+    }
+
+    /// 只读快照: (audio_epoch, game_epoch, stopped, audio, game, last_sent)
+    pub fn snapshot(&self) -> (Epoch, Epoch, bool, Contribution, Contribution, Option<Contribution>) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            state.audio_epoch,
+            state.game_epoch,
+            state.stopped,
+            state.audio,
+            state.game,
+            state.last_sent,
+        )
+    }
+
+    /// 音频 idle 发布（不 bump epoch、不清 game）: 普通空包每 tick 调用也只会被去重。
+    pub fn publish_audio_idle(&self) {
+        let now = now_ms_u64();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_external_write(&mut state);
+        let epoch = state.current_audio_epoch();
+        let _ = state.submit_audio(epoch, Contribution::ZERO, false, now, DEFAULT_REFRESH_MS, &*self.sink);
+    }
+}
+
+/// 供 `audio_haptics` 在外部自检/手柄测试直写后显式作废低层缓存。
+pub(crate) fn invalidate_output_cache() {
+    invalidate_xinput_write_cache();
+}
+
 /// ★v24.41: 退出路径的马达归零 —— 仅当"我们自己是最后写方且写的是非零值"时才写。
-/// 平时不要用 (会破坏"不抢别人的手柄"语义)。
-pub(super) fn send_vibration_force_zero() {
+/// 平时不要用 (会破坏"不抢别人的手柄"语义)。返回是否真的写入。
+pub(super) fn send_vibration_force_zero() -> bool {
     let last = LAST_XINPUT_WRITE.load(Ordering::Relaxed);
     if last == u64::MAX {
-        return; /* 本进程从未写过马达: 不碰别人的输出 */
+        return false; /* 本进程从未写过马达: 不碰别人的输出 */
     }
     let slot = (last >> 32) as u32;
     let l = ((last >> 16) & 0xFFFF) as u16;
     let r = (last & 0xFFFF) as u16;
     if l == 0 && r == 0 {
-        return; /* 上次已是全零: 无需补写 */
+        return false; /* 上次已是全零: 无需补写 */
     }
     let mut st = XINPUT_STATE::default();
     if unsafe { crate::xinput::xinput_get_state(slot, &mut st) } == 0 {
@@ -451,10 +644,16 @@ pub(super) fn send_vibration_force_zero() {
             wRightMotorSpeed: 0,
         };
         unsafe {
-            let _ = crate::xinput::xinput_set_state(slot, &vib);
+            /* 只有写成功才清“最后写入”记录；失败保留原记录供再次 stop 重试。 */
+            if crate::xinput::xinput_set_state(slot, &vib) == 0 {
+                LAST_XINPUT_WRITE.store(u64::MAX, Ordering::Relaxed);
+                LAST_XINPUT_WRITE_AT.store(0, Ordering::Relaxed);
+                return true;
+            }
         }
-        LAST_XINPUT_WRITE.store(u64::MAX, Ordering::Relaxed);
+        return false;
     }
+    false
 }
 
 /* ---------------- 进程存活 ---------------- */

@@ -93,7 +93,12 @@ impl ConfigStore {
     ) -> Result<R> {
         let ret = {
             let mut c = util::write_guard(&self.lock);
-            f(&mut c)
+            let before_audio = c.audio_haptics.clone();
+            let ret = f(&mut c);
+            if c.audio_haptics != before_audio {
+                c.audio_haptics.capture_active_mode();
+            }
+            ret
         };
         match level {
             Commit::Memory => Ok(ret),
@@ -117,11 +122,20 @@ impl ConfigStore {
         }
     }
 
+    pub(crate) fn mark_cfg_dirty(&self) {
+        util::write_guard(&self.cfg_deb).mark();
+    }
+
     /// 高频路径：只改内存并对配置文件打脏标 (调度线程静默 1 秒后落盘)。
     pub(crate) fn update_config_debounced<R>(&self, f: impl FnOnce(&mut AppConfig) -> R) -> R {
         let ret = {
             let mut c = util::write_guard(&self.lock);
-            f(&mut c)
+            let before_audio = c.audio_haptics.clone();
+            let ret = f(&mut c);
+            if c.audio_haptics != before_audio {
+                c.audio_haptics.capture_active_mode();
+            }
+            ret
         };
         util::write_guard(&self.cfg_deb).mark();
         ret
@@ -139,7 +153,7 @@ impl ConfigStore {
 
     /// 立即写 Config.toml (+ 路线震动文件，`save_to_file` 既有语义)。
     pub(crate) fn save_all_now(&self) -> Result<()> {
-        let _g = util::read_guard(&self.save_lock);
+        let _g = util::write_guard(&self.save_lock);
         let c = util::read_guard(&self.lock);
         c.save_to_file(&self.path)?;
         util::write_guard(&self.cfg_deb).dirty = false;
@@ -149,7 +163,7 @@ impl ConfigStore {
 
     /// 立即只写路线震动文件 (Vibration.toml / Vibration-ACT.toml)。
     pub(crate) fn save_vib_now(&self) -> Result<()> {
-        let _g = util::read_guard(&self.save_lock);
+        let _g = util::write_guard(&self.save_lock);
         let c = util::read_guard(&self.lock);
         c.save_vibration_to_file(AppConfig::vibration_path_for(&self.path))?;
         util::write_guard(&self.vib_deb).dirty = false;
@@ -158,7 +172,7 @@ impl ConfigStore {
 
     /// 立即只写 Config.toml (设置弹窗保存路径专用，见 [`Commit::SaveConfigOnly`])。
     pub(crate) fn save_config_only_now(&self) -> Result<()> {
-        let _g = util::read_guard(&self.save_lock);
+        let _g = util::write_guard(&self.save_lock);
         let c = util::read_guard(&self.lock);
         c.save_config_only(&self.path)?;
         util::write_guard(&self.cfg_deb).dirty = false;

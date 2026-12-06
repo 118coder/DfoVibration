@@ -7,9 +7,49 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use super::BackendService;
 use crate::state::audio_state::{
-    AudioHapState, AudioTelemetry, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C,
+    AudioHapState, AudioTelemetry, AUDIO_ALGO_D,
 };
 use crate::ui_api::Commit;
+
+/// 只有显式选择内置/首次访问模式才读默认表，恢复已有槽不经过这里。
+fn builtin_audio_entry(p: &crate::audio_haptics::mapping::Preset) -> crate::config::AudioPresetConfig {
+    let d_profile_id = crate::audio_haptics::mapping::xbox_profile_id_for_name(p.name).map(str::to_owned);
+    crate::config::AudioPresetConfig {
+        name: p.name.to_owned(),
+        user_modified: false,
+        schema_version: 1,
+        master_gain_pct: p.master_gain_pct,
+        low_gain_pct: p.low_gain_pct,
+        high_gain_pct: p.high_gain_pct,
+        punch_pct: p.punch_pct,
+        mask_threshold: p.mask_threshold,
+        adaptive_threshold: p.adaptive_threshold,
+        auto_profile: p.auto_profile,
+        music_mask_pct: p.music_mask_pct,
+        quiet_mask: p.quiet_mask,
+        rhythm_pct: p.rhythm_pct,
+        texture_pct: p.texture_pct,
+        attack_pct: p.attack_pct,
+        release_pct: p.release_pct,
+        dead_zone_pct: p.dead_zone_pct,
+        map_max: p.map_max,
+        dual_motor: p.dual_motor,
+        vocal_only: p.vocal_only,
+        bass_high_hz: p.bass_high_hz,
+        vocal_low_hz: p.vocal_low_hz,
+        vocal_high_hz: p.vocal_high_hz,
+        d_profile_revision: if d_profile_id.is_some() { 1 } else { 0 },
+        d_profile_id,
+        ..Default::default()
+    }
+}
+
+fn initialize_audio_mode(a: &mut crate::config::AudioHapticsConfig, mode: u8) {
+    let p = &crate::audio_haptics::mapping::presets_for_mode(mode)[0];
+    let entry = a.presets.iter().find(|entry| entry.name == p.name).cloned()
+        .unwrap_or_else(|| builtin_audio_entry(p));
+    entry.apply_to(a);
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 // AudioHapState 只读遥测访问器 (锁中毒容错；绝不在热路径使用 —— 仅 UI/快照)
@@ -81,38 +121,51 @@ impl BackendService {
     /// 音频参数改动统一入口：改 `config.audio_haptics` → `apply_config` 镜像 →
     /// 配置文件去抖落盘 (单一写路径；高频滑杆安全，锁内只有原子写)。
     pub fn update_audio_config<R>(&self, f: impl FnOnce(&mut crate::config::AudioHapticsConfig) -> R) -> R {
-        let ret = self.cfg.update_config_debounced(|c| f(&mut c.audio_haptics));
-        self.cfg
-            .with_config(|c| self.app.audio_hap.apply_config(&c.audio_haptics));
-        ret
+        self.cfg.update_config_debounced(|c| {
+            let ret = f(&mut c.audio_haptics);
+            c.audio_haptics.capture_active_mode();
+            // 与配置写入共用同一个锁，不能发布被另一 writer 超越的旧快照。
+            self.app.audio_hap.apply_config(&c.audio_haptics);
+            ret
+        })
     }
 
-    /// A/B/C 算法选择的唯一写入口：同步 `smart_enabled` + `audio_algorithm_mode`
-    /// 双字段（A = false/"a"，B = true/"b"，C = true/"c"），避免两个字段各写一半
+    /// A/B/C/D 算法选择的唯一写入口：同步 `smart_enabled` + `audio_algorithm_mode`
+    /// 双字段（A = false/"a"，B = true/"b"，C = true/"c"，D = true/"d"），避免两个字段各写一半
     /// 导致界面显示与引擎实际模式不一致。
     pub fn set_audio_algorithm_mode(&self, mode: u8) {
-        let (smart, tag) = match mode {
-            AUDIO_ALGO_A => (false, "a"),
-            AUDIO_ALGO_B => (true, "b"),
-            AUDIO_ALGO_C => (true, "c"),
-            _ => return,
-        };
-        self.update_audio_config(|cfg| {
-            cfg.smart_enabled = smart;
-            cfg.audio_algorithm_mode = Some(tag.to_string());
-        });
+        let changed = self.cfg.update_config(&self.app, Commit::Memory, |c| {
+            let changed = c.audio_haptics.switch_mode(mode, initialize_audio_mode);
+            if changed {
+                self.app.audio_hap.apply_config(&c.audio_haptics);
+            }
+            changed
+        }).unwrap_or(false);
+        if changed {
+            // 先置脏，写盘失败仍有调度线程/退出兜底；同模式无任何副作用。
+            self.cfg.mark_cfg_dirty();
+            if let Err(e) = self.cfg.save_config_only_now() {
+                crate::vibration::vib_error(&format!("[AUDIO] 模式记忆保存失败: {e}"));
+            }
+        }
     }
 
     /// 应用校准建议 (旧 audio_page.rs:412-417 语义：写 mask_threshold + 落盘)。
     pub fn audio_apply_calib(&self) -> anyhow::Result<u32> {
-        let v = self.app.audio_hap.calib_result.load(Relaxed);
-        if v == 0 {
-            return Ok(0);
+        let value = self.cfg.update_config(&self.app, Commit::Memory, |c| {
+            let a = &mut c.audio_haptics;
+            let value = self.app.audio_hap.calib_result.swap(0, Relaxed);
+            if value == 0 || a.resolved_mode() == AUDIO_ALGO_D { return 0; }
+            a.mask_threshold = value;
+            a.capture_active_mode();
+            self.app.audio_hap.apply_config(a);
+            value
+        })?;
+        if value != 0 {
+            self.cfg.mark_cfg_dirty();
+            self.cfg.save_config_only_now()?;
         }
-        self.update_audio_config(|a| a.mask_threshold = v);
-        self.cfg.save_all_now()?;
-        self.app.audio_hap.calib_result.store(0, Relaxed);
-        Ok(v)
+        Ok(value)
     }
 
     // ── 音频专属白名单 (与连发 process_whitelist 独立) ───────────────────
@@ -175,34 +228,6 @@ impl BackendService {
 
     // ── 音频预设 ────────────────────────────────────────────────────────
 
-    /// `AudioHapticsConfig` → 预设快照 (引擎参数逐项拷贝，与归档 webui 构造语义一致)。
-    fn preset_from_audio(a: &crate::config::AudioHapticsConfig, name: &str) -> crate::config::AudioPresetConfig {
-        crate::config::AudioPresetConfig {
-            name: name.to_string(),
-            user_modified: true,
-            master_gain_pct: a.master_gain_pct,
-            low_gain_pct: a.low_gain_pct,
-            high_gain_pct: a.high_gain_pct,
-            punch_pct: a.punch_pct,
-            mask_threshold: a.mask_threshold,
-            adaptive_threshold: a.adaptive_threshold,
-            auto_profile: a.auto_profile,
-            music_mask_pct: a.music_mask_pct,
-            quiet_mask: a.quiet_mask,
-            rhythm_pct: a.rhythm_pct,
-            texture_pct: a.texture_pct,
-            attack_pct: a.attack_pct,
-            release_pct: a.release_pct,
-            dead_zone_pct: a.dead_zone_pct,
-            map_max: a.map_max,
-            dual_motor: a.dual_motor,
-            vocal_only: a.vocal_only,
-            bass_high_hz: a.bass_high_hz,
-            vocal_low_hz: a.vocal_low_hz,
-            vocal_high_hz: a.vocal_high_hz,
-        }
-    }
-
     /// 应用自定义音频预设 (index 指向 config.audio_haptics.presets；逐项写回)。
     pub fn apply_audio_preset(&self, index: usize) -> anyhow::Result<bool> {
         let preset = self.cfg.with_config(|c| {
@@ -212,36 +237,15 @@ impl BackendService {
                 .map(|p| p.clone())
         });
         let Some(p) = preset else { return Ok(false) };
-        self.update_audio_config(|a| {
-            a.master_gain_pct = p.master_gain_pct;
-            a.low_gain_pct = p.low_gain_pct;
-            a.high_gain_pct = p.high_gain_pct;
-            a.punch_pct = p.punch_pct;
-            a.mask_threshold = p.mask_threshold;
-            a.adaptive_threshold = p.adaptive_threshold;
-            a.auto_profile = p.auto_profile;
-            a.music_mask_pct = p.music_mask_pct;
-            a.quiet_mask = p.quiet_mask;
-            a.rhythm_pct = p.rhythm_pct;
-            a.texture_pct = p.texture_pct;
-            a.attack_pct = p.attack_pct;
-            a.release_pct = p.release_pct;
-            a.dead_zone_pct = p.dead_zone_pct;
-            a.map_max = p.map_max;
-            a.dual_motor = p.dual_motor;
-            a.vocal_only = p.vocal_only;
-            a.bass_high_hz = p.bass_high_hz;
-            a.vocal_low_hz = p.vocal_low_hz;
-            a.vocal_high_hz = p.vocal_high_hz;
-        });
-        self.cfg.save_all_now()?;
+        self.apply_audio_preset_entry(&p)?;
         Ok(true)
     }
 
     /// 当前参数存为自定义预设 (同名覆盖；只拷引擎参数子集，不嵌套)。
     pub fn save_audio_preset(&self, name: &str) -> anyhow::Result<()> {
         self.cfg.update_config(&self.app, Commit::Save, |c| {
-            let snapshot = Self::preset_from_audio(&c.audio_haptics, name);
+            c.audio_haptics.capture_active_mode();
+            let snapshot = crate::config::AudioPresetConfig::from_audio(&c.audio_haptics, name);
             match c
                 .audio_haptics
                 .presets
@@ -270,6 +274,17 @@ impl BackendService {
     /// 内置预设表 (audio_haptics::mapping::PRESETS 静态切片; 顺序即 UI 展示顺序)。
     pub fn audio_builtin_presets(&self) -> &'static [crate::audio_haptics::mapping::Preset] {
         crate::audio_haptics::mapping::PRESETS
+    }
+
+    /// 当前内置档是否已调过参数；旧别名只参与查表，不改配置名称。
+    /// 同名用户条目优先，不把用户预设误判为内置调校。
+    pub fn audio_builtin_preset_adjusted(a: &crate::config::AudioHapticsConfig) -> bool {
+        if a.presets.iter().any(|p| p.name == a.preset) { return false; }
+        let Some(p) = crate::audio_haptics::mapping::preset_by_name(&a.preset) else { return false; };
+        let expected = builtin_audio_entry(p);
+        let mut actual = crate::config::AudioPresetConfig::from_audio(a, p.name);
+        actual.user_modified = false;
+        actual != expected
     }
 
     /// 按名查内置预设。
@@ -309,30 +324,7 @@ impl BackendService {
         let entry = match custom {
             Some(e) => e,
             None => match self.audio_preset_by_name(name) {
-                Some(p) => crate::config::AudioPresetConfig {
-                    name: p.name.to_string(),
-                    user_modified: false,
-                    master_gain_pct: p.master_gain_pct,
-                    low_gain_pct: p.low_gain_pct,
-                    high_gain_pct: p.high_gain_pct,
-                    punch_pct: p.punch_pct,
-                    mask_threshold: p.mask_threshold,
-                    adaptive_threshold: p.adaptive_threshold,
-                    auto_profile: p.auto_profile,
-                    music_mask_pct: p.music_mask_pct,
-                    quiet_mask: p.quiet_mask,
-                    rhythm_pct: p.rhythm_pct,
-                    texture_pct: p.texture_pct,
-                    attack_pct: p.attack_pct,
-                    release_pct: p.release_pct,
-                    dead_zone_pct: p.dead_zone_pct,
-                    map_max: p.map_max,
-                    dual_motor: p.dual_motor,
-                    vocal_only: p.vocal_only,
-                    bass_high_hz: p.bass_high_hz,
-                    vocal_low_hz: p.vocal_low_hz,
-                    vocal_high_hz: p.vocal_high_hz,
-                },
+                Some(p) => builtin_audio_entry(p),
                 None => return Ok(false),
             },
         };
@@ -346,30 +338,118 @@ impl BackendService {
         &self,
         e: &crate::config::AudioPresetConfig,
     ) -> anyhow::Result<()> {
-        self.update_audio_config(|a| {
-            a.preset = e.name.clone();
-            a.master_gain_pct = e.master_gain_pct;
-            a.low_gain_pct = e.low_gain_pct;
-            a.high_gain_pct = e.high_gain_pct;
-            a.punch_pct = e.punch_pct;
-            a.mask_threshold = e.mask_threshold;
-            a.adaptive_threshold = e.adaptive_threshold;
-            a.auto_profile = e.auto_profile;
-            a.music_mask_pct = e.music_mask_pct;
-            a.quiet_mask = e.quiet_mask;
-            a.rhythm_pct = e.rhythm_pct;
-            a.texture_pct = e.texture_pct;
-            a.attack_pct = e.attack_pct;
-            a.release_pct = e.release_pct;
-            a.dead_zone_pct = e.dead_zone_pct;
-            a.map_max = e.map_max;
-            a.dual_motor = e.dual_motor;
-            a.vocal_only = e.vocal_only;
-            a.bass_high_hz = e.bass_high_hz;
-            a.vocal_low_hz = e.vocal_low_hz;
-            a.vocal_high_hz = e.vocal_high_hz;
-        });
+        self.update_audio_config(|a| e.apply_to(a));
         self.cfg.save_all_now()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use crate::config::{AppConfig, AudioModeSnapshot};
+    use std::sync::{Arc, RwLock};
+
+    // 不起保存线程，测试退出即可完整释放临时目录。
+    fn backend(tag: &str) -> (BackendService, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("audio_backend_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Config.toml");
+        let config = AppConfig::default();
+        let app = Arc::new(crate::state::AppState::new(config.clone()).unwrap());
+        let b = BackendService {
+            cfg: Arc::new(super::super::config_store::ConfigStore::new(config, &path)),
+            app,
+            update: crate::update::UpdateManager::new(),
+            events: RwLock::new(Default::default()),
+            started_at: std::time::Instant::now(),
+        };
+        (b, path)
+    }
+
+    #[test]
+    fn backend_mode_first_visit_noop_and_exact_restore() {
+        let (b, path) = backend("switch");
+        let token = b.app.audio_hap.audio_config_token();
+        b.set_audio_algorithm_mode(0);
+        assert_eq!(b.app.audio_hap.audio_config_token(), token);
+        assert!(!b.cfg.any_dirty());
+        assert!(!path.exists());
+        b.update_audio_config(|a| { a.master_gain_pct = 109; a.c_upgrade_pct = 27; });
+        let original = b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics));
+        for mode in 1..=3 {
+            b.set_audio_algorithm_mode(mode);
+            b.with_config(|c| {
+                let p = &crate::audio_haptics::mapping::presets_for_mode(mode)[0];
+                assert_eq!(c.audio_haptics.preset, p.name);
+                assert_eq!(c.audio_haptics.master_gain_pct, p.master_gain_pct);
+                assert_eq!(c.audio_haptics.smart_strength_pct, 70);
+            });
+        }
+        b.update_audio_config(|a| { a.master_gain_pct = 93; a.smart_duration_pct = 24; });
+        b.save_audio_preset("我的 D").unwrap();
+        b.set_audio_algorithm_mode(0);
+        assert_eq!(b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics)), original);
+        b.set_audio_algorithm_mode(3);
+        b.apply_audio_preset_by_name("我的 D").unwrap();
+        let loaded = AppConfig::load_from_file(&path).unwrap();
+        assert_eq!(loaded.audio_haptics.master_gain_pct, 93);
+        assert_eq!(loaded.audio_haptics.smart_duration_pct, 24);
+        assert_eq!(loaded.audio_haptics.d_profile_id.as_deref(), Some("balanced"));
+        assert_eq!(loaded.audio_haptics.d_profile_revision, 1);
+        assert_eq!(loaded.audio_haptics.mode_snapshots.d.as_ref().unwrap().preset, "我的 D");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn first_visit_uses_same_name_custom_then_restores_its_snapshot() {
+        let (b, path) = backend("custom_first");
+        // 覆盖四个目标模式；先到 B，保证 A 也是未访问槽。
+        for mode in 0..=3 {
+            let mut a = crate::config::AudioHapticsConfig::default();
+            a.audio_algorithm_mode = Some(if mode == 0 { "b" } else { "a" }.into());
+            let builtin = &crate::audio_haptics::mapping::presets_for_mode(mode)[0];
+            let mut custom = builtin_audio_entry(builtin);
+            assert_eq!(custom.schema_version, 1);
+            custom.user_modified = true;
+            custom.master_gain_pct = 113;
+            custom.smart_strength_pct = 25;
+            custom.c_bgm_filter = false;
+            a.presets.push(custom.clone());
+            b.update_audio_config(|target| *target = a);
+            b.set_audio_algorithm_mode(mode);
+            let expected = b.with_config(|c| {
+                let current = &c.audio_haptics;
+                assert_eq!(current.preset, custom.name);
+                assert_eq!(current.master_gain_pct, 113);
+                assert_eq!(current.smart_strength_pct, 25);
+                assert!(!current.c_bgm_filter);
+                assert_eq!(current.presets[0], custom);
+                assert_eq!(current.mode_snapshots.get(mode).unwrap(), &AudioModeSnapshot::capture(current));
+                AudioModeSnapshot::capture(current)
+            });
+            let disk = AppConfig::load_from_file(&path).unwrap();
+            assert_eq!(AudioModeSnapshot::capture(&disk.audio_haptics), expected);
+            b.set_audio_algorithm_mode(if mode == 0 { 1 } else { 0 });
+            b.set_audio_algorithm_mode(mode);
+            assert_eq!(b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics)), expected);
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn calibration_updates_current_slot_and_d_rejects_it() {
+        let (b, path) = backend("calibration");
+        b.app.audio_hap.calib_result.store(377, Relaxed);
+        assert_eq!(b.audio_apply_calib().unwrap(), 377);
+        b.with_config(|c| assert_eq!(c.audio_haptics.mode_snapshots.a.as_ref().unwrap().mask_threshold, 377));
+        b.set_audio_algorithm_mode(3);
+        let before = b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics));
+        b.app.audio_hap.calib_result.store(999, Relaxed);
+        assert_eq!(b.audio_apply_calib().unwrap(), 0);
+        assert_eq!(b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics)), before);
+        b.set_audio_algorithm_mode(0);
+        assert_eq!(b.with_config(|c| c.audio_haptics.mask_threshold), 377);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

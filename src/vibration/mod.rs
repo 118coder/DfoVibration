@@ -31,6 +31,7 @@ use windows::Win32::System::Memory::{
 use crate::state::AppState;
 
 pub(crate) mod core;
+pub mod output;
 mod s1;
 mod s4;
 pub(crate) mod params;
@@ -270,6 +271,7 @@ pub fn run(state: Arc<AppState>) {
             let mut last_gate_state: Option<(bool, bool, bool)> = None;
             /* 路线诊断: 切换时记一行, 便于日志判读是哪条引擎在跑 */
             let mut last_route: Option<bool> = Some(legacy);
+            let mut d_output_deadline: Option<std::time::Instant> = None;
 
             loop {
                 if state.should_exit.load(Ordering::Relaxed) {
@@ -277,11 +279,19 @@ pub fn run(state: Arc<AppState>) {
                      * 那一帧发生; 若正在震动时收到退出, 不强制写就会把马达留在
                      * 旧档位 (手柄一直震到断电)。 */
                     state.audio_hap.self_check_until.store(0, Ordering::Relaxed);
+                    /* 永久停止: 双 epoch 前移 + 经注入 sink 强写零；之后拒绝任何非零。 */
+                    state.audio_hap.output_arbiter.stop();
                     state.audio_hap.set_idle(crate::state::AUDIO_STATUS_OFF);
                     state.vibration_out_l.store(0, Ordering::Relaxed);
                     state.vibration_out_r.store(0, Ordering::Relaxed);
-                    send_vibration_force_zero();
                     break;
+                }
+
+                let game_token = state.vibration_config_token();
+                let game_epoch = state.audio_hap.output_arbiter.game_epoch();
+                if !state.vibration_config_stable(game_token) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
                 }
 
                 /* ★v24.20 路线开关每轮刷新; 路线变化 → 重建目标引擎 */
@@ -334,12 +344,14 @@ pub fn run(state: Arc<AppState>) {
                 /* 暂停只控制连发/映射；游戏与音频震动各自按开关运行，仍 max 合流。
                  * 音频自检可临时放行音频通道，退出优先关闭所有贡献。 */
                 let (enabled, audio_on) = haptic_output_gates(&state);
+                /* 音频贡献只用于诊断日志；发送完全交给统一仲裁（不再读取快照 max）。 */
                 let (audio_l, audio_r) = if audio_on {
                     state.audio_hap.output()
                 } else {
                     (0u16, 0u16)
                 };
                 log_audio_contribution(audio_l, audio_r, enabled);
+                if !state.vibration_config_stable(game_token) { continue; }
                 /* 事件消费在游戏震动开关判断之前；日志分别记录两条通道的闸门。 */
                 let gate_abs = state.vibration_abs_freq_enabled.load(Ordering::Relaxed);
                 let gate_state = (enabled, audio_on, gate_abs);
@@ -508,8 +520,10 @@ pub fn run(state: Arc<AppState>) {
                         // 整引擎重置: 旧实现只清 left/right, hold/rhythm/评分脉冲等
                         // deadline 字段残留 (配合 u32 回绕会把震动卡死到下一轮 tick)
                         engine = RouteEngine::new(legacy);
-                        /* ★v24.51: DLL 断开时不要把音频震动一起踩零 —— 两条通道独立共存 */
-                        send_vibration(audio_l, audio_r);
+                        /* DLL 断开只清游戏贡献；音频贡献在仲裁中独立保留。 */
+                        let _ = submit_game_output(
+                            &state, game_epoch, game_token, 0, 0, false,
+                        );
                     }
                 } else {
                     state.vibration_connected.store(false, Ordering::Relaxed);
@@ -536,10 +550,7 @@ pub fn run(state: Arc<AppState>) {
                         let vl = (65535.0 * pct * motor_l).min(65535.0) as u16;
                         let vr = (65535.0 * pct * motor_r).min(65535.0) as u16;
                         /* ★v24.51: 评分测试通道同样与音频 max 合流, 不独占马达 */
-                        let (vl, vr) = (vl.max(audio_l), vr.max(audio_r));
-                        send_vibration(vl, vr);
-                        state.vibration_out_l.store(vl as u32, Ordering::Relaxed);
-                        state.vibration_out_r.store(vr as u32, Ordering::Relaxed);
+                        submit_game_output(&state, game_epoch, game_token, vl, vr, false);
                     } else {
                         if test_until != 0 {
                             state.vibration_test_until.store(0, Ordering::Relaxed);
@@ -589,10 +600,7 @@ pub fn run(state: Arc<AppState>) {
                                 (vl, vr)
                             };
                             /* ★v24.50 音频合流: max 取大 (评分脉冲 vs 音频震感) */
-                            let (vl, vr) = (vl.max(audio_l), vr.max(audio_r));
-                            send_vibration(vl, vr);
-                            state.vibration_out_l.store(vl as u32, Ordering::Relaxed);
-                            state.vibration_out_r.store(vr as u32, Ordering::Relaxed);
+                            submit_game_output(&state, game_epoch, game_token, vl, vr, false);
                             /* 评分事件实时输出 (rank_out, 供 L/R 进度条) */
                             for v in state.vibration_rank_out.iter() {
                                 v.store(0, Ordering::Relaxed);
@@ -660,10 +668,7 @@ pub fn run(state: Arc<AppState>) {
                                 (vl, vr)
                             };
                             /* ★v24.50 音频合流: max 取大 (移动步伐 vs 音频震感) */
-                            let (vl, vr) = (vl.max(audio_l), vr.max(audio_r));
-                            send_vibration(vl, vr);
-                            state.vibration_out_l.store(vl as u32, Ordering::Relaxed);
-                            state.vibration_out_r.store(vr as u32, Ordering::Relaxed);
+                            submit_game_output(&state, game_epoch, game_token, vl, vr, false);
                         } else {
                             let (l, r) = finalize_route(&mut engine, &params);
                             /* 输出平滑 (v22.3): 一阶低通抑制低频嗡嗡声 (快速连击/衰减尾音
@@ -677,21 +682,31 @@ pub fn run(state: Arc<AppState>) {
                             let vr = ((r as f32) * motor_r * rk).min(65535.0) as u16;
                             /* ★v24.50 音频合流: max 取大 (战斗 FONT 输出 vs 音频震感);
                              * 游戏开关关闭走独立音频出口，音频开关关闭时 audio_l/r 归零。 */
-                            let (vl, vr) = (vl.max(audio_l), vr.max(audio_r));
-                            send_vibration(vl, vr);
-                            state.vibration_out_l.store(vl as u32, Ordering::Relaxed);
-                            state.vibration_out_r.store(vr as u32, Ordering::Relaxed);
+                            submit_game_output(&state, game_epoch, game_token, vl, vr, false);
                         }
                     }
                 } else {
                     /* ★v24.50.1: 总开关关 = DLL 引擎通道归零; 音频模式独立续跑 */
-                    send_vibration(audio_l, audio_r);
+                    submit_game_output(&state, game_epoch, game_token, 0, 0, false);
                     engine.clear_output();
-                    state.vibration_out_l.store(audio_l as u32, Ordering::Relaxed);
-                    state.vibration_out_r.store(audio_r as u32, Ordering::Relaxed);
                 }
 
-                std::thread::sleep(std::time::Duration::from_millis(15));
+                // ★D 原版 Xbox 的纯音频出口按 8ms 刷新；游戏事件引擎保留原 15ms 步长。
+                if audio_on
+                    && !enabled
+                    && state.audio_hap.algorithm_mode.load(Ordering::Relaxed)
+                        == crate::state::audio_state::AUDIO_ALGO_D
+                {
+                    let now = std::time::Instant::now();
+                    let period = std::time::Duration::from_millis(8);
+                    let next = d_output_deadline.unwrap_or(now) + period;
+                    let next = if next <= now { now + period } else { next };
+                    d_output_deadline = Some(next);
+                    std::thread::sleep(next.saturating_duration_since(now));
+                } else {
+                    d_output_deadline = None;
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
             }
 
             if let Some(view) = shm_view {
@@ -706,6 +721,40 @@ pub fn run(state: Arc<AppState>) {
 
 /* ---------------- 路线相关的参数同步与出口小助手 ----------------
  * 两条引擎字段不同, 用 match 分别同步; 这里只做"逐字段搬运", 不含算法。 */
+
+/// 游戏出口唯一提交入口：未混音 game 贡献 + 游戏配置 token 锁内守卫。
+/// D 模式传 `suppress_unchanged=true`（贡献未变不补发）；ABC 传 false 保留 250ms 刷新。
+fn submit_game_output(
+    state: &AppState,
+    epoch: u64,
+    token: u64,
+    left: u16,
+    right: u16,
+    force: bool,
+) -> crate::vibration::output::SubmitOutcome {
+    let outcome = state.audio_hap.output_arbiter.submit_game_checked(
+        epoch,
+        crate::vibration::output::Contribution { left, right },
+        force,
+        /* suppress 策略也必须在锁内按当前 mode 取，不能用旧循环快照。 */
+        &|| {
+            state.audio_hap.algorithm_mode.load(Ordering::Relaxed)
+                == crate::state::audio_state::AUDIO_ALGO_D
+                && state.audio_hap.is_enabled()
+                && state.audio_hap.status.load(Ordering::Relaxed)
+                    == crate::state::audio_state::AUDIO_STATUS_RUNNING
+        },
+        /* 游戏配置 token 锁内实时检查。 */
+        &|| state.vibration_config_stable(token)
+            && !state.should_exit()
+            && ((left == 0 && right == 0) || state.vibration_enabled.load(Ordering::Relaxed)),
+    );
+    let (_, _, _, audio, game, _) = state.audio_hap.output_arbiter.snapshot();
+    let mixed = audio.max_with(game);
+    state.vibration_out_l.store(mixed.left as u32, Ordering::Relaxed);
+    state.vibration_out_r.store(mixed.right as u32, Ordering::Relaxed);
+    outcome
+}
 
 /// 生产输出门控：连发暂停不参与任何震动通道的判定。
 fn haptic_output_gates(state: &AppState) -> (bool, bool) {

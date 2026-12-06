@@ -386,8 +386,12 @@ mod tests {
             out_off = d_off.fuse(0.0, 0.0, bands, &p_off);
             out_on = d_on.fuse(0.0, 0.0, bands, &p_on);
         }
-        assert!(out_on.target_l < out_off.target_l * 0.7,
-                "BGM 门控应明显压低背景: on={} off={}", out_on.target_l, out_off.target_l);
+        // 直接比 duck 背景闪避因子（输出里还混了不受 duck 影响的 punch 冲击项，
+        // 用 target 比会把冲击的那部分算进来，引起误判）。
+        assert!(d_on.duck < d_off.duck * 0.7,
+                "BGM 门控应明显压低背景因子: on={} off={}", d_on.duck, d_off.duck);
+        assert!(out_on.target_l < out_off.target_l,
+                "BGM 门控应压低最终背景输出: on={} off={}", out_on.target_l, out_off.target_l);
         // 冲击仍在：瞬态瞬间两边都应有输出（punch 层不走 duck）。
         let spike = seven(30000.0);
         let hit_on = d_on.fuse(0.0, 0.0, spike, &p_on);

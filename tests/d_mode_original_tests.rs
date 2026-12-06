@@ -1,5 +1,5 @@
 //! 生产 DMode 包装层集成测试。
-//! 来源：E:/haptics_router_lab/scripts/d_mode_wrapper_tests.rs 的 8 项测试。
+//! 来源：外部实验室测试脚本 d_mode_wrapper_tests.rs 的 8 项测试。
 //! 直接使用 sorahk 公开类型；参数构造沿用 dsp.rs 的 preset_params 测试惯例。
 
 use sorahk::audio_haptics::d_mode::{DMode, XboxProfile, params_for_engine, profile_for_engine};

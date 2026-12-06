@@ -1,4 +1,4 @@
-//! 独立 Xbox 纯采样流水线；来源：HapticsRouter v2.5 整数相位重采样与 XboxChannel，2026-12-06。
+//! 独立 Xbox 纯采样流水线；来源：参考计算核心 v2.5 整数相位重采样与 XboxChannel，2026-12-06。
 //! runtime 每次捕获唤醒必须读完全部包再 finish_wake；每个完整块立即回调，不能只取最后值。
 
 use super::config::{Config, ConfigError};

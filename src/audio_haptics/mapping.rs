@@ -11,7 +11,7 @@
 //! 我们的采集链是归一化 f32 (-1..1)。引擎内部统一乘 XSCALE=32768 还原到 int16
 //! 尺度, 因此 xbox6 的已调参数可以 1:1 平移, 不做任何换算。
 //!
-//! ★2026-12-06: D 模式改回**原版独立 Xbox 算法**（HapticsRouter Xbox 页路线，
+//! ★2026-12-06: D 模式改回**独立 XBOX 音频算法**（参考计算核心的 XBOX 音频路线，
 //! `xbox_original`）。本文件的 `XBOX_PRESETS` 只服务该路线：首档「Xbox 均衡」
 //! = 原版核心默认参数，其余档为 Xbox 参数变体；D 不再走 B 的频带跟随 /
 //! multiband 增强层。A/B/C 的参数与预设表完全不受影响。
@@ -479,9 +479,9 @@ pub const CLASSIC_PRESETS: &[Preset] = &[
 
 /// ★D 模式 Xbox 原版预设（2026-12-06 架构修正）。
 ///
-/// D 模式走 **HapticsRouter 的独立 Xbox 原版算法**（Xbox 页 `xbox.*` 路线），
+/// D 模式走 **独立 XBOX 音频算法**（参考计算核心的 `xbox.*` 路线），
 /// 不是 B 模式的频带跟随增强层，也不再声称本表对应原版的
-/// lowpass / envelope / multiband —— 那三种是 HapticsRouter 的飞智系触觉模式，
+/// lowpass / envelope / multiband —— 那三种是飞智系触觉模式，
 /// 与 Xbox 原版路线无关；下面四档沿用旧 D 档名只是为了配置兼容。
 ///
 /// 参数策略（集成/wrapper 注意）：
@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(presets_for_mode(AUDIO_ALGO_A).len(), 6);
         assert_eq!(presets_for_mode(AUDIO_ALGO_B).len(), 3);
         assert_eq!(presets_for_mode(AUDIO_ALGO_C).len(), 3);
-        // ★D 模式用 Xbox 预设表（HapticsRouter xbox.* 维度重标定）
+        // ★D 模式用 Xbox 预设表（参考计算核心 xbox.* 维度重标定）
         assert_eq!(XBOX_PRESETS.len(), 7);
         assert!(xbox_preset_by_name("Xbox 冲击").is_some());
         assert!(xbox_preset_by_name("D 多频厚重").is_some());

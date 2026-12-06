@@ -37,7 +37,7 @@ pub fn audio_status_name(status: u8) -> &'static str {
 pub const AUDIO_ALGO_A: u8 = 0; // A 经典 (智能层旁路)
 pub const AUDIO_ALGO_B: u8 = 1; // B AI 智能 (SmartEnhancer)
 pub const AUDIO_ALGO_C: u8 = 2; // C 事件模式 (B 下一代: 多带事件 + BGM 筛选)
-/// ★D 模式 原版独立 Xbox 音频算法（HapticsRouter Xbox 页 `xbox.*` 路线；
+/// ★D 模式 独立 XBOX 音频算法（参考计算核心的 `xbox.*` 路线；
 /// 默认「Xbox 均衡」= 原版核心默认参数，其余档为 Xbox 参数变体；不走 B 增强层）。
 pub const AUDIO_ALGO_D: u8 = 3;
 

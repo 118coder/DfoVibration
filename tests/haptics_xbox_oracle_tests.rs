@@ -1,6 +1,6 @@
 //! Replay 3,350 original Xbox oracle calls against the real production crate.
 //!
-//! Source: oracle_xbox_074240_scenarios.tsv (observations of HapticsRouter v2.5,
+//! Source: oracle_xbox_074240_scenarios.tsv (observations of 参考计算核心 v2.5,
 //! function 0x140074240). Original target SHA-256:
 //! 2adde753203beebe0b200a2d8a2c392d2ec3a35a1c443892ef137b6c5b726d31.
 //! Fixture provenance and source digests are in fixtures/haptics_xbox_oracle.tsv.

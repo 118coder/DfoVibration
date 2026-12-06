@@ -1,4 +1,4 @@
-//! 独立 Xbox 配置与原版 .conf 导入；来源：XboxParams / HapticsRouter v2.5，2026-12-06。
+//! 独立 Xbox 配置与原版 .conf 导入；来源：XboxParams / 参考计算核心 v2.5，2026-12-06。
 //! 只解析字符串，不读写文件；外层原子保存到 HapticsXbox.toml，启动状态由 runtime 控制。
 
 use crate::audio_haptics::xbox_original::XboxParams;

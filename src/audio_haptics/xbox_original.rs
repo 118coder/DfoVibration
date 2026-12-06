@@ -1,4 +1,4 @@
-//! Xbox 音频震动原版算法（HapticsRouter v2.5）逐句直译。
+//! XBOX 音频计算核心；按参考机器码行为实现。
 //!
 //! 来源：`sub_140074240`（0x140074240–0x140074D32），
 //! 调用点 `sub_140057DE0+0x315F` / `+0x318B`（0x14005AF3F / 0x14005AF6B）。
@@ -64,7 +64,7 @@ pub struct XboxParams {
 }
 
 impl Default for XboxParams {
-    /// 取自 HapticsRouter v2.5 出厂 `default.conf` 的 `xbox.*` 段。
+    /// 默认参数；按参考计算核心行为设置，不声明为出厂配置。
     fn default() -> Self {
         Self {
             gain: 1.5,

@@ -1,4 +1,4 @@
-# 本次 HapticsRouter v2.5 Xbox 对照配置；程序打开后默认停止。
+# 本次参考机器码基准 v2.5 的 XBOX 音频对照配置；程序打开后默认停止。
 period_ms = 8
 motor_gain = 1.0
 vib_multiplier = 1.0

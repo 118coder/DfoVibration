@@ -1,5 +1,5 @@
 # haptics-xbox-oracle/v1; observation data only, no executable or decompiled source
-# target: HapticsRouter v2.5; sha256=2adde753203beebe0b200a2d8a2c392d2ec3a35a1c443892ef137b6c5b726d31; function_va=0x140074240
+# target: 参考计算核心 v2.5; sha256=2adde753203beebe0b200a2d8a2c392d2ec3a35a1c443892ef137b6c5b726d31; function_va=0x140074240
 # source_tsv: oracle_xbox_074240_scenarios.tsv; sha256=cd1720458fb3d8dd40c7f6e9d55d1027fbe10b338920b93e5b4b9f2a4f4060b9
 # initial_state_source: oracle_xbox_074240_scenarios.json; sha256=8e015121eed3e90dd8f62a39a93476f5db0bf6fb54f572211189aee0a9ec62fe
 # 15 cases; 3350 sequential calls; cfg=72 LE bytes; state=40 LE bytes

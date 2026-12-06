@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 use rustfft::{num_complex::Complex, FftPlanner};
 
 use super::c_mode::{self, CFrameInput, N_GROUPS as C_GROUPS};
-use super::d_mode::{self, DParams};
+use super::d_mode::{self, DParams, D_BANDS, D_BAND_TABLE};
 use super::mapping::{
     self, classify_content, map_value_gamma, smooth_signal, EngineParams, MODE_MUSIC, MODE_QUIET,
     MODE_VOCAL,
@@ -273,8 +273,11 @@ impl Analyzer {
         let c_on = p.algorithm_mode == AUDIO_ALGO_C;
         /* ★D 模式开关 (multiband 增强层; mode!=D 时零计算) */
         let d_on = p.algorithm_mode == AUDIO_ALGO_D;
-        /* D 层本帧五频带 RMS (int16 尺度); 仅 d_on 时填充 */
-        let mut d_bands = [0f32; NUM_BANDS];
+        /* ★D 层本帧 7 频带 RMS (int16 尺度); 仅 d_on 时填充。
+         * 按 HapticsRouter 真实 7 带 [low,high] 独立聚合（带 0/1、5/6 频率重叠 =
+         * 原设计的叠加强化层，故不能用互斥分桶）。逐 bin 归带，稳态下与逐样本
+         * biquad 带通数学等价（Parseval）。mode!=D 时完全跳过。 */
+        let mut d_bands = [0f32; D_BANDS];
         while self.buf.len() >= FFT_SIZE {
             let frame: Vec<f32> = self.buf.iter().take(FFT_SIZE).cloned().collect();
             // 总 RMS: 时域直接算 (不加重叠窗畸变, 与 xbox6 口径一致)
@@ -312,6 +315,15 @@ impl Analyzer {
                 if let Some(b) = band_of_bin(bin, self.rate, FFT_SIZE) {
                     disp_sq[b] += m2;
                 }
+                /* D 模式：按原版 7 带 [low,high] 独立聚合（含重叠强化带），
+                 * 每 bin 可落入多个带；仅 d_on 时做，A/B/C 零开销。 */
+                if d_on {
+                    for (bi, spec) in D_BAND_TABLE.iter().enumerate() {
+                        if freq >= spec[0] && freq < spec[1] {
+                            d_bands[bi] += m2;
+                        }
+                    }
+                }
             }
             self.bass_rms = bass_sq.sqrt() / RMS_NORM * XSCALE;
             self.high_rms = high_sq.sqrt() / RMS_NORM * XSCALE;
@@ -342,10 +354,10 @@ impl Analyzer {
                 });
             }
 
-            // 显示频带平滑 (旧口径 /256, 与 v24.59 频谱观感一致)
+            // D 模式 7 带 RMS (int16 尺度)，与显示频带口径一致（Parseval 修正）。
             if d_on {
-                for i in 0..NUM_BANDS {
-                    d_bands[i] = disp_sq[i].sqrt() / RMS_NORM * XSCALE;
+                for i in 0..D_BANDS {
+                    d_bands[i] = d_bands[i].sqrt() / RMS_NORM * XSCALE;
                 }
             }
 
@@ -577,9 +589,10 @@ impl Analyzer {
                 punch_pct: p.c_upgrade,
                 background_suppress_pct: p.c_sustain_suppress,
                 multiband: p.c_bgm_filter,
-                // dual_motor=false 的包络类预设（如「D 包络饱满」）启用固定频率正弦载波，
-                // 对应 HapticsRouter env_sine_hz（内置 34Hz，与 B 的微颤纹理同频）。
-                carrier_hz: if p.dual_motor { 0 } else { 34 },
+                // multiband=true → 用 exe 7 带表内各自的载波（65/72/78/96Hz，结构复刻）；
+                // multiband=false（=envelope 单带，如「D 包络饱满」）→ 用固定 env_sine_hz
+                // 34Hz 覆盖，对应原版 envelope 模式的单频载波（sub_140063550 case2）。
+                carrier_hz: if p.c_bgm_filter { 0 } else { 34 },
             };
             let dout = self.d_mode.fuse(tl, tr, d_bands, &dp);
             if dout.active {

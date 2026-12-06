@@ -791,10 +791,11 @@ fn finish_tick(
 
     // 校准结果 (引擎产出建议门槛; GUI 取走后写入滑条)
     if let Some(v) = out.calibrated {
-        ah.calib_result.store(v, Ordering::Relaxed);
-        crate::vibration::vib_log(&format!(
-            "[AUDIO] 屏蔽校准完成: 建议门槛 {v} (音频页可一键应用)"
-        ));
+        if ah.publish_calibration_result(v, config_token) {
+            crate::vibration::vib_log(&format!(
+                "[AUDIO] 屏蔽校准完成: 建议门槛 {v} (音频页可一键应用)"
+            ));
+        }
     }
 
     // 遥测 (GUI 读; 拿不到锁就跳过, 不阻塞引擎)

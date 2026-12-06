@@ -183,6 +183,10 @@ pub struct AudioHapState {
     // ── ★C/D 模式 参数镜像 ──
     /// 音频算法模式 (AUDIO_ALGO_A/B/C/D; 由 audio_algorithm_mode + smart_enabled 解析)
     pub algorithm_mode: AtomicU8,
+    /// 稳定 D 身份：0..6 对应七档，255 为未知/未迁移旧配置。
+    pub d_profile_id: AtomicU8,
+    /// 0 保留旧原生参数，1 为新版内置档。
+    pub d_profile_revision: AtomicU8,
     /// C 事件层增强 % 0..=100 (0 = 整层旁路 = 无损回 B)
     pub c_upgrade: AtomicU32,
     /// BGM 持续层抑制 % 0..=100 (MUSIC_LOCK 时生效)
@@ -248,6 +252,8 @@ impl Default for AudioHapState {
             smart_strength: AtomicU32::new(70),
             smart_duration: AtomicU32::new(70),
             algorithm_mode: AtomicU8::new(AUDIO_ALGO_A),
+            d_profile_id: AtomicU8::new(255),
+            d_profile_revision: AtomicU8::new(0),
             c_upgrade: AtomicU32::new(70),
             c_sustain_suppress: AtomicU32::new(90),
             c_bgm_filter: AtomicBool::new(true),
@@ -480,7 +486,13 @@ impl AudioHapState {
                 }
             }
         }
+        if self.algorithm_mode.load(rel) != mode || mode == AUDIO_ALGO_D {
+            self.calibrate_until.store(0, rel);
+            self.calib_result.store(0, rel);
+        }
         self.algorithm_mode.store(mode, rel);
+        self.d_profile_id.store(crate::config::audio_snapshot::d_profile_code(c.d_profile_id.as_deref()), rel);
+        self.d_profile_revision.store(c.d_profile_revision, rel);
         self.c_upgrade.store(c.c_upgrade_pct.clamp(0, 100), rel);
         self.c_sustain_suppress
             .store(c.c_sustain_suppress_pct.clamp(0, 100), rel);
@@ -529,9 +541,27 @@ impl AudioHapState {
         self.self_check_until.load(Ordering::Relaxed) > crate::vibration::now_ms_u64()
     }
 
+    /// 拒绝切模式/改配置前已在途的校准结果；与 apply_config 串行检查后写入。
+    pub fn publish_calibration_result(&self, value: u32, token: u64) -> bool {
+        let _writer = self.audio_config_write.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.audio_config_stable(token)
+            || self.algorithm_mode.load(Ordering::Relaxed) == AUDIO_ALGO_D
+        {
+            return false;
+        }
+        self.calib_result.store(value, Ordering::Relaxed);
+        true
+    }
+
     /// ★v24.60 自动屏蔽校准: 引擎在 3 秒内只记录背景噪声峰值,
     /// 结束后给出建议门槛 (写入 calib_result, 由 GUI 取走应用)。
     pub fn request_calibration(&self) {
+        let _writer = self.audio_config_write.lock().unwrap_or_else(|e| e.into_inner());
+        if self.algorithm_mode.load(Ordering::Relaxed) == AUDIO_ALGO_D {
+            self.calibrate_until.store(0, Ordering::Relaxed);
+            self.calib_result.store(0, Ordering::Relaxed);
+            return;
+        }
         let now = crate::vibration::now_ms_u64();
         self.calib_result.store(0, Ordering::Relaxed);
         self.calibrate_until
@@ -613,6 +643,34 @@ mod tests {
             until > now && until - now <= 3100,
             "校准窗口应为 3 秒: until={until} now={now}"
         );
+    }
+
+    #[test]
+    fn mode_switch_clears_calibration_and_rejects_late_results() {
+        let s = AudioHapState::default();
+        s.request_calibration();
+        let old = s.audio_config_token();
+        assert!(s.publish_calibration_result(333, old));
+        let mut c = AudioHapticsConfig::default();
+        c.audio_algorithm_mode = Some("b".into());
+        s.apply_config(&c);
+        assert_eq!(s.calibrate_until.load(Ordering::Relaxed), 0);
+        assert_eq!(s.calib_result.load(Ordering::Relaxed), 0);
+        assert!(!s.publish_calibration_result(444, old));
+        c.audio_algorithm_mode = Some("d".into());
+        c.d_profile_id = Some("crisp".into());
+        c.d_profile_revision = 1;
+        s.apply_config(&c);
+        s.request_calibration();
+        assert_eq!(s.calibrate_until.load(Ordering::Relaxed), 0);
+        assert!(!s.publish_calibration_result(555, s.audio_config_token()));
+        assert_eq!(s.d_profile_id.load(Ordering::Relaxed), 6);
+        assert_eq!(s.d_profile_revision.load(Ordering::Relaxed), 1);
+        // 身份不再依赖可调参数。
+        c.punch_pct = 8;
+        c.attack_pct = 6;
+        s.apply_config(&c);
+        assert_eq!(s.d_profile_id.load(Ordering::Relaxed), 6);
     }
 
     /// ★C 模式: apply_config 镜像 algorithm_mode/C 参数; 旧配置 (无 mode 字段)

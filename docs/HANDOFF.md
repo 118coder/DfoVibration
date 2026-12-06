@@ -1,13 +1,25 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
-## 2026-12-06：D 逐块输出修复（进行中，未交付新包）
+## 2026-12-07：D预设校准与ABCD模式记忆（验证中）
 
-- 复现依据：一次1152帧输入应发46260→46260→21331，旧D只返回最后21331；8类样本9000块仅交出3005次。
-- DMode/Analyzer已增加逐块callback；原版Xbox核心未改。音频与游戏共享发送仲裁的接线及生命周期检查正在完成。
-- 已运行基础wrapper9测试与新callback3测试，全部通过（包含重复计算的核心测试）。
-- 已跑8类同样本的D callback + 生产scale/DutyGuard/OutputState记录sink：384/1152两种分包共18000个双声道结果，数量/顺序/u16全等原版基准。证据：E:/haptics_router_lab/out/d_output_fix_guard_corrected/results.json。
-- 初次测试发现DutyGuard零起点前5秒误限幅，已用Option表示尚未触发并修复；失败记录保留在out/d_output_fix_first。
-- 此阶段尚未验证完整OutputArbiter、主程序线程/实际XInput及云端整包；不得据此交付或声称实机完全等价。
+- 保留当前均衡核心与逐块输出；D七档名称/说明改为直白手感表达，revision1六档重新校准。旧profile revision0保留旧数值，显示旧名alias不写回；用户明确点击新版内置才用新表。
+- 新增config/audio_snapshot.rs：ABCD各自快照（预设+20通用+5增强+D身份/版本），现有活动字段为权威；后端保存旧槽/恢复新槽一次完成，公共开关/白名单/音源不回滚。GUI所有自动套D均衡移除，切换后本帧不再使用旧快照写入。
+- D稳定ID与revision贯穿配置/运行态/EngineParams，自定义完整保存；首次模式与显式预设应用都遵守同名自定义优先。Lite仅新装默认B并落盘，旧配置保留推导模式。
+- 131组候选×25案例已实测，生产126参数+21倍率与定版JSON一致，新增8项校准测试在无依赖生产partial harness下全过，完整crate待云端。
+- 证据：E:/haptics_router_lab/out/d_presets_20261207/recommended_params.json、summary.csv、revision1_verification。Soft会压掉弱短音效；Full长尾是零PCM测试，不保证无包空闲时拖尾；Crisp不做BGM识别。
+- 全量/云端/最终产物状态将于本轮结束补齐。
+
+## 2026-12-06：D 逐块输出修复（测试分支，构建全绿）
+
+- 一次1152帧输入的生产记录sink完整收到46260→46260→21331，旧D只返回最后21331。DMode/Analyzer逐块callback经倍率、保护和统一仲裁即时发布，重复值/零块均保留；游戏线程只提交自身贡献，取消旧音频快照覆盖。
+- 音频/游戏独立epoch，配置写入串行，倍率有独立token；关闭、切源、模式切换、异常和退出不允许旧块复活。游戏在D音频关闭时继续正常保活。原版Xbox核心公式未改。
+- 云端run47665914424全成功，代码远程a1858daf7004ad71c6e2b9e31e3c320bd83ee39b（本地45c58133aaf8d62f3f47fd3b536bbf6492070492）。全量22套件1155 passed/0 failed/4 ignored/2 filtered，额外高压复跑5项通过；release opt-level=z的11项D输出集成测试全部通过。
+- release核心oracle3350/3350 u8精确一致，3349/3350全状态字节一致，剩余1帧smoothed差1 ULP。独立回放冒烟通过。
+- 最终源码本地edition2024/opt-level=z同样本复验：8类、72秒、384/1152分包共18000个双声道记录sink结果，数量/顺序/u16全等。证据：E:/haptics_router_lab/out/d_output_fix_final_z/results.json（SHA256 07e3dde24524e01a0b71b7180d11796da200c64507bf0aaab9b52502f8c76f80）。这是生产纯函数/回调/仲裁对照，不是硬件时序实测；云端集成另覆盖实际共享包装。
+- 测试包：E:\网页小工具\DfoVibration V3版本\CI测试包_D逐块输出修复_20261206\DfoVibration-Sorahk_R2.19.exe，10107392 B，SHA256 39448372c2f8b1f1a331ecc4b5758bc41b10b00e48f9c8442f0e42f511f05759。
+- 同目录Lite：DfoVibration-Lite_R2.19.exe，6909440 B，SHA256 eeea47a0c7d4f2245ec21f8eea434edad7cd5b9e1950b94f40e14af4b1afe28d。ZIP SHA256 f1fe4cd5a35705c497ef675374b54181d54406b5b72e09957a4548161771a771与GitHub digest一致；两个EXE均核对build-info的提交/大小/哈希，未启动真实硬件。
+- 初次本地测试发现DutyGuard零起点前5秒误限幅，已修复；首次云端Rust2024保留字gen编译失败已修复。失败记录保留。
+- 未合并主线/发正式Release。详细交接：E:\网页小工具\DfoVibration V3版本\交接_D模式逐块输出修复_20261206.md。实际WASAPI、XInput及手柄机械时序未做A/B，不宣称整个程序与原版完全等价。
 
 ## 2026-12-06：独立 Xbox 原版路线测试程序（测试分支，云端全绿）
 

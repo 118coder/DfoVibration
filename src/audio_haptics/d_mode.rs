@@ -45,6 +45,17 @@ pub enum XboxProfile {
 
 /// 按 `EngineParams` 的现有预设字段匹配变体。
 pub fn profile_for_engine(p: &EngineParams) -> XboxProfile {
+    match p.d_profile_id {
+        0 => return XboxProfile::Balanced,
+        1 => return XboxProfile::Impact,
+        2 => return XboxProfile::Sustain,
+        3 => return XboxProfile::Soft,
+        4 => return XboxProfile::Full,
+        5 => return XboxProfile::Heavy,
+        6 => return XboxProfile::Crisp,
+        _ => {}
+    }
+    // 只为尚未迁移的旧配置保留指纹解析。
     match (
         p.punch_pct,
         p.music_mask_pct,
@@ -69,6 +80,9 @@ pub fn profile_for_engine(p: &EngineParams) -> XboxProfile {
 /// 其余六档是用户允许的产品变体（非原版等价），由固定 `XboxParams` 常量给出，
 /// 不从旧 `mb.*`/载波参数推导；未命中指纹的旧通用预设回落原版均衡。
 pub fn params_for_engine(p: &EngineParams) -> XboxParams {
+    if p.d_profile_revision == 1 {
+        return calibrated_params(profile_for_engine(p));
+    }
     let d = XboxParams::default();
     match profile_for_engine(p) {
         XboxProfile::Balanced | XboxProfile::Custom => d,
@@ -120,6 +134,41 @@ pub fn params_for_engine(p: &EngineParams) -> XboxParams {
             release_ms: 12.0,
             background_protect: 0.30,
             ..d
+        },
+    }
+}
+
+/// 校准版仅在明确选择新版内置档时启用，旧配置 revision=0 保留原参数。
+/// 证据：d_presets_20261207，固定音频/脉冲样本下测量最终倍率后的输出。
+pub fn calibrated_params(profile: XboxProfile) -> XboxParams {
+    let d = XboxParams::default();
+    match profile {
+        XboxProfile::Balanced | XboxProfile::Custom => d,
+        XboxProfile::Impact => XboxParams {
+            gain: 1.8, gamma: 1.15, release_ms: 16.0,
+            kick: 230, kick_ms: 24.0, max_output: 240, ..d
+        },
+        XboxProfile::Sustain => XboxParams {
+            gain: 1.15, kick: 130, fatigue_protect: 0.8,
+            background_protect: 0.65, max_output: 185, ..d
+        },
+        XboxProfile::Soft => XboxParams {
+            gain: 1.1, output_gate: 20, attack_ms: 32.0, release_ms: 50.0,
+            kick: 0, transient_focus: 0.18, max_output: 150, ..d
+        },
+        XboxProfile::Full => XboxParams {
+            output_gate: 25, attack_ms: 6.0, release_ms: 120.0,
+            kick: 155, max_output: 215, ..d
+        },
+        XboxProfile::Heavy => XboxParams {
+            gain: 1.65, gamma: 1.15, release_ms: 40.0,
+            kick: 195, max_output: 210, ..d
+        },
+        XboxProfile::Crisp => XboxParams {
+            gain: 1.65, deadzone: 0.12, output_gate: 75, gamma: 1.4,
+            attack_ms: 2.0, release_ms: 8.0, kick_ms: 8.0,
+            adaptive_floor: 0.35, transient_focus: 0.55,
+            fatigue_protect: 0.45, background_protect: 0.65, max_output: 225, ..d
         },
     }
 }

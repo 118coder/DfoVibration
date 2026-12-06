@@ -119,12 +119,8 @@ fn main() -> Result<()> {
         }
     };
 
-    /* ★R2.19c 预设标签按模式迁移：A 经典还原六档原名，B/C 用三档新名。只改名字不动参数。 */
-    let mode = state::audio_state::resolve_algorithm_mode(
-        config.audio_haptics.audio_algorithm_mode.as_deref(),
-        config.audio_haptics.smart_enabled,
-    );
-    audio_haptics::mapping::migrate_preset_label(&mut config.audio_haptics.preset, mode);
+    // 旧配置只补模式记忆和稳定身份；精确数值及自定义名称保持原样。
+    config.audio_haptics.capture_active_mode();
 
     /* ★R2.14: 「仅用连发」(dfo_player=false) → 震动关闭并落盘 (原 SorahkGui::new 的启动修正
      * 移到装配处、AppState 构造前 —— 保证运行态镜像的就是修正后的配置)。 */

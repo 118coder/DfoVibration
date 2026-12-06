@@ -139,6 +139,11 @@ jobs:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: z
         run: cargo test --release --locked --test d_mode_output_tests -- --nocapture
 
+      - name: D 预设校准及四模式记忆回归
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+        run: cargo test --release --locked --test d_presets_calibration_tests --test audio_mode_memory_tests -- --nocapture
+
       - name: 独立 Xbox 无设备回放冒烟
         shell: pwsh
         run: |

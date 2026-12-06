@@ -49,7 +49,10 @@ impl SorahkGui {
         self.scope_row(ui, th, audio, tele, st);
 
         // ② A / B / C 智能模式（完整保留）
-        self.audio_smart_card(ui, th, audio, tele, enabled);
+        if self.audio_smart_card(ui, th, audio, tele, enabled) {
+            ui.ctx().request_repaint();
+            return; // 下一帧使用恢复后的模式参数，不让旧快照继续参与交互。
+        }
 
         // 校准建议条（引擎给出更合适的门槛时才出现）
         self.audio_calib_strip(ui, th, calib);

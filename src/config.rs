@@ -10,6 +10,9 @@ use std::{collections::HashMap, fs, path::Path, str::FromStr};
 
 use crate::i18n::Language;
 
+pub mod audio_snapshot;
+pub use audio_snapshot::{AudioModeSnapshot, AudioModeSnapshots};
+
 /// Device API preference for input handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 pub enum DeviceApiPreference {
@@ -1484,6 +1487,25 @@ pub struct AudioPresetConfig {
     pub vocal_low_hz: u32,
     #[serde(default = "default_ah_vocal_high")]
     pub vocal_high_hz: u32,
+    /// 模式增强设置随新版预设保存；schema 0 应用时保留当前增强设置。
+    #[serde(default = "default_ah_smart_strength")]
+    pub smart_strength_pct: u32,
+    #[serde(default = "default_ah_smart_duration")]
+    pub smart_duration_pct: u32,
+    #[serde(default = "default_ah_c_upgrade")]
+    pub c_upgrade_pct: u32,
+    #[serde(default = "default_ah_c_sustain")]
+    pub c_sustain_suppress_pct: u32,
+    #[serde(default = "default_ah_c_bgm_filter")]
+    pub c_bgm_filter: bool,
+    #[serde(default)]
+    pub d_profile_id: Option<String>,
+    /// 0 = 旧原生参数；1 = 用户显式选择新版内置档。
+    #[serde(default)]
+    pub d_profile_revision: u8,
+    /// 0 = 旧预设仅恢复通用参数；1 = 完整恢复增强参数与 D 身份。
+    #[serde(default)]
+    pub schema_version: u8,
 }
 
 fn default_true() -> bool {
@@ -1616,6 +1638,14 @@ pub struct AudioHapticsConfig {
     /// ★C 模式 BGM 筛选开关 (默认开): false = 只做事件增强, 不压背景。
     #[serde(default = "default_ah_c_bgm_filter")]
     pub c_bgm_filter: bool,
+    /// 稳定 D 档位身份，与可编辑参数和显示名称无关。
+    #[serde(default)]
+    pub d_profile_id: Option<String>,
+    #[serde(default)]
+    pub d_profile_revision: u8,
+    /// 只保存各模式手感；当前顶层参数始终是活跃模式的权威投影。
+    #[serde(default)]
+    pub mode_snapshots: AudioModeSnapshots,
 }
 
 impl Default for AudioHapticsConfig {
@@ -1661,6 +1691,9 @@ impl Default for AudioHapticsConfig {
             c_upgrade_pct: default_ah_c_upgrade(),
             c_sustain_suppress_pct: default_ah_c_sustain(),
             c_bgm_filter: default_ah_c_bgm_filter(),
+            d_profile_id: None,
+            d_profile_revision: 0,
+            mode_snapshots: AudioModeSnapshots::default(),
         }
     }
 }
@@ -2421,7 +2454,10 @@ impl AppConfig {
              # 全职业微调在 JobVibration.toml。\n\
              \n\
              ";
-        let body = toml::to_string_pretty(self)?;
+        // 保存任何入口都捕获活跃投影，过期槽不能覆盖刚调过的参数。
+        let mut snapshot = self.clone();
+        snapshot.audio_haptics.capture_active_mode();
+        let body = toml::to_string_pretty(&snapshot)?;
         write_atomic(path.as_ref(), &format!("{header}{body}"))?;
         Ok(())
     }

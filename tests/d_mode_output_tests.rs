@@ -78,6 +78,8 @@ fn preset_params(p: &Preset) -> EngineParams {
         smart_strength: 70,
         smart_duration: 70,
         algorithm_mode: AUDIO_ALGO_D,
+        d_profile_id: 0,
+        d_profile_revision: 1,
         c_upgrade: 70,
         c_sustain_suppress: 90,
         c_bgm_filter: true,

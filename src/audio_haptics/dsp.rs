@@ -188,7 +188,7 @@ pub struct Analyzer {
     /// 上一次 tick 是否为 D；切回 B/C 时清掉 D 的块状态。
     d_mode_active: bool,
     /// 当前 D 预设指纹；预设切换时重置 XboxChannel，避免旧状态跨预设。
-    d_profile: Option<d_mode::XboxProfile>,
+    d_profile: Option<(d_mode::XboxProfile, u8)>,
     /// 最近一帧左右平衡系数 (finish_tick 传入; C 事件路由用; 默认 1.0)
     pan_l: f32,
     pan_r: f32,
@@ -627,7 +627,7 @@ impl Analyzer {
         channels: usize,
         on_block: &mut F,
     ) -> FrameOut {
-        let profile = d_mode::profile_for_engine(p);
+        let profile = (d_mode::profile_for_engine(p), p.d_profile_revision);
         /* 从 B/C 切入 D，或 D→B→D，或 D 预设切换：清旧块/旧平滑。 */
         if !self.d_mode_active || self.d_profile != Some(profile) {
             self.d_mode.reset();
@@ -725,6 +725,8 @@ mod tests {
             smart_strength: 70,
             smart_duration: 70,
             algorithm_mode: 0, // A 经典 (既有测试语义零变化)
+            d_profile_id: 255,
+            d_profile_revision: 0,
             c_upgrade: 70,
             c_sustain_suppress: 90,
             c_bgm_filter: true,

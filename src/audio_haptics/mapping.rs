@@ -72,6 +72,10 @@ pub struct EngineParams {
     pub smart_duration: u32,
     /// ★C 模式 音频算法模式 (state::audio_state::AUDIO_ALGO_A/B/C)。
     pub algorithm_mode: u8,
+    /// D 稳定档位身份（0..6；255兼容旧配置），独立于显示名和可调倍率。
+    pub d_profile_id: u8,
+    /// 0保留旧调校；1使用校准后的内置档。
+    pub d_profile_revision: u8,
     /// ★C 模式 事件层增强 % (0..=100; 0 = 整层旁路 = 无损回 B)。
     pub c_upgrade: u32,
     /// ★C 模式 BGM 持续层抑制 % (0..=100; MUSIC_LOCK 时生效)。
@@ -109,6 +113,8 @@ impl EngineParams {
             smart_strength: ah.smart_strength.load(Relaxed),
             smart_duration: ah.smart_duration.load(Relaxed),
             algorithm_mode: ah.algorithm_mode.load(Relaxed),
+            d_profile_id: ah.d_profile_id.load(Relaxed),
+            d_profile_revision: ah.d_profile_revision.load(Relaxed),
             c_upgrade: ah.c_upgrade.load(Relaxed),
             c_sustain_suppress: ah.c_sustain_suppress.load(Relaxed),
             c_bgm_filter: ah.c_bgm_filter.load(Relaxed),
@@ -486,7 +492,7 @@ pub const CLASSIC_PRESETS: &[Preset] = &[
 ///   否则旧配置与 wrapper 的档位识别会断。
 pub const XBOX_PRESETS: &[Preset] = &[
     Preset {
-        name: "Xbox 均衡",
+        name: "XBOX 均衡自然",
         master_gain_pct: 100,  // 原版基础强度 1.00
         low_gain_pct: 100,
         high_gain_pct: 100,
@@ -509,11 +515,11 @@ pub const XBOX_PRESETS: &[Preset] = &[
         vocal_high_hz: 4200,
     },
     Preset {
-        name: "Xbox 冲击",
+        name: "XBOX 打击强劲",
         // Xbox 参数变体：更偏短促、手感更硬（不是原版 lowpass/envelope/multiband）。
         master_gain_pct: 100,
-        low_gain_pct: 120,
-        high_gain_pct: 110,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
         punch_pct: 135,        // 变体指纹（勿改）
         mask_threshold: 360,
         adaptive_threshold: true,
@@ -533,11 +539,11 @@ pub const XBOX_PRESETS: &[Preset] = &[
         vocal_high_hz: 4200,
     },
     Preset {
-        name: "Xbox 持久",
+        name: "XBOX 久玩轻松",
         // Xbox 参数变体：整体更轻、更平缓（不是原版算法模式）。
-        master_gain_pct: 70,
-        low_gain_pct: 90,
-        high_gain_pct: 85,
+        master_gain_pct: 75,
+        low_gain_pct: 100,
+        high_gain_pct: 95,
         punch_pct: 82,
         mask_threshold: 260,
         adaptive_threshold: true,
@@ -559,11 +565,11 @@ pub const XBOX_PRESETS: &[Preset] = &[
     /* ── 以下四档为 Xbox 参数变体；沿用旧 D 档名只为配置兼容（旧 Config.toml 能对上号），
      *    不代表原版 lowpass / envelope / multiband 语义。 ── */
     Preset {
-        name: "D 低通柔和",
+        name: "XBOX 轻柔舒缓",
         // Xbox 柔和变体：起振更柔、收尾更长，整体轻一些。
-        master_gain_pct: 72,
-        low_gain_pct: 110,
-        high_gain_pct: 55,
+        master_gain_pct: 65,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
         punch_pct: 70,
         mask_threshold: 320,
         adaptive_threshold: true,
@@ -583,9 +589,9 @@ pub const XBOX_PRESETS: &[Preset] = &[
         vocal_high_hz: 2800,
     },
     Preset {
-        name: "D 包络饱满",
+        name: "XBOX 余震绵长",
         // Xbox 饱满变体：起振更柔、余韵更长，震感更绵。
-        master_gain_pct: 88,
+        master_gain_pct: 90,
         low_gain_pct: 100,
         high_gain_pct: 95,
         punch_pct: 95,
@@ -607,11 +613,11 @@ pub const XBOX_PRESETS: &[Preset] = &[
         vocal_high_hz: 4200,
     },
     Preset {
-        name: "D 多频厚重",
+        name: "XBOX 厚重有力",
         // Xbox 厚重变体：整体更重、冲击更有分量。
         master_gain_pct: 95,
-        low_gain_pct: 135,
-        high_gain_pct: 100,
+        low_gain_pct: 115,
+        high_gain_pct: 80,
         punch_pct: 120,
         mask_threshold: 340,
         adaptive_threshold: true,
@@ -631,11 +637,11 @@ pub const XBOX_PRESETS: &[Preset] = &[
         vocal_high_hz: 4200,
     },
     Preset {
-        name: "D 干净利落",
+        name: "XBOX 音效清晰",
         // Xbox 干脆变体：起振快、收得干净，背景残留少。
-        master_gain_pct: 90,
+        master_gain_pct: 95,
         low_gain_pct: 100,
-        high_gain_pct: 105,
+        high_gain_pct: 100,
         punch_pct: 115,
         mask_threshold: 300,
         adaptive_threshold: true,
@@ -658,7 +664,24 @@ pub const XBOX_PRESETS: &[Preset] = &[
 
 /// 按名字取 Xbox 预设（D 模式用）。
 pub fn xbox_preset_by_name(name: &str) -> Option<&'static Preset> {
-    XBOX_PRESETS.iter().find(|p| p.name == name)
+    let id = xbox_profile_id_for_name(name)?;
+    let index = ["balanced", "impact", "sustain", "soft", "full", "heavy", "crisp"]
+        .iter().position(|&value| value == id)?;
+    XBOX_PRESETS.get(index)
+}
+
+/// 稳定身份与新旧显示名兼容；算法不再依赖显示文案。
+pub fn xbox_profile_id_for_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Xbox 均衡" | "XBOX 均衡自然" => "balanced",
+        "Xbox 冲击" | "XBOX 打击强劲" => "impact",
+        "Xbox 持久" | "XBOX 久玩轻松" => "sustain",
+        "D 低通柔和" | "XBOX 轻柔舒缓" => "soft",
+        "D 包络饱满" | "XBOX 余震绵长" => "full",
+        "D 多频厚重" | "XBOX 厚重有力" => "heavy",
+        "D 干净利落" | "XBOX 音效清晰" => "crisp",
+        _ => return None,
+    })
 }
 
 /// 按当前震动模式取内置预设表：A 经典 = 六档原版；B/C = 三档精简；D = Xbox 原版七档。
@@ -738,6 +761,7 @@ pub fn migrate_preset_label(label: &mut String, mode: u8) {
 
 /// 按名字取预设 (找不到 → None)。三张表都查：B/C 三档、A 经典六档、D/Xbox 七档。
 pub fn preset_by_name(name: &str) -> Option<&'static Preset> {
+    if let Some(preset) = xbox_preset_by_name(name) { return Some(preset); }
     PRESETS
         .iter()
         .chain(CLASSIC_PRESETS.iter())

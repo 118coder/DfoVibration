@@ -8,10 +8,11 @@
 - 131组候选×25案例已实测，生产126参数+21倍率与定版JSON一致。最终云端run47676782363全成功：24套件1179 passed/0 failed/4 ignored/2 filtered，额外高压5通过；release opt-level=z下8项模式记忆、8项校准、11项输出测试全通过，核心3350/3350输出精确，1帧状态1ULP。
 - 证据：外部实验输出（d_presets_20261207）中的 recommended_params.json、summary.csv、revision1_verification。Soft会压掉弱短音效；Full长尾是零PCM测试，不保证无包空闲时拖尾；Crisp不做BGM识别。
 - 用户追加名称清理由code-pro完成：13文件21行纯文本更新，相关旧项目名称在源码/注释/文档/测试说明检索无残留；不改变算法及fixture数据，不改许可证或无关第三方引用。
-- 最终代码远程08834495048619b9bf8219191383a52f7f1a3731，本地7fff587cad143623aa44369c970454f0538a4342。测试包目录：E:\网页小工具\DfoVibration V3版本\CI测试包_D预设与模式记忆_20261207。
-- 主程序DfoVibration-Sorahk_R2.19.exe：10220032 B，SHA256 f209f6902af17c1827050da0860a903f3926fadecd923cad1ed9034054386cd6；Lite为7001600 B，SHA256 7e11ac96fe81359d008de420ff9e060dbc9c2a86ff4084795357269dfbf0d6cb。
+- 最终代码（含引导文案）远程fddc85ffed511115e57efa1be1c304c2155b8f60，本地47507adcaddaddddf162f65bd5fa2b77bceb00d1；云端run47680342412全成功。测试包目录：E:\网页小工具\DfoVibration V3版本\CI测试包_引导文案_20261207。
+- 主程序DfoVibration-Sorahk_R2.19.exe：10221056 B，SHA256 f166a4c4dacc126f636d657e69034f397de28b0ba4d8548c3e7ee0e3a86fb84d；Lite为7001600 B，SHA256 8b3ca96c34fdf76a3b92b825a90d036b29d6b06c4cfad8881da1e529a0cd85d6。上一包CI测试包_D预设与模式记忆_20261207保留备查（主程序SHA f209f690…386cd6）。
 - ZIP SHA256 d586923850b46e1b2d10e84f21de7f3e3977f568f02b75b04ad90bf9653c989b，与GitHub artifact digest一致；包内build-info/verification核对提交、哈希和大小。
 - 无设备headless深浅主题截图已检查七卡/选中/说明/布局，首屏需滚动，不代表真实鼠标交互或实机手感验收。交接：E:\网页小工具\DfoVibration V3版本\交接_D预设校准与模式记忆_20261207.md。未合并主线、未正式发版。
+- 新手引导：「不是，仅用连发」改为「不是，仅使用音频震动与连发映射」，说明保留音频震动与连发映射、仅隐藏DFO战斗事件震动页；快速上手补充音频震动入口。行为仍为dfo_player=false只关DFO战斗事件震动，音频震动独立可用。云端run47680342412。
 
 ## 2026-12-06：D 逐块输出修复（测试分支，构建全绿）
 

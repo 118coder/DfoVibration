@@ -740,6 +740,9 @@ fn submit_game_output(
         &|| {
             state.audio_hap.algorithm_mode.load(Ordering::Relaxed)
                 == crate::state::audio_state::AUDIO_ALGO_D
+                && state.audio_hap.is_enabled()
+                && state.audio_hap.status.load(Ordering::Relaxed)
+                    == crate::state::audio_state::AUDIO_STATUS_RUNNING
         },
         /* 游戏配置 token 锁内实时检查。 */
         &|| state.vibration_config_stable(token)

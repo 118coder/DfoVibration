@@ -258,6 +258,48 @@ fn game_max_and_close_fall_back_to_audio() {
     assert_eq!(sink.rows().last().unwrap().right, 500);
 }
 
+/// 关闭再开启后，迟到的旧音频/idle/错误清理都不得覆盖新代输出。
+#[test]
+fn reopening_rejects_old_blocks_idle_and_cleanup() {
+    let sink = RecordingSink::default();
+    let ah = audio_state_with_sink(&sink);
+    let old_epoch = ah.audio_output_epoch();
+    let old_token = ah.audio_config_token();
+    let motor = ah.motor_config_token();
+    ah.submit_audio_block_checked(old_epoch, c(100, 100), true, old_token, motor);
+    let mut cfg = sorahk::config::AudioHapticsConfig::default();
+    cfg.audio_algorithm_mode = Some("d".into());
+    cfg.enabled = false;
+    ah.apply_config(&cfg);
+    cfg.enabled = true;
+    ah.apply_config(&cfg);
+    let epoch = ah.audio_output_epoch();
+    let token = ah.audio_config_token();
+    assert_eq!(ah.submit_audio_block_checked(epoch, c(500, 700), true, token, motor), SubmitOutcome::Sent);
+    let count = sink.rows().len();
+    assert_eq!(ah.submit_audio_block_checked(old_epoch, c(999, 999), true, old_token, motor), SubmitOutcome::RejectedEpoch);
+    ah.publish_audio_idle_block(old_epoch, old_token);
+    assert_eq!(ah.invalidate_audio_output_checked(AUDIO_STATUS_OFF, old_epoch, old_token), None);
+    assert_eq!(sink.rows().len(), count);
+    assert_eq!(ah.output(), (500, 700));
+}
+
+/// 倍率变更期间及完成后，不接纳旧倍率批次。
+#[test]
+fn motor_configuration_rejects_in_flight_values() {
+    let sink = RecordingSink::default();
+    let ah = audio_state_with_sink(&sink);
+    let epoch = ah.audio_output_epoch();
+    let token = ah.audio_config_token();
+    let old_motor = ah.motor_config_token();
+    ah.begin_motor_config_update();
+    assert_eq!(ah.submit_audio_block_checked(epoch, c(100, 200), true, token, old_motor), SubmitOutcome::RejectedEpoch);
+    ah.end_motor_config_update();
+    assert_eq!(ah.submit_audio_block_checked(epoch, c(100, 200), true, token, old_motor), SubmitOutcome::RejectedEpoch);
+    assert_eq!(ah.submit_audio_block_checked(epoch, c(100, 200), true, token, ah.motor_config_token()), SubmitOutcome::Sent);
+    assert_eq!(sink.rows().len(), 1);
+}
+
 /// ABC 相同 game 不能永久抑制：250ms 低层刷新保留马达通电。
 #[test]
 fn abc_identical_game_refreshes_after_250ms() {

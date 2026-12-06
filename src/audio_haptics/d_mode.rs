@@ -364,7 +364,7 @@ mod tests {
     fn envelope_coefficient_matches_formula() {
         let d = DMode::new(48000.0);
         // exp(-1/(ms·fs/1000))：120ms@48k → exp(-1/(120*48))
-        let expected = (-1.0 / (120.0 * 48000.0 / 1000.0)).exp();
+        let expected = (-1.0f32 / (120.0f32 * 48000.0f32 / 1000.0f32)).exp();
         assert!((d.env_coef(120.0) - expected).abs() < 1e-6);
     }
 

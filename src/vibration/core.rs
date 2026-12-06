@@ -477,8 +477,8 @@ impl OutputArbiter {
     }
 
     fn sync_external_write(&self, state: &mut OutputState) {
-        let gen = xinput_external_generation();
-        if self.external_generation.swap(gen, Ordering::AcqRel) != gen {
+        let generation = xinput_external_generation();
+        if self.external_generation.swap(generation, Ordering::AcqRel) != generation {
             state.forget_last_sent();
         }
     }

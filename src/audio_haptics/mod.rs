@@ -29,6 +29,7 @@ pub mod dsp;
 pub mod mapping;
 pub mod resample;
 pub mod smart;
+pub mod xbox_original;
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -227,13 +228,14 @@ impl Drop for Loopback {
 
 impl Loopback {
     /// 轮询读取当前缓冲 → 交错的 f32 样本 (按设备真实格式解码, 归一到 -1..1)。
-    fn read(&mut self) -> Result<Vec<f32>, String> {
+    fn read(&mut self, preserve_silence: bool) -> Result<Vec<f32>, String> {
         let info = self
             .capture
             .read_from_device_to_deque(&mut self.byte_deque)
             .map_err(|e| format!("读取: {e}"))?;
-        if info.flags.silent {
-            // WASAPI SILENT 标志: 缓冲内容未定义, 必须按零处理
+        if info.flags.silent && !preserve_silence {
+            // A/B/C 保持旧行为。wasapi 0.27 已将 SILENT 包填为等长零字节；
+            // D 保留这些采样以推进原版状态，不能将有时长的静音误当成空队列。
             self.byte_deque.clear();
         }
         let bytes: Vec<u8> = self.byte_deque.drain(..).collect();
@@ -314,6 +316,11 @@ fn engine_loop(state: Arc<AppState>) {
     let mut last_latency_log = 0u64;
     // ★v24.50.1 状态机日志: 状态翻转才记一行 (排查"引擎没反应"不再靠猜)
     let mut last_status = 255u8;
+    // ★D/B/C 统一 deadline 基准：每轮按 8ms/10ms 累计，避免 sleep 漂移。
+    let mut next_tick = Instant::now();
+    // ★模式切换：跨 D 时整块重建 Analyzer（清 buf/频带/Smart/C/旧平滑），
+    // 必须在把本 tick PCM push 进 Analyzer 之前做。
+    let mut last_algorithm_mode = 255u8;
 
     loop {
         if state.should_exit() {
@@ -507,6 +514,7 @@ fn engine_loop(state: Arc<AppState>) {
                         }
                     ));
                     analyzer = Some(dsp::Analyzer::new(c.sample_rate as f32));
+                    last_algorithm_mode = ah.algorithm_mode.load(Ordering::Relaxed);
                     last_data = Instant::now();
                     capture = Some(c);
                 }
@@ -518,9 +526,22 @@ fn engine_loop(state: Arc<AppState>) {
             }
         }
         // ── 采集 + 分析 ──
+        /* 模式切换必须在 push PCM 前处理：跨 D 时重建 Analyzer，
+         * 清掉旧 buf/频带/Smart/C 状态，避免切回 B/C 时回放旧数据。 */
+        let algo_now = ah.algorithm_mode.load(Ordering::Relaxed);
+        if algo_now != last_algorithm_mode {
+            if algo_now == crate::state::audio_state::AUDIO_ALGO_D
+                || last_algorithm_mode == crate::state::audio_state::AUDIO_ALGO_D
+            {
+                if let Some(c) = capture.as_ref() {
+                    analyzer = Some(dsp::Analyzer::new(c.sample_rate as f32));
+                }
+            }
+            last_algorithm_mode = algo_now;
+        }
         let cap = capture.as_mut().expect("capture 已确保存在");
         let an = analyzer.as_mut().expect("analyzer 已确保存在");
-        match cap.read() {
+        match cap.read(algo_now == crate::state::audio_state::AUDIO_ALGO_D) {
             Ok(data) if !data.is_empty() => {
                 last_data = Instant::now();
                 let ch = cap.channels.max(1);
@@ -533,7 +554,9 @@ fn engine_loop(state: Arc<AppState>) {
                         mono += data[base + c];
                     }
                     mono /= ch as f32;
-                    an.push(mono);
+                    if algo_now != crate::state::audio_state::AUDIO_ALGO_D {
+                        an.push(mono);
+                    }
                     if ch >= 2 {
                         l_acc += data[base] * data[base];
                         r_acc += data[base + 1] * data[base + 1];
@@ -560,6 +583,7 @@ fn engine_loop(state: Arc<AppState>) {
                     an,
                     &pan,
                     signal,
+                    Some((&data, ch)),
                     &mut last_onset_ms,
                     &mut last_latency_log,
                 );
@@ -571,13 +595,16 @@ fn engine_loop(state: Arc<AppState>) {
                     log_status_change(ah, &mut last_status);
                 } else {
                     finish_tick(
-                        &state, an, &(1.0, 1.0), false,
+                        &state, an, &(1.0, 1.0), false, None,
                         &mut last_onset_ms, &mut last_latency_log,
                     );
                 }
             }
             Err(e) => {
-                // 设备失效 (拔出/格式变化) → 丢弃会话, 5s 后重开
+                // 设备失效 (拔出/格式变化): 立即静音，不让上一帧非零值挂到 200ms 重试。
+                // 只清音频通道，不触碰 DLL/马达事件通道。
+                ah.set_idle(AUDIO_STATUS_NO_DEVICE);
+                log_status_change(ah, &mut last_status);
                 log_throttled(&format!("[AUDIO] 采集异常: {e} (5s 后重试)"));
                 capture = None;
                 analyzer = None;
@@ -613,7 +640,23 @@ fn engine_loop(state: Arc<AppState>) {
         }
 
         log_status_change(ah, &mut last_status);
-        std::thread::sleep(Duration::from_millis(10));
+        /* ★D 原版 Xbox 路径固定 8ms；B/C 保持原 10ms 固定 sleep。
+         * 只有 D 用 next_tick 累计；落后时 sleep 到 now+8ms，禁止紧循环追帧。 */
+        if ah.algorithm_mode.load(Ordering::Relaxed)
+            == crate::state::audio_state::AUDIO_ALGO_D
+        {
+            next_tick += Duration::from_millis(8);
+            let now = Instant::now();
+            if next_tick > now {
+                std::thread::sleep(next_tick - now);
+            } else {
+                next_tick = now + Duration::from_millis(8);
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        } else {
+            next_tick = Instant::now();
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -632,6 +675,7 @@ fn finish_tick(
     an: &mut dsp::Analyzer,
     pan: &(f32, f32),
     signal: bool,
+    d_pcm: Option<(&[f32], usize)>,
     last_onset_ms: &mut u64,
     last_latency_log: &mut u64,
 ) {
@@ -640,11 +684,35 @@ fn finish_tick(
     let now = crate::vibration::now_ms_u64();
     // ★C 模式: 左右平衡系数给 C 事件级声道路由 (B 的最终 pan 乘法保持不变)
     an.set_pan(pan.0, pan.1);
-    let out = an.process(now, &params);
 
-    // 立体声平衡系数 (只做左右微调, 不当增益; 单声道 = 1.0/1.0)
-    let level_l = (out.level_l * pan.0.clamp(0.6, 1.4)).clamp(0.0, 1.0);
-    let level_r = (out.level_r * pan.1.clamp(0.6, 1.4)).clamp(0.0, 1.0);
+    /* ★D 模式：独立原版 Xbox 路径。
+     * 完全跳过 B/C 的 FFT 频带映射、Smart、公共 gamma、公共 attack/release/deadzone。
+     * 这里只处理原始 PCM 的 8ms 块 RMS，输出直接来自 XboxChannel。 */
+    let is_d = params.algorithm_mode == crate::state::audio_state::AUDIO_ALGO_D;
+    let out = if is_d {
+        let (data, channels) = d_pcm.unwrap_or((&[], 0));
+        an.process_d_pcm(now, &params, data, channels)
+    } else {
+        an.process(now, &params)
+    };
+
+    /* 立体声平衡系数：只用于 B/C 的旧路径。D 的左右来自原始 L/R RMS，
+     * 再乘采集层 pan 会是二次声像；D 分支固定 1.0/1.0。
+     * master/low/high 是 D 的用户输出倍率，只在这里乘一次。 */
+    let (level_l, level_r) = if is_d {
+        let master = params.master as f32 / 100.0;
+        let low = params.low as f32 / 100.0;
+        let high = params.high as f32 / 100.0;
+        (
+            (out.level_l * master * low).clamp(0.0, 1.0),
+            (out.level_r * master * high).clamp(0.0, 1.0),
+        )
+    } else {
+        (
+            (out.level_l * pan.0.clamp(0.6, 1.4)).clamp(0.0, 1.0),
+            (out.level_r * pan.1.clamp(0.6, 1.4)).clamp(0.0, 1.0),
+        )
+    };
 
     // 引擎目标电平 → 马达 u16 (乘马达区增益, 与 DLL 通道同口径)
     let ml = state.vibration_motor_l_gain.load(Ordering::Relaxed) as f32 / 100.0;

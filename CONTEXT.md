@@ -35,6 +35,7 @@
 |------|------|
 | **60 槽参数** | 引擎参数向量：0-18 基础具名（attack/damage/.../rhythm），19-59 高级（= config.advanced[槽-19] 位置对应）。**下标常量 P_* 与 config↔槽位映射的唯一写法在 `src/vibration/params.rs`** |
 | **L/R 马达** | 低频/高频马达；`item_lr[26]`（各基础项权重）与 `rank_lr[30]`（评分族权重）成对调控 |
+| **D 原版 Xbox** | 独立复刻 HapticsRouter v2.5 Xbox 路线：左右音频 RMS 分别映射到左右马达，默认 8ms；不使用 B/C、共享 mb 多频带或正弦载波。原版均衡与其他预设变体分开；设备增益及与游戏事件的合流属于宿主行为，不属于原版核心。 |
 | **事件通道** | DLL 上报的战斗事件：命中 0x01 / 伤害飘字 / 评分 / 怪物死亡 / 移动 …（`VEV_*` 事件号，`push_event` 消费） |
 | **ACT 梯度** | ACT 老客户端的逐职业特调体系（ActTier/ActSignature/act_ladder，config.rs 979-1364）；`act_build_params_from` 重建 60 槽 |
 | **特供预设** | 「ACT1 特供」= 用户实机调优定稿的通用预设；`act1_base_params()` 是 v19.5 定稿快照（改它会连带 39 个职业变体） |
@@ -90,7 +91,9 @@ src/
 │   └── params.rs        ★P_* 槽位常量 + config↔槽位双向映射宏表 (单一事实源)
 ├── audio_haptics/       音频震动引擎 (完整版/Lite 两个 bin 编同一份源码，算法同源)
 │   ├── mod.rs           WASAPI 环回采集/解码 + 引擎循环 + 占空比保护
-│   ├── dsp.rs           频带电平跟随 / 噪声底 / 内容三分类 + A·B·C 融合
+│   ├── dsp.rs           A/B/C 频谱与映射；D 独立入口不叠加 B/C 输出
+│   ├── d_mode.rs        D 原版 Xbox：左右 PCM 分块 RMS、8ms 控制周期、预设变体
+│   ├── xbox_original.rs HapticsRouter v2.5 的 0x140074240 纯计算复刻；每声道40字节状态
 │   ├── mapping.rs       ★R2.19d 预设分表: PRESETS(B/C 三档) / CLASSIC_PRESETS(A 六档，
 │   │                    首档「音效清晰」) / presets_for_mode / 模式感知标签迁移
 │   ├── smart.rs         B 智能空间层

@@ -25,13 +25,13 @@ use std::collections::VecDeque;
 use rustfft::{num_complex::Complex, FftPlanner};
 
 use super::c_mode::{self, CFrameInput, N_GROUPS as C_GROUPS};
-use super::d_mode::{self, DParams, D_BANDS, D_BAND_TABLE};
+use super::d_mode;
 use super::mapping::{
     self, classify_content, map_value_gamma, smooth_signal, EngineParams, MODE_MUSIC, MODE_QUIET,
     MODE_VOCAL,
 };
 use super::smart::{SmartEnhancer, SmartInput, SmartParams};
-use crate::state::audio_state::{AUDIO_ALGO_C, AUDIO_ALGO_D};
+use crate::state::audio_state::AUDIO_ALGO_C;
 
 /// int16 尺度换算: 归一化 RMS × 32768 = xbox6 标定域的 RMS。
 pub const XSCALE: f32 = 32768.0;
@@ -183,8 +183,12 @@ pub struct Analyzer {
     smart: SmartEnhancer,
     /* ── ★C 模式 (B 下一代事件层; mode!=C 时零计算) ── */
     c_mode: c_mode::CMode,
-    /* ── ★D 模式 (仿飞智 multiband; mode!=D 时零计算) ── */
+    /* ── ★D 模式 (原版 Xbox 独立 RMS 路径; mode!=D 时零计算) ── */
     d_mode: d_mode::DMode,
+    /// 上一次 tick 是否为 D；切回 B/C 时清掉 D 的块状态。
+    d_mode_active: bool,
+    /// 当前 D 预设指纹；预设切换时重置 XboxChannel，避免旧状态跨预设。
+    d_profile: Option<d_mode::XboxProfile>,
     /// 最近一帧左右平衡系数 (finish_tick 传入; C 事件路由用; 默认 1.0)
     pan_l: f32,
     pan_r: f32,
@@ -219,6 +223,8 @@ impl Analyzer {
             smart: SmartEnhancer::default(),
             c_mode: c_mode::CMode::new(rate),
             d_mode: d_mode::DMode::new(rate),
+            d_mode_active: false,
+            d_profile: None,
             pan_l: 1.0,
             pan_r: 1.0,
             bin_group: {
@@ -271,13 +277,6 @@ impl Analyzer {
         let voc_hi = (p.vocal_high_hz as f32).clamp(voc_lo + 100.0, 16000.0);
         /* ★C 模式开关 (tick 级; 切模式即停/启 C 特征收集, 状态冷启动重暖机) */
         let c_on = p.algorithm_mode == AUDIO_ALGO_C;
-        /* ★D 模式开关 (multiband 增强层; mode!=D 时零计算) */
-        let d_on = p.algorithm_mode == AUDIO_ALGO_D;
-        /* ★D 层本帧 7 频带 RMS (int16 尺度); 仅 d_on 时填充。
-         * 按 HapticsRouter 真实 7 带 [low,high] 独立聚合（带 0/1、5/6 频率重叠 =
-         * 原设计的叠加强化层，故不能用互斥分桶）。逐 bin 归带，稳态下与逐样本
-         * biquad 带通数学等价（Parseval）。mode!=D 时完全跳过。 */
-        let mut d_bands = [0f32; D_BANDS];
         while self.buf.len() >= FFT_SIZE {
             let frame: Vec<f32> = self.buf.iter().take(FFT_SIZE).cloned().collect();
             // 总 RMS: 时域直接算 (不加重叠窗畸变, 与 xbox6 口径一致)
@@ -296,8 +295,8 @@ impl Analyzer {
             let half = FFT_SIZE / 2;
             let (mut bass_sq, mut high_sq, mut voc_sq) = (0f32, 0f32, 0f32);
             let mut disp_sq = [0f32; NUM_BANDS];
-            /* 谱特征单遍暂存 (栈数组, 每帧复用; C 与 D 都要 HPSS/REPET 背景分离) */
-            let need_spec = c_on || d_on;
+            /* 谱特征单遍暂存 (栈数组, 每帧复用; C 做 HPSS/REPET 背景分离) */
+            let need_spec = c_on;
             let mut power = [0f32; FFT_SIZE / 2];
             for bin in 1..half {
                 let freq = bin as f32 * self.rate / FFT_SIZE as f32;
@@ -316,26 +315,15 @@ impl Analyzer {
                 if let Some(b) = band_of_bin(bin, self.rate, FFT_SIZE) {
                     disp_sq[b] += m2;
                 }
-                /* D 模式：按原版 7 带 [low,high] 独立聚合（含重叠强化带），
-                 * 每 bin 可落入多个带；仅 d_on 时做，A/B/C 零开销。 */
-                if d_on {
-                    for (bi, spec) in D_BAND_TABLE.iter().enumerate() {
-                        if freq >= spec[0] && freq < spec[1] {
-                            d_bands[bi] += m2;
-                        }
-                    }
-                }
             }
             self.bass_rms = bass_sq.sqrt() / RMS_NORM * XSCALE;
             self.high_rms = high_sq.sqrt() / RMS_NORM * XSCALE;
             self.voc_rms = voc_sq.sqrt() / RMS_NORM * XSCALE;
             got_frame = true;
 
-            /* ── ★谱特征收集 (mode=C 或 D；A/B 零开销) ──
+            /* ── ★谱特征收集 (mode=C；A/B/D 零开销) ──
              * 复用同一遍 FFT bin 循环的结果: 5 频带 RMS (int16 尺度) + 24 个
-             * 对数谱组功率 + 功率谱 (谱平坦度/谐波性)。不重算 FFT。
-             * C 用它做 BGM 门控+事件融合；D 只借 bgm_gate() 压背景层，不调 C::fuse，
-             * 避免双重处理。algorithm_mode 单选，C/D 不会同时为真。 */
+             * 对数谱组功率 + 功率谱 (谱平坦度/谐波性)。不重算 FFT。 */
             if need_spec {
                 let mut c_band = [0f32; 5];
                 for (i, &sq) in disp_sq.iter().enumerate() {
@@ -355,13 +343,6 @@ impl Analyzer {
                     vocal_rms: self.voc_rms,
                     mode_b: self.mode,
                 });
-            }
-
-            // D 模式 7 带 RMS (int16 尺度)，与显示频带口径一致（Parseval 修正）。
-            if d_on {
-                for i in 0..D_BANDS {
-                    d_bands[i] = d_bands[i].sqrt() / RMS_NORM * XSCALE;
-                }
             }
 
             for i in 0..NUM_BANDS {
@@ -583,31 +564,6 @@ impl Analyzer {
             c_out = out;
         }
 
-        /* ── ★D 模式：HapticsRouter layered 原版算法忠实复刻 ──
-         * 默认档（Xbox 均衡）= exe 工厂 mb.* 的真实默认值（tr_gain=5.0 / bg_mix=0.12），
-         * 其余档由预设字段连续映射到不同算法强度：punch_pct→瞬态放大、music_mask→背景封顶。
-         * c_upgrade=0 → 整层旁路；mode!=D → 整块跳过；A/B/C 输出逐字节不变。 */
-        if d_on {
-            let mut dp = DParams::from_engine(
-                p.punch_pct,
-                p.music_mask_pct,
-                p.c_bgm_filter,
-                // ★C 模式 BGM 门控：默认档不用（忠实原版），仅非默认档借它进一步增强。
-                // 用 music_mask>基准 45 表示"用户要更强 BGM 压制"时启用。
-                if p.music_mask_pct > 45 { self.c_mode.bgm_gate() } else { 0.0 },
-            );
-            // 强度旋钮（c_upgrade）覆盖：0 = 旁路，其余档缩放 punch_pct 输入。
-            dp.punch_pct = p.c_upgrade;
-            dp.background_suppress_pct = p.c_sustain_suppress;
-            let dout = self.d_mode.fuse(tl, tr, d_bands, &dp);
-            if dout.active {
-                tl = dout.target_l;
-                tr = dout.target_r;
-                // D 层冲击走 smart 的 attack 通道（让瞬态更跟手），不引入新平滑字段。
-                attack = (attack * (1.0 + dout.punch * 0.5)).clamp(0.001, 1.0);
-            }
-        }
-
         // 攻/放平滑 + 死区 (xbox6); prev_* 供引擎做"起振"跳变检测
         let (prev_l, prev_r) = (self.vib_l, self.vib_r);
         self.vib_l = smooth_signal(self.vib_l, tl, attack, release);
@@ -644,6 +600,51 @@ impl Analyzer {
             c_beat_lock: c_out.beat_lock,
             c_event_state: c_out.event_state,
             c_degraded: c_out.degraded,
+        }
+    }
+
+    /// ★D 模式：独立原版 Xbox 路径。
+    ///
+    /// 与 `process()` 完全分离：不读 FFT、不构造 7 带、不跑 B/C/Smart、
+    /// 不做公共 `map_value_gamma`/`smooth_signal`/deadzone。输入是原始交错 PCM，
+    /// 由 `DMode` 按 `48*period_ms`（48kHz/8ms=384）样本累计 L/R RMS 后，
+    /// 每块调用左右各一个 `XboxChannel::step(rms, 125Hz, &XboxParams)`。
+    pub fn process_d_pcm(
+        &mut self,
+        _now_ms: u64,
+        p: &EngineParams,
+        data: &[f32],
+        channels: usize,
+    ) -> FrameOut {
+        let profile = d_mode::profile_for_engine(p);
+        /* 从 B/C 切入 D，或 D→B→D，或 D 预设切换：清旧块/旧平滑。 */
+        if !self.d_mode_active || self.d_profile != Some(profile) {
+            self.d_mode.reset();
+            self.buf.clear();
+            self.vib_l = 0.0;
+            self.vib_r = 0.0;
+            self.d_mode_active = true;
+            self.d_profile = Some(profile);
+        }
+        let xp = d_mode::params_for_engine(p);
+        let (level_l, level_r) = if data.is_empty() || channels == 0 {
+            // 原版空队列：第一 tick 输出 0/0，core 与 partial 冻结，不 reset。
+            self.d_mode.idle_output()
+        } else {
+            self.d_mode.push_pcm(data, channels, &xp)
+        };
+        let prev_l = self.vib_l;
+        let prev_r = self.vib_r;
+        self.vib_l = level_l.clamp(0.0, 1.0);
+        self.vib_r = level_r.clamp(0.0, 1.0);
+        FrameOut {
+            level_l: self.vib_l,
+            level_r: self.vib_r,
+            mode: self.mode,
+            noise_floor: self.noise_floor,
+            prev_l,
+            prev_r,
+            ..Default::default()
         }
     }
 }

@@ -1,8 +1,8 @@
 //! ★R2.2 音频震动页 —— 界面重排版 (只动排版与视觉, 引擎/配置语义零改动)。
 //!
 //! 版面自上而下: ①状态头 (开关 + 状态 + 快捷自检/校准) → ②校准建议条 →
-//! ③预设宫格 → ④实时监测 (频谱 / 马达 / 统计 / 判定) → ⑤手感调节 (双列分组) →
-//! ⑥屏蔽选项 → ⑦只听指定游戏 → ⑧高级 (折叠) → ⑨说明。
+//! ③预设宫格 → ④实时监测 (A/B/C: 频谱/马达/统计/判定; D: 左右马达电平) →
+//! ⑤手感调节 (双列分组) → ⑥屏蔽选项 → ⑦只听指定游戏 → ⑧高级 (折叠) → ⑨说明。
 //!
 //! 设计口径 (用户验收要求: **所有设置必须看得懂**): 每个滑条都配一句"调大/调小会怎样"
 //! 的人话提示, 术语 (门槛/gamma/attack) 一律不出现在界面上。
@@ -58,11 +58,22 @@ macro_rules! audio_check {
 }
 
 impl SorahkGui {
-    /// ★R2.16b 模式卡（首屏精简版）: 只留 A/B/C 三档 + 一句话说明。
+    /// ★2026-12-06: 进入 D 原版 Xbox 时，如果当前预设是别的模式的内置档，
+    /// 首次落到「Xbox 均衡」；自定义预设（含 D 自定义）与 Xbox 档原样保留。
+    pub(super) fn ensure_d_xbox_default_preset(&mut self, preset: &str) {
+        let is_xbox = mapping::XBOX_PRESETS.iter().any(|p| p.name == preset);
+        let is_other_builtin = !is_xbox && mapping::preset_by_name(preset).is_some();
+        if is_other_builtin {
+            let _ = self.backend.apply_audio_preset_by_name("Xbox 均衡");
+        }
+    }
+
+    /// ★R2.16b 模式卡（首屏精简版）: A/B/C/D 四档 + 一句话说明。
     ///
     /// 旧版这里一上来就摊 4 个滑杆 + 一大段小字, 新用户根本不知道该看哪。
     /// 现在参数全部收进「更多设置 → 模式参数」, 按当前模式只显示用得上的那几项。
     /// 纯算法, 无模型。A 模式 (smart_enabled=false) 输出与旧版逐字节一致。
+    /// ★2026-12-06: D = 原版独立 Xbox 算法路线（非 B 增强层）。
     pub(super) fn audio_smart_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -84,6 +95,12 @@ impl SorahkGui {
             mode == AUDIO_ALGO_C,
             mode == AUDIO_ALGO_D,
         );
+        /* ★2026-12-06: 进入 D 时若当前选中的是别的模式的内置档（典型：B 的
+         * 「清晰音效」），首次自动落到「Xbox 均衡」——避免拿 B 参数跑原版 Xbox。
+         * 用户自己的自定义预设、已经选好的 Xbox 档一律保留。 */
+        if is_d {
+            self.ensure_d_xbox_default_preset(&audio.preset);
+        }
         th.card(ui, Some("震动模式"), |ui| {
             /* 分段选择器: 与极简模式共用 widgets::mode_segment, 三段互斥一眼可见。
              * 宽度自适应 (最多 420), 窄窗口下也不会挤成一团。 */
@@ -93,12 +110,12 @@ impl SorahkGui {
                 ui,
                 th,
                 sel,
-                &["A 经典", "B 智能", "C 事件", "D 仿飞智"],
+                &["A 经典", "B 智能", "C 事件", "D 原版Xbox"],
                 &[
                     "原手感：声音直接映射成震动，和老版本逐字节一致。没有专属参数。",
                     "智能：判断声音远近与高低，近的更猛更脆、远的更轻。不装模型、不联网。",
                     "事件：在 B 上再分出「一记一记」的冲击，纯算法压低 BGM 背景。",
-                    "仿飞智系音频算法：多频带加权 + 冲击增强，参考 HapticsRouter multiband 语义。",
+                    "原版 Xbox：HapticsRouter 的 Xbox 原版算法，独立输出；默认「Xbox 均衡」= 原版核心参数，其余为参数变体。",
                 ],
                 "audio_page_mode",
                 seg_w,
@@ -118,6 +135,11 @@ impl SorahkGui {
                         next,
                     );
                 });
+                /* ★2026-12-06: D 是原版 Xbox 独立算法路线，不是 B 的增强层。
+                 * 从 A/B/C 首次切到 D 时立即应用「Xbox 均衡」；自定义/已选 Xbox 档保留。 */
+                if next == AUDIO_ALGO_D {
+                    self.ensure_d_xbox_default_preset(&audio.preset);
+                }
                 dirty = true;
             }
 
@@ -130,7 +152,7 @@ impl SorahkGui {
             } else if is_c {
                 "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
             } else if is_d {
-                "仿飞智系音频算法：多频带加权 + 瞬态冲击增强，压低持续背景，只让「一记一记」顶出来。"
+                "原版 Xbox：走 HapticsRouter 的 Xbox 原版算法（独立输出，不再叠加 B 智能层）；默认「Xbox 均衡」= 原版核心参数，其余档为 Xbox 参数变体。"
             } else {
                 "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
             };
@@ -154,7 +176,7 @@ impl SorahkGui {
                         t.c_conf,
                         if t.c_degraded { " · 已降级到 B" } else { "" }
                     )
-                } else if t.smart_active {
+                } else if t.smart_active || is_d {
                     format!("运行中 · 左/右马达 {:.0}% / {:.0}%", t.level_l * 100.0, t.level_r * 100.0)
                 } else {
                     "运行中 · 智能层未参与输出".to_string()
@@ -171,6 +193,7 @@ impl SorahkGui {
     /// - A 经典 = 没有专属参数, 只给一句人话, 不再白占版面
     /// - B 智能 = 智能增强强度 / 持续时间影响
     /// - C 事件 = B 的两项 + 事件层增强 / BGM 节奏抑制
+    /// - D 原版 Xbox = 不显示 B/C 专属滑杆; 只说明预设锁定、可调输出倍率与 A/B 对比注意事项
     /// 参数语义与写入路径完全不变（仍走 audio_slider! → backend）。
     pub(super) fn audio_mode_params_card(
         &mut self,
@@ -181,7 +204,7 @@ impl SorahkGui {
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
         use crate::state::audio_state::{
-            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_C,
+            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_C, AUDIO_ALGO_D,
         };
         let mut dirty = false;
         let mode =
@@ -191,6 +214,17 @@ impl SorahkGui {
             if mode == AUDIO_ALGO_A {
                 ui.label(th.hint_text(
                     "A 经典模式没有专属参数 —— 声音怎么响就怎么震。这是刻意的：调到 0 的智能层就等于 A。想调整体力度请用本折叠区里的「手感调节」。",
+                ));
+                return;
+            }
+
+            /* ★2026-12-06: D = 原版独立 Xbox 算法，没有 B/C 的智能层/事件层滑杆。
+             * 这里只做说明：预设决定响应，用户可调三个输出倍率，A/B 对比注意事项。 */
+            if mode == AUDIO_ALGO_D {
+                ui.label(th.hint_text(
+                    "D 原版 Xbox：在预设里选择响应，这里调整总力度和左右马达力度。\n\
+                     选中非 Xbox 自定义预设时，D 按「Xbox 均衡」算法输出，只有总力度与左右马达力度生效。\n\
+                     A/B 对比原版时，请关闭游戏事件震动，避免两路合流。",
                 ));
                 return;
             }
@@ -323,7 +357,7 @@ impl SorahkGui {
          * 不额外存字段; 所有写入路径与引擎逻辑零改动。 */
         // ① 开不开
         self.audio_hero(ui, &th, &tele, status, enabled);
-        // ② 模式 (精简: 三档 + 一句话 + 一行状态)
+        // ② 模式 (精简: A/B/C/D 四档 + 一句话 + 一行状态)
         self.audio_smart_card(ui, &th, &audio, &tele, enabled);
         // 校准建议条 (有建议才出现, 属于"下一步该干什么", 留首屏)
         self.audio_calib_strip(ui, &th, calib);
@@ -344,7 +378,7 @@ impl SorahkGui {
         .default_open(false)
         .show(ui, |ui| {
             ui.add_space(SP_S);
-            // 模式专属参数 (A 无 / B 两项 / C 四项)
+            // 模式专属参数 (A 无 / B 两项 / C 四项 / D 仅说明)
             self.audio_mode_params_card(ui, &th, &audio, &tele);
             ui.add_space(SP_M);
             // 预设管理: 我的预设 / 备份分享, 并排两块
@@ -375,6 +409,14 @@ impl SorahkGui {
         status: u8,
         enabled: bool,
     ) -> bool {
+        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
+        /* ★2026-12-06: D 原版 Xbox 的屏蔽门槛来自预设，校准按钮在 D 下无意义 → 隐藏。 */
+        let is_d = self.backend.with_config(|c| {
+            resolve_algorithm_mode(
+                c.audio_haptics.audio_algorithm_mode.as_deref(),
+                c.audio_haptics.smart_enabled,
+            ) == AUDIO_ALGO_D
+        });
         let mut toggled = None;
         th.card(ui, None, |ui| {
             ui.horizontal(|ui| {
@@ -424,7 +466,11 @@ impl SorahkGui {
                     "启动中（等引擎接上声音）".to_string()
                 } else {
                     match tele.as_ref() {
-                        Some(t) => format!("{} · {}", audio_status_name(status), mapping::mode_name(t.mode)),
+                        Some(t) => format!(
+                            "{} · {}",
+                            audio_status_name(status),
+                            if is_d { "原版 Xbox" } else { mapping::mode_name(t.mode) }
+                        ),
                         None => audio_status_name(status).to_string(),
                     }
                 };
@@ -434,12 +480,13 @@ impl SorahkGui {
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(th.secondary_button("屏蔽校准 (3 秒)"))
-                        .on_hover_text(
-                            "点一下，然后保持当前环境安静 3 秒（别放游戏音效）。\n软件会自动测出背景噪音有多大，把屏蔽门槛调到刚好——换个新环境（新电脑/新耳机）时建议重新校准一次。",
-                        )
-                        .clicked()
+                    if !is_d
+                        && ui
+                            .add(th.secondary_button("屏蔽校准 (3 秒)"))
+                            .on_hover_text(
+                                "点一下，然后保持当前环境安静 3 秒（别放游戏音效）。\n软件会自动测出背景噪音有多大，把屏蔽门槛调到刚好——换个新环境（新电脑/新耳机）时建议重新校准一次。",
+                            )
+                            .clicked()
                     {
                         self.backend
                             .dispatch(crate::ui_api::UiCommand::AudioCalibrate);
@@ -474,7 +521,15 @@ impl SorahkGui {
     /// ② 校准建议条 (引擎给出建议门槛, 一键应用)。无建议时不出现在版面上。
     /// ★R2.14: 校准读数由帧首快照传入。
     pub(super) fn audio_calib_strip(&mut self, ui: &mut egui::Ui, th: &Theme, calib: u32) -> bool {
-        if calib == 0 {
+        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
+        /* ★2026-12-06: D 原版 Xbox 的门槛由预设锁定，校准建议不适用 → 不显示。 */
+        let is_d = self.backend.with_config(|c| {
+            resolve_algorithm_mode(
+                c.audio_haptics.audio_algorithm_mode.as_deref(),
+                c.audio_haptics.smart_enabled,
+            ) == AUDIO_ALGO_D
+        });
+        if calib == 0 || is_d {
             return false;
         }
         let mut applied = false;
@@ -511,7 +566,7 @@ impl SorahkGui {
         applied
     }
 
-    /// ④ 预设宫格: A 经典 6 档 / B·C 3 档, 选中有描边 + 勾, 推荐档有星标。
+    /// ④ 预设宫格: A 经典 6 档 / B·C 3 档 / D Xbox 7 档, 选中有描边 + 勾, 推荐档有星标。
     pub(super) fn audio_presets_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -535,15 +590,23 @@ impl SorahkGui {
                 th.badge(ui, &format!("当前：{current}"), th.accent_text, th.accent_soft);
             },
             |ui| {
-                ui.label(th.hint_text(format!(
-                    "先点一个场景就能用。想按口味微调，到「手感调节」里拖滑条。实测推荐「{}」——打游戏、看剧情都合适。",
-                    presets[0].name
-                )));
+                let rec_line = if mode == crate::state::audio_state::AUDIO_ALGO_D {
+                    format!(
+                        "先点一个预设就能用。默认对照档「{}」——按本次原版 Xbox 配置输出；想微调就在「手感调节」里调总力度和左右马达力度。",
+                        presets[0].name
+                    )
+                } else {
+                    format!(
+                        "先点一个场景就能用。想按口味微调，到「手感调节」里拖滑条。实测推荐「{}」——打游戏、看剧情都合适。",
+                        presets[0].name
+                    )
+                };
+                ui.label(th.hint_text(rec_line));
                 ui.add_space(SP_M);
 
                 let total = ui.available_width();
                 let gap = SP_S;
-                // A 经典 6 档 / B·C 3 档: 宽屏一行 3 个, 窄屏 2 列; 描述一行放得下
+                // A 经典 6 档 / B·C 3 档 / D 7 档: 宽屏一行 3 个, 窄屏 2 列; 描述一行放得下
                 let cols = if total >= 640.0 {
                     3
                 } else {
@@ -620,6 +683,27 @@ impl SorahkGui {
                 return;
             };
 
+            /* ★2026-12-06: D 原版 Xbox 走独立 PCM→XboxChannel 路径，不产出 B 的
+             * 频谱/判定；这里只显示左右马达实时电平，避免展示 0 值的假统计。 */
+            if crate::state::audio_state::resolve_algorithm_mode(
+                audio.audio_algorithm_mode.as_deref(),
+                audio.smart_enabled,
+            ) == crate::state::audio_state::AUDIO_ALGO_D
+            {
+                ui.label(th.hint_text(
+                    "D 原版 Xbox：显示左右马达实时电平（频谱与判定属于 B 模式算法，D 下不适用）。",
+                ));
+                ui.add_space(SP_M);
+                split_cols(ui, 2, SP_L, |ui, i| {
+                    if i == 0 {
+                        motor_bar(ui, th, "左马达 低频", t.level_l, th.motor_l);
+                    } else {
+                        motor_bar(ui, th, "右马达 高频", t.level_r, th.motor_r);
+                    }
+                });
+                return;
+            }
+
             draw_spectrum(ui, th, t);
             ui.add_space(SP_M);
 
@@ -654,7 +738,13 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
+        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
         let mut dirty = false;
+        let mode = resolve_algorithm_mode(
+            audio.audio_algorithm_mode.as_deref(),
+            audio.smart_enabled,
+        );
+        let is_d = mode == AUDIO_ALGO_D;
         th.card_with_actions(
             ui,
             Some("手感调节"),
@@ -662,6 +752,42 @@ impl SorahkGui {
                 th.badge(ui, "拖动即时生效", th.good, th.good_soft);
             },
             |ui| {
+                /* ★2026-12-06: D 原版 Xbox 的算法参数全部来自预设，只有三个输出倍率
+                 * 允许微调；其它滑条在 D 下无效（还会破坏预设指纹），直接不显示。 */
+                if is_d {
+                    ui.label(th.hint_text(
+                        "D 原版 Xbox：在预设里选择响应，这里只调总力度和左右马达力度。\n\
+                         选中非 Xbox 自定义预设时，D 按「Xbox 均衡」算法输出，只有这两组输出倍率生效。",
+                    ));
+                    group_head(ui, th, "力度");
+                    split_cols(ui, 2, SP_L, |ui, i| {
+                        if i == 0 {
+                            dirty |= audio_slider!(self, ui, th, audio, master_gain_pct, 0..=150u32, 1.0, "%",
+                                ic::SPEAKER_HIGH, "全局总强度",
+                                "调大整体更猛，调小更温柔 · 默认 100",
+                                "D 模式下它只是所有震动的总输出倍率，不改 Xbox 算法参数。默认 100%；觉得整体太猛就往下调，觉得没劲就往上调。"
+                            );
+                        }
+                    });
+
+                    group_head(ui, th, "双马达输出倍率");
+                    split_cols(ui, 2, SP_L, |ui, i| {
+                        if i == 0 {
+                            dirty |= audio_slider!(self, ui, th, audio, low_gain_pct, 0..=200u32, 5.0, "%",
+                                ic::WAVE_TRIANGLE, "低频量感（左马达）",
+                                "左马达输出倍率 · 调 0 = 左马达不震",
+                                "D 模式下只缩放左马达的最终输出，不改变原版算法的左/右分配。调 0 = 左马达不震。"
+                            );
+                        } else {
+                            dirty |= audio_slider!(self, ui, th, audio, high_gain_pct, 0..=200u32, 5.0, "%",
+                                ic::WAVE_SINE, "高频量感（右马达）",
+                                "右马达输出倍率 · 调 0 = 右马达不震",
+                                "D 模式下只缩放右马达的最终输出，不改变原版算法的左/右分配。调 0 = 右马达不震。"
+                            );
+                        }
+                    });
+                    return;
+                }
                 ui.label(th.hint_text("不确定就先用上面的预设，这里不用动。鼠标悬停在名称上能看到完整说明。"));
 
                 group_head(ui, th, "力度与对比");
@@ -744,6 +870,16 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
+        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
+        /* ★2026-12-06: D 原版 Xbox 的屏蔽/分类参数由预设锁定，这组通用开关在 D 下
+         * 不参与算法；整卡隐藏，避免"拖了没反应"并防止改动预设指纹。 */
+        if resolve_algorithm_mode(
+            audio.audio_algorithm_mode.as_deref(),
+            audio.smart_enabled,
+        ) == AUDIO_ALGO_D
+        {
+            return false;
+        }
         let mut dirty = false;
         th.card(ui, Some("屏蔽选项"), |ui| {
             ui.label(th.hint_text("防 BGM 和杂音乱震。三个开关都建议开着，剩下两条滑条按口味调。"));
@@ -1011,6 +1147,16 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
+        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
+        /* ★2026-12-06: D 原版 Xbox 的双马达/频带/响度标尺全部来自预设，
+         * 这里的通用高级项在 D 下无效且会改预设指纹 → 整卡隐藏。 */
+        if resolve_algorithm_mode(
+            audio.audio_algorithm_mode.as_deref(),
+            audio.smart_enabled,
+        ) == AUDIO_ALGO_D
+        {
+            return false;
+        }
         let mut dirty = false;
         th.card(ui, None, |ui| {
             egui::CollapsingHeader::new(
@@ -1080,11 +1226,11 @@ impl SorahkGui {
     /// ⑩ 说明 (预期管理: 六条, 双列排布)。
     fn audio_notes_card(&mut self, ui: &mut egui::Ui, th: &Theme) {
         const NOTES: [&str; 6] = [
-            "本引擎是纯算法（频带分析 + 自动门槛），不需要下载任何模型文件。",
+            "本引擎是纯算法（频带分析 / Xbox 原版包络），不需要下载任何模型文件。",
             "Xbox 手柄只有 2 颗马达（低频 + 高频），震动层次受马达物理限制，不是软件问题。",
             "与 DLL 震动同时开启时两者取最大值合并（互不覆盖）；DNF 内建议只用 DLL 模式（受击更精准），音频模式适合免注入场景与其他游戏。",
             "马达保护：持续高输出 10 秒自动限幅 60% 持续 5 秒（防马达过热）。",
-            "换了耳机/音箱/环境之后，建议重新点一次「屏蔽校准」。",
+            "换了耳机/音箱/环境之后，建议重新点一次「屏蔽校准」（D 原版 Xbox 模式除外：该模式使用预设参数）。",
             "白名单条目默认直接复用连发白名单；关掉音频震动时，连发/组合键/DLL 注入行为与旧版完全一致。",
         ];
         th.card(ui, Some("说明"), |ui| {
@@ -1354,7 +1500,7 @@ impl SorahkGui {
         dirty
     }
 
-    /// 当前震动模式的推荐档名：A 经典 = 「音效清晰」，B/C = 「清晰音效」。
+    /// 当前震动模式的推荐档名：A 经典 = 「音效清晰」，B/C = 「清晰音效」，D = 「Xbox 均衡」。
     fn recommended_preset_name(&self) -> &'static str {
         self.backend.with_config(|c| {
             let a = &c.audio_haptics;
@@ -1603,15 +1749,16 @@ pub(super) fn preset_copy(name: &str) -> (&'static str, &'static str) {
         "游戏强劲" => ("打击感拉满", "招招猛震，压制背景音乐"),
         "低频沉浸" => ("看电影 / 大场面", "爆炸低音，轰隆感拉满"),
         "全频强劲" => ("要最猛的裸手感", "所有声音都直接震"),
-        // ★D 模式 7 档（Xbox 3 + 飞智 4）：分档文案必须各自贴合，不能落到兜底的排障文案。
+        // ★D 模式 7 档（原版 Xbox 路线：默认「Xbox 均衡」= 原版核心参数，
+        // 其余为 Xbox 参数变体；旧档名保留只为配置兼容，不再代表 lowpass/envelope/multiband）。
         // 场景 = 什么时候用；手感 = 这一档的听感/体感特点。
-        "Xbox 均衡" => ("Xbox 日常（实测推荐）", "游戏/剧情通吃：轻重适中，背景压一半，长时间也不吵"),
-        "Xbox 冲击" => ("打击感最强", "短促重击顶出来，背景压得最狠，适合动作/格斗"),
-        "Xbox 持久" => ("长时间游玩", "整体更柔和、背景保护最强，久玩手心不累"),
-        "D 低通柔和" => ("安静场景 / 轻盈手感", "只留低频、滤掉高频毛刺，轻震不轰头"),
-        "D 包络饱满" => ("要浑厚连续的震动", "单频正弦包络，震感饱满绵长，少了颗粒感"),
-        "D 多频厚重" => ("大场面 / 层次感", "7 频带各自震动，低频厚重、高频细节分明"),
-        "D 干净利落" => ("要干脆不加修饰", "冲击短、收得快，背景几乎不残留"),
+        "Xbox 均衡" => ("原版对照档", "按本次原版 Xbox 配置输出"),
+        "Xbox 冲击" => ("偏重打击感", "Xbox 冲击变体：更偏短促、手感更硬，适合动作/格斗"),
+        "Xbox 持久" => ("长时间游玩", "Xbox 柔和变体：整体更轻、更平缓"),
+        "D 低通柔和" => ("轻手轻脚 / 安静场景", "Xbox 柔和变体：起振更柔、收尾更长，整体轻一些"),
+        "D 包络饱满" => ("要浑厚连续的震动", "Xbox 饱满变体：起振柔、余韵长，震感更绵"),
+        "D 多频厚重" => ("大场面 / 厚重感", "Xbox 厚重变体：整体更重、冲击更有分量"),
+        "D 干净利落" => ("要干脆利落", "Xbox 干脆变体：起振快、收得干净，背景残留少"),
         _ => ("排障用", "总强度 0%：引擎在跑但不震，用来确认其它环节"),
     }
 }

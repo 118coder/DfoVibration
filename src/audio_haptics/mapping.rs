@@ -10,6 +10,11 @@
 //! xbox6.py 在 int16 原始幅度上标定 (threshold 260~600, map_in_max 4200~6000);
 //! 我们的采集链是归一化 f32 (-1..1)。引擎内部统一乘 XSCALE=32768 还原到 int16
 //! 尺度, 因此 xbox6 的已调参数可以 1:1 平移, 不做任何换算。
+//!
+//! ★2026-12-06: D 模式改回**原版独立 Xbox 算法**（HapticsRouter Xbox 页路线，
+//! `xbox_original`）。本文件的 `XBOX_PRESETS` 只服务该路线：首档「Xbox 均衡」
+//! = 原版核心默认参数，其余档为 Xbox 参数变体；D 不再走 B 的频带跟随 /
+//! multiband 增强层。A/B/C 的参数与预设表完全不受影响。
 
 use crate::state::AudioHapState;
 
@@ -466,61 +471,62 @@ pub const CLASSIC_PRESETS: &[Preset] = &[
     },
 ];
 
-/// ★D 模式 Xbox 预设（2026-12-06）。
+/// ★D 模式 Xbox 原版预设（2026-12-06 架构修正）。
 ///
-/// 来源：HapticsRouter v2.5 Xbox 页（`xbox.*`）经 IDA Pro 反编译导出的配置维度：
-/// `period_ms / gain / deadzone / output_gate / gamma / attack_ms / release_ms /
-/// kick / kick_ms / adaptive_floor / transient_focus / fatigue_protect /
-/// background_protect / max_output / motor_gain / vib_multiplier / input_gain /
-/// auto_calibrate / balance_preset / enable_left / enable_right`。
+/// D 模式走 **HapticsRouter 的独立 Xbox 原版算法**（Xbox 页 `xbox.*` 路线），
+/// 不是 B 模式的频带跟随增强层，也不再声称本表对应原版的
+/// lowpass / envelope / multiband —— 那三种是 HapticsRouter 的飞智系触觉模式，
+/// 与 Xbox 原版路线无关；下面四档沿用旧 D 档名只是为了配置兼容。
 ///
-/// HapticsRouter 仓库"仅文档"、无源码，默认数值运行期生成不可静态读取，
-/// 所以这里是**按同维度重新标定**到本项目 Preset 字段，不是抄原值。
-/// 三档语义：均衡 = 日常；冲击 = 强调 kick/transient（对应 multiband 冲击增强）；
-/// 持久 = 强调 fatigue/background protect（长时间游玩）。
+/// 参数策略（集成/wrapper 注意）：
+/// - 首档「Xbox 均衡」= 原版核心参数（基础强度 1.00 / 双马达开 / 8ms 周期 /
+///   增益 1.50 / 死区 0.10 / 输出门限 54 / 响应曲线 1.28 / 起振 3ms / 释放 20ms）；
+/// - 其余档一律是 **Xbox 参数变体**，不是别的算法；
+/// - 所有档位名与 punch/music/attack/release/dual 数值是预设指纹，**不要改**，
+///   否则旧配置与 wrapper 的档位识别会断。
 pub const XBOX_PRESETS: &[Preset] = &[
     Preset {
         name: "Xbox 均衡",
-        master_gain_pct: 85,
+        master_gain_pct: 100,  // 原版基础强度 1.00
         low_gain_pct: 100,
         high_gain_pct: 100,
-        punch_pct: 100,        // xbox.gamma 中性
-        mask_threshold: 300,   // xbox.deadzone / adaptive_floor
+        punch_pct: 100,        // 指纹（默认档）
+        mask_threshold: 300,   // 指纹（默认档）
         adaptive_threshold: true,
-        auto_profile: true,    // xbox.auto_calibrate / balance_preset
-        music_mask_pct: 45,    // xbox.background_protect
-        quiet_mask: true,      // xbox.output_gate
-        rhythm_pct: 60,        // xbox.period_ms 节奏跟随
+        auto_profile: true,    // 指纹（默认档）
+        music_mask_pct: 45,    // 指纹（默认档；原版无 BGM 开关）
+        quiet_mask: true,      // 指纹（默认档）
+        rhythm_pct: 60,        // 指纹（默认档）
         texture_pct: 25,
-        attack_pct: 45,        // xbox.attack_ms
-        release_pct: 14,       // xbox.release_ms
+        attack_pct: 45,        // 指纹（默认档）
+        release_pct: 14,       // 指纹（默认档）
         dead_zone_pct: 4,
-        map_max: 5000,         // xbox.max_output
-        dual_motor: true,      // xbox.enable_left / enable_right
+        map_max: 5000,         // 指纹（默认档）
+        dual_motor: true,      // 原版双马达开
         vocal_only: false,
-        bass_high_hz: 750,     // xbox.motor_gain 低频分配
+        bass_high_hz: 750,     // 指纹（默认档）
         vocal_low_hz: 600,
         vocal_high_hz: 4200,
     },
     Preset {
         name: "Xbox 冲击",
-        // xbox.kick / kick_ms / transient_focus 拉满：短促重击，配 D 模式 multiband。
+        // Xbox 参数变体：更偏短促、手感更硬（不是原版 lowpass/envelope/multiband）。
         master_gain_pct: 100,
         low_gain_pct: 120,
         high_gain_pct: 110,
-        punch_pct: 135,        // gamma 扩张，只让重击顶出来
+        punch_pct: 135,        // 变体指纹（勿改）
         mask_threshold: 360,
         adaptive_threshold: true,
         auto_profile: false,
-        music_mask_pct: 65,    // 背景压得更狠
+        music_mask_pct: 65,    // 变体指纹（勿改）
         quiet_mask: true,
-        rhythm_pct: 85,        // kick 节奏
+        rhythm_pct: 85,
         texture_pct: 15,
-        attack_pct: 62,        // 快速起振 = kick
-        release_pct: 8,        // 短 kick_ms
+        attack_pct: 62,        // 变体指纹（勿改）
+        release_pct: 8,        // 变体指纹（勿改）
         dead_zone_pct: 6,
         map_max: 5600,
-        dual_motor: true,
+        dual_motor: true,      // 变体指纹（勿改）
         vocal_only: false,
         bass_high_hz: 820,
         vocal_low_hz: 600,
@@ -528,7 +534,7 @@ pub const XBOX_PRESETS: &[Preset] = &[
     },
     Preset {
         name: "Xbox 持久",
-        // xbox.fatigue_protect / background_protect：长时间游玩更柔和。
+        // Xbox 参数变体：整体更轻、更平缓（不是原版算法模式）。
         master_gain_pct: 70,
         low_gain_pct: 90,
         high_gain_pct: 85,
@@ -536,12 +542,12 @@ pub const XBOX_PRESETS: &[Preset] = &[
         mask_threshold: 260,
         adaptive_threshold: true,
         auto_profile: true,
-        music_mask_pct: 80,    // 背景保护最强
+        music_mask_pct: 80,
         quiet_mask: true,
         rhythm_pct: 35,
         texture_pct: 20,
         attack_pct: 38,
-        release_pct: 22,       // 更长余韵，减少频繁冲击
+        release_pct: 22,
         dead_zone_pct: 5,
         map_max: 4200,
         dual_motor: true,
@@ -550,10 +556,11 @@ pub const XBOX_PRESETS: &[Preset] = &[
         vocal_low_hz: 600,
         vocal_high_hz: 4200,
     },
-    /* ── 以下四档对应 HapticsRouter 的 haptic_mode 语义（none/lowpass/envelope/multiband） ── */
+    /* ── 以下四档为 Xbox 参数变体；沿用旧 D 档名只为配置兼容（旧 Config.toml 能对上号），
+     *    不代表原版 lowpass / envelope / multiband 语义。 ── */
     Preset {
         name: "D 低通柔和",
-        // haptic_mode=lowpass：只留低频、砍掉刺耳高频，长时间不累。
+        // Xbox 柔和变体：起振更柔、收尾更长，整体轻一些。
         master_gain_pct: 72,
         low_gain_pct: 110,
         high_gain_pct: 55,
@@ -571,13 +578,13 @@ pub const XBOX_PRESETS: &[Preset] = &[
         map_max: 4600,
         dual_motor: true,
         vocal_only: false,
-        bass_high_hz: 500,     // 低通 = 低带更宽
+        bass_high_hz: 500,     // 变体指纹（勿改）
         vocal_low_hz: 600,
         vocal_high_hz: 2800,
     },
     Preset {
         name: "D 包络饱满",
-        // haptic_mode=envelope：固定频率正弦载波 + 慢 Attack/Release，充实饱满。
+        // Xbox 饱满变体：起振更柔、余韵更长，震感更绵。
         master_gain_pct: 88,
         low_gain_pct: 100,
         high_gain_pct: 95,
@@ -589,11 +596,11 @@ pub const XBOX_PRESETS: &[Preset] = &[
         quiet_mask: true,
         rhythm_pct: 55,
         texture_pct: 35,
-        attack_pct: 25,        // 慢起振 = 饱满
-        release_pct: 30,       // 长释放 = 余韵
+        attack_pct: 25,
+        release_pct: 30,
         dead_zone_pct: 4,
         map_max: 5000,
-        dual_motor: false,     // 同步模式 = 正弦载波双马达同频
+        dual_motor: false,     // 双马达同步变体（指纹，勿改）
         vocal_only: false,
         bass_high_hz: 700,
         vocal_low_hz: 600,
@@ -601,7 +608,7 @@ pub const XBOX_PRESETS: &[Preset] = &[
     },
     Preset {
         name: "D 多频厚重",
-        // haptic_mode=multiband + 飞智冲击增强：多频段加权，低频重量感最强。
+        // Xbox 厚重变体：整体更重、冲击更有分量。
         master_gain_pct: 95,
         low_gain_pct: 135,
         high_gain_pct: 100,
@@ -625,7 +632,7 @@ pub const XBOX_PRESETS: &[Preset] = &[
     },
     Preset {
         name: "D 干净利落",
-        // envelope 变体：短 Attack/Release（README:"想要干净利落可减少 Attack 和 Release"）。
+        // Xbox 干脆变体：起振快、收得干净，背景残留少。
         master_gain_pct: 90,
         low_gain_pct: 100,
         high_gain_pct: 105,
@@ -637,8 +644,8 @@ pub const XBOX_PRESETS: &[Preset] = &[
         quiet_mask: true,
         rhythm_pct: 65,
         texture_pct: 12,
-        attack_pct: 68,        // 快起 = 干净
-        release_pct: 6,        // 快落 = 利落
+        attack_pct: 68,        // 快起（变体指纹）
+        release_pct: 6,        // 快落（变体指纹）
         dead_zone_pct: 7,
         map_max: 5200,
         dual_motor: true,
@@ -654,7 +661,7 @@ pub fn xbox_preset_by_name(name: &str) -> Option<&'static Preset> {
     XBOX_PRESETS.iter().find(|p| p.name == name)
 }
 
-/// 按当前震动模式取内置预设表：A 经典 = 六档原版；B/C/D 智能 = 三档精简版。
+/// 按当前震动模式取内置预设表：A 经典 = 六档原版；B/C = 三档精简；D = Xbox 原版七档。
 pub fn presets_for_mode(mode: u8) -> &'static [Preset] {
     use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_D};
     if mode == AUDIO_ALGO_A {
@@ -701,6 +708,7 @@ pub fn migrate_preset_name(old: &str) -> Option<&'static str> {
 ///   R2.19 前的「人声清晰」与 R2.19d 起的「音效清晰」是同一档，统一落成新名；
 ///   经典表本来就有的其他档名一律不动。
 /// - B/C 智能：旧名 → 新名；被精简掉的档落成「自定义」（参数不动）。
+/// - D 原版 Xbox：Xbox 档名不参与 B/C 迁移，原样保留（切 D 时由 GUI 首次应用「Xbox 均衡」）。
 ///
 /// 只改标签、不动参数：用户听到的手感不该因为改名而变。
 /// 调用点 = 两个装配根（`main.rs` / `src/lite.rs`）载入配置之后。
@@ -728,7 +736,7 @@ pub fn migrate_preset_label(label: &mut String, mode: u8) {
     }
 }
 
-/// 按名字取预设 (找不到 → None)。三张表都查：B/C 三档、A 经典六档、D/Xbox 三档。
+/// 按名字取预设 (找不到 → None)。三张表都查：B/C 三档、A 经典六档、D/Xbox 七档。
 pub fn preset_by_name(name: &str) -> Option<&'static Preset> {
     PRESETS
         .iter()

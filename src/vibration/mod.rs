@@ -270,6 +270,7 @@ pub fn run(state: Arc<AppState>) {
             let mut last_gate_state: Option<(bool, bool, bool)> = None;
             /* 路线诊断: 切换时记一行, 便于日志判读是哪条引擎在跑 */
             let mut last_route: Option<bool> = Some(legacy);
+            let mut d_output_deadline: Option<std::time::Instant> = None;
 
             loop {
                 if state.should_exit.load(Ordering::Relaxed) {
@@ -691,7 +692,22 @@ pub fn run(state: Arc<AppState>) {
                     state.vibration_out_r.store(audio_r as u32, Ordering::Relaxed);
                 }
 
-                std::thread::sleep(std::time::Duration::from_millis(15));
+                // ★D 原版 Xbox 的纯音频出口按 8ms 刷新；游戏事件引擎保留原 15ms 步长。
+                if audio_on
+                    && !enabled
+                    && state.audio_hap.algorithm_mode.load(Ordering::Relaxed)
+                        == crate::state::audio_state::AUDIO_ALGO_D
+                {
+                    let now = std::time::Instant::now();
+                    let period = std::time::Duration::from_millis(8);
+                    let next = d_output_deadline.unwrap_or(now) + period;
+                    let next = if next <= now { now + period } else { next };
+                    d_output_deadline = Some(next);
+                    std::thread::sleep(next.saturating_duration_since(now));
+                } else {
+                    d_output_deadline = None;
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
             }
 
             if let Some(view) = shm_view {

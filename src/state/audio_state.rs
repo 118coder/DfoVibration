@@ -37,7 +37,8 @@ pub fn audio_status_name(status: u8) -> &'static str {
 pub const AUDIO_ALGO_A: u8 = 0; // A 经典 (智能层旁路)
 pub const AUDIO_ALGO_B: u8 = 1; // B AI 智能 (SmartEnhancer)
 pub const AUDIO_ALGO_C: u8 = 2; // C 事件模式 (B 下一代: 多带事件 + BGM 筛选)
-/// ★D 模式 仿飞智系音频算法（HapticsRouter multiband 语义: 多频带加权 + 冲击增强）。
+/// ★D 模式 原版独立 Xbox 音频算法（HapticsRouter Xbox 页 `xbox.*` 路线；
+/// 默认「Xbox 均衡」= 原版核心默认参数，其余档为 Xbox 参数变体；不走 B 增强层）。
 pub const AUDIO_ALGO_D: u8 = 3;
 
 /// 算法模式编号 → 名 (GUI/日志用)。
@@ -50,8 +51,8 @@ pub fn algorithm_mode_name(m: u8) -> &'static str {
     }
 }
 
-/// ★C 模式 模式解析 (纯函数, 可单测; 语义对齐设计文档 §5.2):
-/// * `Some("a"/"b"/"c")` = 显式选择 (大小写不敏感);
+/// ★C/D 模式 模式解析 (纯函数, 可单测; 语义对齐设计文档 §5.2):
+/// * `Some("a"/"b"/"c"/"d")` = 显式选择 (大小写不敏感; "d" = 原版独立 Xbox 路线);
 /// * `Some(其他)` = 非法 → 降级 B (调用方记一次日志);
 /// * `None` = 旧配置无此字段 → 由 smart_enabled 推导 (升级零变化)。
 pub fn resolve_algorithm_mode(mode_cfg: Option<&str>, smart_enabled: bool) -> u8 {
@@ -179,8 +180,8 @@ pub struct AudioHapState {
     pub smart_strength: AtomicU32,
     /// 持续时间/收尾影响 % 0..=100
     pub smart_duration: AtomicU32,
-    // ── ★C 模式 (B 下一代) 参数镜像 ──
-    /// 音频算法模式 (AUDIO_ALGO_A/B/C; 由 audio_algorithm_mode + smart_enabled 解析)
+    // ── ★C/D 模式 参数镜像 ──
+    /// 音频算法模式 (AUDIO_ALGO_A/B/C/D; 由 audio_algorithm_mode + smart_enabled 解析)
     pub algorithm_mode: AtomicU8,
     /// C 事件层增强 % 0..=100 (0 = 整层旁路 = 无损回 B)
     pub c_upgrade: AtomicU32,
@@ -318,11 +319,11 @@ impl AudioHapState {
         self.smart_enabled.store(c.smart_enabled, rel);
         self.smart_strength.store(c.smart_strength_pct.clamp(0, 100), rel);
         self.smart_duration.store(c.smart_duration_pct.clamp(0, 100), rel);
-        /* ★C 模式: 解析显式模式字段 (None = 旧配置按 smart_enabled 推导)。
+        /* ★C/D 模式: 解析显式模式字段 (None = 旧配置按 smart_enabled 推导)。
          * 非法字符串降级 B 并记一次日志 (不刷屏)。 */
         let mode = resolve_algorithm_mode(c.audio_algorithm_mode.as_deref(), c.smart_enabled);
         if let Some(raw) = c.audio_algorithm_mode.as_deref() {
-            if !matches!(raw.to_ascii_lowercase().as_str(), "a" | "b" | "c") {
+            if !matches!(raw.to_ascii_lowercase().as_str(), "a" | "b" | "c" | "d") {
                 static LOGGED: AtomicBool = AtomicBool::new(false);
                 if !LOGGED.swap(true, Ordering::Relaxed) {
                     crate::vibration::vib_log(&format!(

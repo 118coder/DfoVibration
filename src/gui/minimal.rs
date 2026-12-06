@@ -212,12 +212,12 @@ impl SorahkGui {
             ui,
             &th,
             mode_idx,
-            &["A 经典", "B 智能", "C 事件", "D 仿飞智"],
+            &["A 经典", "B 智能", "C 事件", "D 原版Xbox"],
             &[
                 "A 经典：原手感",
                 "B 智能：远近高低自适应",
                 "C 事件：BGM 筛选 + 事件包络",
-                "D 仿飞智：多频带冲击增强",
+                "D 原版Xbox：HapticsRouter Xbox 独立算法",
             ],
             "minimal_audio_mode",
             300.0,
@@ -230,6 +230,10 @@ impl SorahkGui {
             };
             if next != mode {
                 self.backend.set_audio_algorithm_mode(next);
+                if next == AUDIO_ALGO_D {
+                    let preset = self.backend.with_config(|c| c.audio_haptics.preset.clone());
+                    self.ensure_d_xbox_default_preset(&preset);
+                }
                 mode = next;
             }
         }
@@ -238,7 +242,7 @@ impl SorahkGui {
             0 => "A 经典：原手感，逐字节不变",
             1 => "B 智能：远近高低自适应",
             2 => "C 事件：BGM 筛选 + 事件包络",
-            _ => "D 仿飞智：多频带加权 + 冲击增强",
+            _ => "D 原版Xbox：选择 Xbox 均衡对照原版",
         }));
     }
 

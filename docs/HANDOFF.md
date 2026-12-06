@@ -1,5 +1,17 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-06：D 改为真正的 Xbox 路线（本地修改，未整包编译）
+
+- 撤回此前 layered/FFT“忠实复刻”结论。原版 Xbox 是 `0x140074240` 左右 RMS 独立状态机，不走共享 mb 链；旧 `max(B,D)` 无法压低 B 背景。
+- 新增 `src/audio_haptics/xbox_original.rs`；重写 D wrapper/接线，恢复固定48k/384样本、原版线性重采样、SILENT包零采样、空队列输出0但冻结状态；跨D切模式在入样前重建状态。D不使用B/C增强、公共gamma或C旋钮。
+- 原机器码差分：合成3,350帧、WAV67,500帧，全部u8输出一致；合计9帧内部单float差1ULP，严格state全等未通过。opt1/opt3一致。最终wrapper/core离线测试9通过，Rust语法解析成功。
+- 未完成全项目类型检查、Cargo测试、架构守卫、UI/WASAPI实机及手感验收：本地依赖无缓存，未下载，未push。没有新EXE，旧包不能代表本次源码。
+- 仍有发送时序差异：多块PCM仅保留最后控制值，生产者/消费者独立8ms；宿主设备倍率、占空比保护及游戏事件合流保留。不能称完整手感复刻。
+- 分支 `feat/audio-d-mode-xbox-preset`，基线 `2c287eeb34f799847c0a37161a6c1bfbb7b299d7`，本地未提交/未发布；Config.toml未改。
+- 详细交接：`E:\网页小工具\DfoVibration V3版本\交接_D模式_Xbox真实算法与机器码对照_20261206.md`；验证摘要：`E:\haptics_router_lab\out\final_summary.json`。
+- 注意 `sync_and_build.sh` 仍指向旧 `SorahkDFO源码`；活动源码是 `ws/repo`，不得误构旧版。
+
+
 ## 2026-12-02：云端工作流整合为单一文件（本地已改，待推送验证）
 
 - **起因**：仓库原有 6 个工作流文件，`build-windows.yml` 与 `ci.yml` 每次 push main 都重复跑测试；

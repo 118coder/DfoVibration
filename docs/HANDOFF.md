@@ -1,5 +1,14 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-06：独立 Xbox 原版路线测试程序（测试分支，云端全绿）
+
+- 新增独立 bin `haptics-xbox`（产物 `DfoHaptics-Xbox-Test.exe`）：不启动宿主引擎、连发、注入或游戏事件震动；事件驱动读取 WASAPI，按原版 10ms 请求/200ms 等待排空采集包，48k 整数相位重采样，每 384 帧逐块计算并立即写 XInput，不保留最后值、不另设定时发送线程。
+- 复用 `xbox_original.rs` 的原版 074240 核心与 `xinput.rs` 动态 XInput 加载；独立配置 `HapticsXbox.toml`，可导入原版 `.conf`，不会改原配置。界面默认停止、默认只选 1 号手柄，参数运行前锁定。
+- 云端 run `47642221965` success（commit `74ea3d24`）：22 套件 1133 passed/0 failed/4 ignored/2 filtered；`haptics_xbox_pipeline_tests` 13 项、`haptics_xbox_oracle_tests` 3 项全过；release opt-level=z 原版核心 3350/3350 u8 精确、1 帧 float 1 ULP、非 float 全等；无设备回放冒烟通过。
+- 产物已下载并校验：`CI测试包_独立Xbox原版_20261206\DfoHaptics-Xbox-Test.exe`，4,513,280 B，SHA256 `a3a7da95d559919e02da5e9e7d9c8fda1f8930ea12567c47ab515b6b18c8271d`；交付前已本地跑 `--help` 与 `--replay`（不接手柄）。
+- 安全差异（刻意，不同原版）：音源失败不回退 Desktop；停止/错误只归零本次选中的手柄（原版显式停止会清全部 4 个）；更严格的错误处理。真实 WASAPI 时序、手柄驱动与实际手感仍需实机验收。
+- 分支 `feat/standalone-xbox-original`；未合并、未发版。独立程序不改变现有 A/B/C/D 行为。
+
 ## 2026-12-06：D 改为真正的 Xbox 路线（本地修改，未整包编译）
 
 - 撤回此前 layered/FFT“忠实复刻”结论。原版 Xbox 是 `0x140074240` 左右 RMS 独立状态机，不走共享 mb 链；旧 `max(B,D)` 无法压低 B 背景。

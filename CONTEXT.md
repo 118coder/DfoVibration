@@ -72,6 +72,9 @@ src/
 ├── main.rs              完整版装配: 线程启动顺序 / 托盘 / 信号 / auto_inject
 ├── lite_main.rs         简版 bin 入口 (只调 sorahk::lite::run)
 ├── lite.rs              简版装配: 两个引擎线程 / 更新 / LiteTray / 开窗；不装任何输入钩子
+├── haptics_xbox_main.rs 独立 Xbox 原版测试 bin 入口（`--replay` 无设备回放）
+├── haptics_xbox/        独立 Xbox 路线：config/原版conf导入、pipeline逐块处理、runtime事件驱动采集、replay
+├── gui/haptics_xbox.rs  独立测试界面（默认停止，不装配宿主后端）
 ├── lite_tray.rs         ★R2.19b 简版专用托盘: 直接持 Arc<AppState>，不读全局态、无连发暂停项
 ├── config.rs            AppConfig·KeyMapping·VibrationConfig·ACT 梯度·持久化 (serde 字段=冻结契约；
 │                        ★R2.19d 出厂默认 mappings/presets 均为空，不再预置 Q→Q 连发)

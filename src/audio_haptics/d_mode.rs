@@ -8,7 +8,7 @@
 //!
 //! 重要边界：
 //! - D 不走 B/C 的频带/FFT/Smart/公共 gamma/公共 attack-release/deadzone；
-//! - D 不做左右 max 合并，输出由 `finish_tick` 直接写入 `out_l/out_r`；
+//! - D 不做左右 max 合并，`finish_tick` 接收逐块回调并提交统一输出仲裁；
 //! - `master/low/high` 是输出端用户倍率，在 `finish_tick` 只乘一次，不在本文件内乘；
 //! - RMS 累加/除法/sqrt 使用 f32，和原版 caller 的 SSE float 运算顺序一致；
 //! - 非 48kHz 输入按原版 `sub_14005BCE0` 的整数相位线性插值到 48kHz，始终每 384 样本一步；
@@ -187,27 +187,39 @@ impl DMode {
 
     /// 直接吃原始交错 PCM（归一化 f32，[-1,1]），累计满一个 8ms 块后 step。
     ///
-    /// 一次 read 可能包含多个 8ms 块；本实现按原版逐块调用 `step`，但本项目的
-    /// 单出口模型只能把本次 read 的**最后一个块**交给 `finish_tick` 写原子量。
-    /// 因此一次 read 内多个 8ms 块会丢失中间脉冲，这是明确的已知限制，不是等价。
+    /// 兼容末值查询；生产输出使用 `push_pcm_with_callback` 保留每个窗口。
     pub fn push_pcm(
         &mut self,
         data: &[f32],
         channels: usize,
         p: &XboxParams,
     ) -> (f32, f32) {
+        self.push_pcm_with_callback(data, channels, p, &mut |_, _| {})
+    }
+
+    /// ★逐块输出：每个完整窗口立即回调，包括连续相同值；残块不产生输出。
+    pub fn push_pcm_with_callback<F: FnMut(f32, f32)>(
+        &mut self,
+        data: &[f32],
+        channels: usize,
+        p: &XboxParams,
+        on_block: &mut F,
+    ) -> (f32, f32) {
         if channels == 0 {
             return self.last_output();
+        }
+        // 发布前验证整个包，避免先发出正常前半包、随后才发现非有限采样。
+        if data.chunks_exact(channels).any(|frame| {
+            !frame[0].is_finite() || (channels >= 2 && !frame[1].is_finite())
+        }) {
+            self.reset();
+            return (0.0, 0.0);
         }
         for frame in data.chunks_exact(channels) {
             let l = frame[0];
             let r = if channels >= 2 { frame[1] } else { frame[0] };
-            if !l.is_finite() || !r.is_finite() {
-                self.reset();
-                return (0.0, 0.0);
-            }
             if self.source_rate == 48_000 {
-                self.push_48k(l, r, p);
+                self.push_48k(l, r, p, on_block);
             } else {
                 // 原版 sub_14005BCE0：整数相位，余数除以目标率；首帧以自身初始化。
                 self.resample_phase += 48_000;
@@ -219,6 +231,7 @@ impl DMode {
                         prev_l + (l - prev_l) * weight,
                         prev_r + (r - prev_r) * weight,
                         p,
+                        on_block,
                     );
                 }
                 self.previous = Some((l, r));
@@ -233,12 +246,15 @@ impl DMode {
         (0.0, 0.0)
     }
 
-    fn push_48k(&mut self, l: f32, r: f32, p: &XboxParams) {
+    fn push_48k<F: FnMut(f32, f32)>(
+        &mut self, l: f32, r: f32, p: &XboxParams, on_block: &mut F,
+    ) {
         self.sum_l += l * l;
         self.sum_r += r * r;
         self.count += 1;
         if self.count == 48 * D_PERIOD_MS {
             self.finish_block(p);
+            on_block(self.last_l, self.last_r);
         }
     }
 

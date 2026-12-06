@@ -1,5 +1,14 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-06：D 逐块输出修复（进行中，未交付新包）
+
+- 复现依据：一次1152帧输入应发46260→46260→21331，旧D只返回最后21331；8类样本9000块仅交出3005次。
+- DMode/Analyzer已增加逐块callback；原版Xbox核心未改。音频与游戏共享发送仲裁的接线及生命周期检查正在完成。
+- 已运行基础wrapper9测试与新callback3测试，全部通过（包含重复计算的核心测试）。
+- 已跑8类同样本的D callback + 生产scale/DutyGuard/OutputState记录sink：384/1152两种分包共18000个双声道结果，数量/顺序/u16全等原版基准。证据：E:/haptics_router_lab/out/d_output_fix_guard_corrected/results.json。
+- 初次测试发现DutyGuard零起点前5秒误限幅，已用Option表示尚未触发并修复；失败记录保留在out/d_output_fix_first。
+- 此阶段尚未验证完整OutputArbiter、主程序线程/实际XInput及云端整包；不得据此交付或声称实机完全等价。
+
 ## 2026-12-06：独立 Xbox 原版路线测试程序（测试分支，云端全绿）
 
 - 新增独立 bin `haptics-xbox`（产物 `DfoHaptics-Xbox-Test.exe`）：不启动宿主引擎、连发、注入或游戏事件震动；事件驱动读取 WASAPI，按原版 10ms 请求/200ms 等待排空采集包，48k 整数相位重采样，每 384 帧逐块计算并立即写 XInput，不保留最后值、不另设定时发送线程。

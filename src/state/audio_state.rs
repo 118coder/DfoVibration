@@ -195,6 +195,17 @@ pub struct AudioHapState {
     pub out_l: AtomicU16,
     pub out_r: AtomicU16,
     pub status: AtomicU8,
+    /// ★统一出口仲裁: 音频块与游戏 tick 的唯一汇合点。锁覆盖
+    /// epoch/stopped 校验 → 贡献记录 → max 合成 → 发送决策 → XInput 写出。
+    /// 音频边界只失效 audio；游戏边界只失效 game；stop 永久生效。
+    pub(crate) output_arbiter: crate::vibration::core::OutputArbiter,
+    /// 音频配置发布序号 (奇=写入中, 偶=稳定)。引擎批次读它判断参数快照是否一致。
+    pub(crate) audio_config_seq: AtomicU64,
+    /// 音频配置写入串行锁: 多 writer (启动/reload/GUI) 不得交错把奇数翻回偶数。
+    audio_config_write: Mutex<()>,
+    /// 游戏震动配置中“马达倍率段”的发布序号 (奇=写入中, 偶=稳定)。
+    /// 音频回调读取 motor_l/r 前捕获；变化只拒绝当前块，不清理已有音频贡献。
+    motor_config_seq: AtomicU64,
     /// 遥测 (Mutex 因含 String/Vec; 引擎与 GUI 都 try_lock)
     pub telemetry: Mutex<AudioTelemetry>,
 }
@@ -244,6 +255,10 @@ impl Default for AudioHapState {
             out_l: AtomicU16::new(0),
             out_r: AtomicU16::new(0),
             status: AtomicU8::new(AUDIO_STATUS_OFF),
+            output_arbiter: crate::vibration::core::OutputArbiter::production(),
+            audio_config_seq: AtomicU64::new(0),
+            audio_config_write: Mutex::new(()),
+            motor_config_seq: AtomicU64::new(0),
             telemetry: Mutex::new(AudioTelemetry::default()),
         }
     }
@@ -265,7 +280,10 @@ impl AudioHapState {
         )
     }
 
-    /// 归零输出 + 状态 (关闭/暂停/等待时调用)。
+    /// 更新显示/状态并归零电平条 —— **不触碰仲裁输出**。
+    ///
+    /// 输出清理一律走 `invalidate_audio_output`（同锁 clear+dispatch）或在引擎
+    /// 本批 `publish_audio_idle_block(epoch, token)` 中进行，避免旧调用把新代音频清零。
     pub fn set_idle(&self, status: u8) {
         self.out_l.store(0, Ordering::Relaxed);
         self.out_r.store(0, Ordering::Relaxed);
@@ -278,9 +296,139 @@ impl AudioHapState {
         }
     }
 
+    /// 本批空包 audio=0 发布：使用**本批捕获的 epoch + config token**，
+    /// 不读取最新 epoch（防止旧批次空包清掉新配置的音频）。
+    pub fn publish_audio_idle_block(&self, epoch: u64, token: u64) {
+        let _ = self.output_arbiter.submit_audio_checked_display(
+            epoch,
+            crate::vibration::output::Contribution::ZERO,
+            false,
+            /* 锁内实时检查（不能先算 bool 缓存），配置写入中直接拒绝。 */
+            &|| self.audio_config_stable(token),
+            Some((&self.out_l, &self.out_r)),
+        );
+    }
+
+    /// 音频块提交（D per-block / A/B/C 每 tick）。guard 在仲裁锁内检查
+    /// `epoch` + 本批 config token，旧批次/配置写入中直接 RejectedEpoch。
+    pub fn submit_audio_block(
+        &self,
+        epoch: u64,
+        value: crate::vibration::output::Contribution,
+        force: bool,
+        token: u64,
+    ) -> crate::vibration::output::SubmitOutcome {
+        /* 兼容入口: motor token 在调用瞬间取，不是批次快照；生产音频线程应使用
+         * `submit_audio_block_checked` 并在本轮读 motor 倍率前捕获 motor_token。 */
+        self.submit_audio_block_checked(epoch, value, force, token, self.motor_config_token())
+    }
+
+    /// 音频块提交（audio token + motor token 双锁内实时守卫）。
+    pub fn submit_audio_block_checked(
+        &self,
+        epoch: u64,
+        value: crate::vibration::output::Contribution,
+        force: bool,
+        token: u64,
+        motor_token: u64,
+    ) -> crate::vibration::output::SubmitOutcome {
+        self.output_arbiter.submit_audio_checked_display(
+            epoch,
+            value,
+            force,
+            /* 锁内实时检查：两套配置稳定 + 非零输出必须处于启用/自检闸门内。 */
+            &|| {
+                self.audio_config_stable(token)
+                    && self.motor_config_stable(motor_token)
+                    && (value.is_zero() || self.is_enabled() || self.self_check_active())
+            },
+            Some((&self.out_l, &self.out_r)),
+        )
+    }
+
+    /// 音频边界 (关闭/设备错误/白名单切换/模式切换): 只失效 audio，
+    /// **绝不清游戏贡献、绝不复活 stopped**。
+    pub fn invalidate_audio_output(&self, status: u8) {
+        self.out_l.store(0, Ordering::Relaxed);
+        self.out_r.store(0, Ordering::Relaxed);
+        self.status.store(status, Ordering::Relaxed);
+        /* invalidate_audio 内部同锁清 audio + dispatch 新 max(game)，不碰 game。 */
+        let _ = self.output_arbiter.invalidate_audio();
+        if let Ok(mut t) = self.telemetry.try_lock() {
+            t.level_l = 0.0;
+            t.level_r = 0.0;
+            t.smart_active = false;
+            t.smart_duration_ms = 0.0;
+        }
+    }
+
+    /// 条件音频边界（供设备错误/白名单/切源等旧批次来源）：
+    /// 只有 `epoch` 仍是当前音频 epoch 且 config token 稳定时，才同锁清 audio
+    /// 并 dispatch。返回新的 epoch 供调用方刷新；旧批次返回 None。
+    pub fn invalidate_audio_output_checked(
+        &self,
+        status: u8,
+        epoch: u64,
+        token: u64,
+    ) -> Option<u64> {
+        let result = self
+            .output_arbiter
+            .invalidate_audio_checked(epoch, &|| self.audio_config_stable(token));
+        if result.is_some() {
+            self.out_l.store(0, Ordering::Relaxed);
+            self.out_r.store(0, Ordering::Relaxed);
+            self.status.store(status, Ordering::Relaxed);
+            if let Ok(mut t) = self.telemetry.try_lock() {
+                t.level_l = 0.0;
+                t.level_r = 0.0;
+                t.smart_active = false;
+                t.smart_duration_ms = 0.0;
+            }
+        }
+        result
+    }
+
+    /// 马达倍率配置令牌: 偶数稳定 / 奇数写入中。音频批次读取 motor_l/r 前捕获。
+    pub fn motor_config_token(&self) -> u64 {
+        self.motor_config_seq.load(Ordering::Acquire)
+    }
+
+    pub fn motor_config_stable(&self, token: u64) -> bool {
+        token & 1 == 0 && self.motor_config_seq.load(Ordering::Acquire) == token
+    }
+
+    /// 游戏配置开始/结束的马达段窗口: 只拒绝在途音频块，不清理已有音频贡献。
+    pub fn begin_motor_config_update(&self) {
+        self.motor_config_seq.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn end_motor_config_update(&self) {
+        self.motor_config_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// 音频批次一致性令牌: 偶数 = 配置稳定；奇数 = apply_config 正在写参数。
+    /// 引擎在读取参数前记录它，提交前核对，避免新 epoch 配上旧/混合参数。
+    pub fn audio_config_token(&self) -> u64 {
+        self.audio_config_seq.load(Ordering::Acquire)
+    }
+
+    /// 令牌是否仍是同一稳定代 (偶且未变)。
+    pub fn audio_config_stable(&self, token: u64) -> bool {
+        token & 1 == 0 && self.audio_config_seq.load(Ordering::Acquire) == token
+    }
+
     /// 配置 → 原子量镜像 (AppState::new 与 reload_config 共用)。
+    ///
+    /// 并发边界: 开始时把 `audio_config_seq` 置奇数（引擎看到即放弃本批），
+    /// 全字段写完后 `invalidate_audio` 推进音频 epoch 并清掉旧音频贡献，
+    /// 最后恢复偶数。游戏贡献全程不动。
     pub fn apply_config(&self, c: &crate::config::AudioHapticsConfig) {
+        /* 多 writer 串行: 否则 A 的结束偶数会把 B 的“写入中奇数”覆盖成稳定。 */
+        let _writer = self.audio_config_write.lock().unwrap_or_else(|e| e.into_inner());
         let rel = Ordering::Relaxed;
+        self.audio_config_seq.fetch_add(1, Ordering::AcqRel);
+        /* 起始边界: 立即推进 audio epoch，任何在途旧 PCM 批次作废。 */
+        self.output_arbiter.invalidate_audio();
         self.enabled.store(c.enabled, rel);
         self.master_gain.store(c.master_gain_pct.clamp(0, 150), rel);
         self.low_gain.store(c.low_gain_pct.clamp(0, 200), rel);
@@ -337,9 +485,34 @@ impl AudioHapState {
         self.c_sustain_suppress
             .store(c.c_sustain_suppress_pct.clamp(0, 100), rel);
         self.c_bgm_filter.store(c.c_bgm_filter, rel);
+        /* 结束边界: 再次同锁推进 epoch + 清 audio + dispatch；旧批次已无法进入。 */
+        let _ = self.output_arbiter.invalidate_audio();
         if !c.enabled {
+            /* 仅状态/遥测；输出已在上一行同一把仲裁锁内清空。 */
             self.set_idle(AUDIO_STATUS_OFF);
         }
+        self.audio_config_seq.fetch_add(1, Ordering::Release);
+        drop(_writer);
+    }
+
+    /// 测试/自检注入 sink（起线程前调用）。生产不直接绕过 XInput 的测试需要显式注入。
+    pub fn set_output_sink(&mut self, sink: Box<dyn crate::vibration::output::OutputSink>) {
+        self.output_arbiter.set_sink(sink);
+    }
+
+    /// 当前音频输出 epoch（测试/诊断）。
+    pub fn audio_output_epoch(&self) -> u64 {
+        self.output_arbiter.audio_epoch()
+    }
+
+    /// 当前游戏输出 epoch（测试/诊断）。
+    pub fn game_output_epoch(&self) -> u64 {
+        self.output_arbiter.game_epoch()
+    }
+
+    /// 永久停止出口（测试可直接验证 stop 后拒绝非零；生产退出走同实现）。
+    pub fn stop_output(&self) {
+        self.output_arbiter.stop();
     }
 
     /// ★v24.51 马达自检: 让引擎绕过 DSP 直接写 500ms 固定满幅脉冲,

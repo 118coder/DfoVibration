@@ -616,6 +616,17 @@ impl Analyzer {
         data: &[f32],
         channels: usize,
     ) -> FrameOut {
+        self.process_d_pcm_with_callback(p, data, channels, &mut |_, _| {})
+    }
+
+    /// ★逐块输出：遥测仍返回末值，发送方通过回调接收每个完整窗口。
+    pub fn process_d_pcm_with_callback<F: FnMut(f32, f32)>(
+        &mut self,
+        p: &EngineParams,
+        data: &[f32],
+        channels: usize,
+        on_block: &mut F,
+    ) -> FrameOut {
         let profile = d_mode::profile_for_engine(p);
         /* 从 B/C 切入 D，或 D→B→D，或 D 预设切换：清旧块/旧平滑。 */
         if !self.d_mode_active || self.d_profile != Some(profile) {
@@ -631,7 +642,7 @@ impl Analyzer {
             // 原版空队列：第一 tick 输出 0/0，core 与 partial 冻结，不 reset。
             self.d_mode.idle_output()
         } else {
-            self.d_mode.push_pcm(data, channels, &xp)
+            self.d_mode.push_pcm_with_callback(data, channels, &xp, on_block)
         };
         let prev_l = self.vib_l;
         let prev_r = self.vib_r;

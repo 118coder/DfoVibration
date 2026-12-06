@@ -28,7 +28,9 @@ fn haptics_do_not_depend_on_turbo_pause_and_keep_shutdown_zero() {
     assert!(production.contains("let (enabled, audio_on) = haptic_output_gates(&state);"));
     let shutdown = production.split("if state.should_exit.load(Ordering::Relaxed) {")
         .nth(1).unwrap().split("break;").next().unwrap();
-    assert!(shutdown.contains("send_vibration_force_zero();"));
+    assert!(shutdown.contains("state.audio_hap.output_arbiter.stop();"));
+    let core = fs::read_to_string(src_dir().join("vibration/core.rs")).unwrap();
+    assert!(core.contains("state.stop_and_flush(now, &*self.sink)"));
     assert!(shutdown.contains("set_idle(crate::state::AUDIO_STATUS_OFF)"));
     assert!(shutdown.contains("vibration_out_l.store(0"));
     assert!(shutdown.contains("vibration_out_r.store(0"));

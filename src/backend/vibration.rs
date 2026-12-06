@@ -183,6 +183,8 @@ impl BackendService {
     /// 通用参数), 不得被 config 覆盖 —— 字段表与 apply_vibration_config 逐行对应,
     /// 仅去掉 `vibration_params[60]` 一段。
     fn apply_vibration_config_keep_params(&self) {
+        let _writer = self.app.lock_vibration_config_write();
+        self.app.begin_vibration_config_update();
         let v = self.cfg.with_config(|c| c.vibration.clone());
         let a = &self.app;
         let o = Relaxed;
@@ -251,6 +253,7 @@ impl BackendService {
         for i in 0..30 {
             a.vibration_rank_lr[i].store(v.rank_lr[i], o);
         }
+        self.app.end_vibration_config_update();
     }
 
     /// 震动配置更新 (去抖落盘) + **保留 60 槽参数**的部分镜像。

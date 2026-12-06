@@ -60,6 +60,36 @@ fn block_boundary_and_channel_isolation() {
 }
 
 #[test]
+fn callback_keeps_every_block_including_identical_peaks() {
+    let p = XboxParams::default();
+    let mut d = DMode::new(48000.0);
+    let data: Vec<f32> = [0.5, 0.05, 0.0].into_iter()
+        .flat_map(|level| pcm(384, level, level)).collect();
+    let mut blocks = Vec::new();
+    let last = d.push_pcm_with_callback(&data, 2, &p, &mut |l, r| {
+        blocks.push(((l * 255.0).round() as u8, (r * 255.0).round() as u8));
+    });
+    assert_eq!(blocks, [(180, 180), (180, 180), (83, 83)]);
+    assert_eq!(last, (83.0 / 255.0, 83.0 / 255.0));
+}
+
+#[test]
+fn callback_waits_for_complete_window_and_rejects_bad_packet_before_publish() {
+    let p = XboxParams::default();
+    let mut d = DMode::new(48000.0);
+    let mut blocks = Vec::new();
+    d.push_pcm_with_callback(&pcm(383, 0.5, 0.0), 2, &p, &mut |l, r| blocks.push((l, r)));
+    assert!(blocks.is_empty());
+    d.push_pcm_with_callback(&[0.5, 0.0], 2, &p, &mut |l, r| blocks.push((l, r)));
+    assert_eq!(blocks, [(180.0 / 255.0, 0.0)]);
+    blocks.clear();
+    let mut invalid = pcm(384, 0.5, 0.0);
+    invalid.extend([f32::NAN, 0.0]);
+    assert_eq!(d.push_pcm_with_callback(&invalid, 2, &p, &mut |l, r| blocks.push((l, r))), (0.0, 0.0));
+    assert!(blocks.is_empty());
+}
+
+#[test]
 fn packet_partition_does_not_change_pcm_result() {
     let p = XboxParams::default();
     let signal: Vec<f32> = (0..384 * 20)

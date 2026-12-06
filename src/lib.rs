@@ -4,6 +4,8 @@
 //! It is not intended for external use as a library.
 
 pub mod audio_haptics;
+/// 独立 Xbox 音频处理、配置和事件驱动运行时。
+pub mod haptics_xbox;
 pub mod config;
 pub mod gui;
 pub mod hid_layout;

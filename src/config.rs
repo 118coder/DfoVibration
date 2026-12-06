@@ -2205,7 +2205,7 @@ pub const VIBRATION_FILE_ACT: &str = "Vibration-ACT.toml";
 /// 半截文件; 而半截的震动文件会让下次启动直接失败 (见 `load_vibration_tolerantly`)。
 /// 同目录 rename 在 Windows 上走 MoveFileEx(REPLACE_EXISTING), 覆盖是原子的。
 /// 临时名带 pid + 进程内序号: 同一目录下并行写多个配置文件 (测试/多实例) 互不踩踏。
-fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_os_string();

@@ -1,0 +1,7 @@
+{
+  "source_rate": 48000,
+  "wakes": [
+    { "at_us": 0, "packets": [] },
+    { "at_us": 200000, "packets": [] }
+  ]
+}

@@ -136,6 +136,7 @@ fn gui_dependency_allowlist() {
         "i18n", "util", "job_presets", "sequence",
         "hid_layout",   // 键名映射纯函数
         "audio_haptics",// 音频状态名/模式常量/预设表 (纯展示词汇)
+        "haptics_xbox", // 独立测试程序的配置与Controller门面；GUI不直接调用XInput/WASAPI
         "update",       // 更新快照类型/版本常量 (操作走 backend)
     ];
     let mut files = Vec::new();

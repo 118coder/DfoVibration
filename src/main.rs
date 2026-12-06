@@ -10,6 +10,8 @@
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod audio_haptics;
+/// 独立 Xbox 音频处理/运行时（与 lib.rs 同步声明；主版不启动它）。
+mod haptics_xbox;
 /// ★R2.14 前后端分离: 后端服务门面 (与 lib.rs 同步声明)
 mod backend;
 mod config;

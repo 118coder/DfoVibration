@@ -58,6 +58,10 @@ pub struct DParams {
     /// 固定频率正弦载波 Hz（HapticsRouter `env_sine_hz`；0 = 用每带表内载波）。
     /// >0 时覆盖 7 带表载波（用于「包络饱满」类预设）。
     pub carrier_hz: u32,
+    /// ★BGM 门控强度 0..1（复用 C 模式 HPSS+REPET 背景分离；0=无 BGM，1=持续 BGM）。
+    /// 原版 HapticsRouter 无此能力（README 明言 layered"效果可能不好"），
+    /// 这里用本项目已有的真 BGM 分离来压制背景层，语义与 C 的 g_sus 一致。
+    pub bgm_gate: f32,
 }
 
 impl Default for DParams {
@@ -67,6 +71,7 @@ impl Default for DParams {
             background_suppress_pct: 55,
             multiband: true,
             carrier_hz: 0,
+            bgm_gate: 0.0,
         }
     }
 }
@@ -269,9 +274,15 @@ impl DMode {
             tr_sum += env * gain * wl.max(wr);
         }
 
-        // 背景闪避 duck（layered 语义）：瞬态强时压低背景。
+        // 背景闪避 duck：瞬态强时压低背景（layered 语义）+ ★BGM 持续段压制。
+        // BGM 门控来自 C 模式的 HPSS+REPET 真分离（原版 HapticsRouter 无此能力）：
+        // gate→1 且持续时把背景压到 (1-bg_sup·BGM_DUCK)，冲击层保留 —— 这正是
+        // 用户要的"屏蔽背景音乐、只留音效/人声冲击"。两个来源取较大者，不叠加过头。
         let a_duck = 1.0 - (-dt / DUCK_MS).exp();
-        let duck_target = 1.0 - bg_sup * 0.45 * self.punch_env.min(1.0);
+        let transient_duck = 0.45 * self.punch_env.min(1.0);
+        let bgm_duck = 0.85 * p.bgm_gate.clamp(0.0, 1.0);
+        let duck_amount = transient_duck.max(bgm_duck);
+        let duck_target = 1.0 - (bg_sup * duck_amount).min(0.92);
         self.duck += (duck_target - self.duck) * a_duck;
 
         // 非 multiband（=envelope）：左右取同一加权和，不按带分 L/R。
@@ -361,6 +372,29 @@ mod tests {
     }
 
     #[test]
+    fn bgm_gate_suppresses_background_but_keeps_impact() {
+        // 稳定中等能量（模拟持续 BGM）：门控=0 时背景正常输出，门控=1 时背景被压低。
+        // 冲击层（punch_env）不应被 BGM 门控抹掉——否则技能音效也听不见了。
+        let bands = seven(6000.0);
+        let mut d_off = DMode::new(48000.0);
+        let mut d_on = DMode::new(48000.0);
+        let p_off = DParams { bgm_gate: 0.0, ..Default::default() };
+        let p_on = DParams { bgm_gate: 1.0, ..Default::default() };
+        let mut out_off = DOut::default();
+        let mut out_on = DOut::default();
+        for _ in 0..40 {
+            out_off = d_off.fuse(0.0, 0.0, bands, &p_off);
+            out_on = d_on.fuse(0.0, 0.0, bands, &p_on);
+        }
+        assert!(out_on.target_l < out_off.target_l * 0.7,
+                "BGM 门控应明显压低背景: on={} off={}", out_on.target_l, out_off.target_l);
+        // 冲击仍在：瞬态瞬间两边都应有输出（punch 层不走 duck）。
+        let spike = seven(30000.0);
+        let hit_on = d_on.fuse(0.0, 0.0, spike, &p_on);
+        assert!(hit_on.punch > out_on.punch, "BGM 门控不应抹掉冲击层");
+    }
+
+    #[test]
     fn envelope_coefficient_matches_formula() {
         let d = DMode::new(48000.0);
         // exp(-1/(ms·fs/1000))：120ms@48k → exp(-1/(120*48))
@@ -372,7 +406,7 @@ mod tests {
     fn non_multiband_is_left_right_symmetric() {
         let mut d = DMode::new(48000.0);
         let bands = [800.0, 300.0, 2500.0, 1800.0, 900.0, 400.0, 600.0];
-        let p = DParams { punch_pct: 60, background_suppress_pct: 40, multiband: false, carrier_hz: 0 };
+        let p = DParams { punch_pct: 60, background_suppress_pct: 40, multiband: false, carrier_hz: 0, ..Default::default() };
         let out = d.fuse(0.0, 0.0, bands, &p);
         assert!(out.active);
         assert!((out.target_l - out.target_r).abs() < 1e-5, "非 multiband 应左右对称");

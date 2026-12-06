@@ -296,12 +296,13 @@ impl Analyzer {
             let half = FFT_SIZE / 2;
             let (mut bass_sq, mut high_sq, mut voc_sq) = (0f32, 0f32, 0f32);
             let mut disp_sq = [0f32; NUM_BANDS];
-            /* C 模式单遍暂存 (栈数组, 每帧复用; 仅 c_on 时填充) */
+            /* 谱特征单遍暂存 (栈数组, 每帧复用; C 与 D 都要 HPSS/REPET 背景分离) */
+            let need_spec = c_on || d_on;
             let mut power = [0f32; FFT_SIZE / 2];
             for bin in 1..half {
                 let freq = bin as f32 * self.rate / FFT_SIZE as f32;
                 let m2 = cplx[bin].norm_sqr();
-                if c_on {
+                if need_spec {
                     power[bin] = m2;
                 }
                 if freq < bass_hi {
@@ -330,10 +331,12 @@ impl Analyzer {
             self.voc_rms = voc_sq.sqrt() / RMS_NORM * XSCALE;
             got_frame = true;
 
-            /* ── ★C 模式: 本帧谱特征收集 (mode=C 才计算, A/B 零开销) ──
+            /* ── ★谱特征收集 (mode=C 或 D；A/B 零开销) ──
              * 复用同一遍 FFT bin 循环的结果: 5 频带 RMS (int16 尺度) + 24 个
-             * 对数谱组功率 + 功率谱 (谱平坦度/谐波性)。不重算 FFT。 */
-            if c_on {
+             * 对数谱组功率 + 功率谱 (谱平坦度/谐波性)。不重算 FFT。
+             * C 用它做 BGM 门控+事件融合；D 只借 bgm_gate() 压背景层，不调 C::fuse，
+             * 避免双重处理。algorithm_mode 单选，C/D 不会同时为真。 */
+            if need_spec {
                 let mut c_band = [0f32; 5];
                 for (i, &sq) in disp_sq.iter().enumerate() {
                     c_band[i] = sq.sqrt() / RMS_NORM * XSCALE;
@@ -593,6 +596,9 @@ impl Analyzer {
                 // multiband=false（=envelope 单带，如「D 包络饱满」）→ 用固定 env_sine_hz
                 // 34Hz 覆盖，对应原版 envelope 模式的单频载波（sub_140063550 case2）。
                 carrier_hz: if p.c_bgm_filter { 0 } else { 34 },
+                // ★复用 C 模式 HPSS+REPET 的 BGM 门控（D 模式也推 push_frame，
+                // 但不调 C::fuse，避免双重处理）：持续 BGM 段压制背景、保留冲击。
+                bgm_gate: if p.c_bgm_filter { self.c_mode.bgm_gate() } else { 0.0 },
             };
             let dout = self.d_mode.fuse(tl, tr, d_bands, &dp);
             if dout.active {

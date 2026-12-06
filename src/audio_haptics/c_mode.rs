@@ -458,6 +458,16 @@ impl CMode {
         self.frame_time_ms = t;
     }
 
+    /// ★BGM 门控强度（0..1）只读接口：给 D 模式复用同一套 HPSS+REPET 背景分离。
+    ///
+    /// D 模式也推 `push_frame` 但**不调 `fuse`**（避免双重处理），只借这个门控值
+    /// 压制自己的背景层。`gate` 由 `music_machine` 在确认 BGM 持续段时升至 1，
+    /// 安静/事件段回落到 0；语义与 C 的 `g_sus = 1 - m_sustain*gate` 一致。
+    #[inline]
+    pub fn bgm_gate(&self) -> f32 {
+        self.gate
+    }
+
     /* ── 每帧特征（Analyzer 的 FFT hop 循环内调用，每帧一次） ── */
 
     /// 推入一个 FFT 帧并推进全部 C 状态机（帧率 ≈ rate/HOP）。

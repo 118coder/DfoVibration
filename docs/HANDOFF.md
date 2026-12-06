@@ -1,13 +1,17 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
-## 2026-12-07：D预设校准与ABCD模式记忆（验证中）
+## 2026-12-07：D预设校准与ABCD模式记忆（测试分支，最终构建全绿）
 
 - 保留当前均衡核心与逐块输出；D七档名称/说明改为直白手感表达，revision1六档重新校准。旧profile revision0保留旧数值，显示旧名alias不写回；用户明确点击新版内置才用新表。
 - 新增config/audio_snapshot.rs：ABCD各自快照（预设+20通用+5增强+D身份/版本），现有活动字段为权威；后端保存旧槽/恢复新槽一次完成，公共开关/白名单/音源不回滚。GUI所有自动套D均衡移除，切换后本帧不再使用旧快照写入。
 - D稳定ID与revision贯穿配置/运行态/EngineParams，自定义完整保存；首次模式与显式预设应用都遵守同名自定义优先。Lite仅新装默认B并落盘，旧配置保留推导模式。
-- 131组候选×25案例已实测，生产126参数+21倍率与定版JSON一致，新增8项校准测试在无依赖生产partial harness下全过，完整crate待云端。
+- 131组候选×25案例已实测，生产126参数+21倍率与定版JSON一致。最终云端run47676782363全成功：24套件1179 passed/0 failed/4 ignored/2 filtered，额外高压5通过；release opt-level=z下8项模式记忆、8项校准、11项输出测试全通过，核心3350/3350输出精确，1帧状态1ULP。
 - 证据：外部实验输出（d_presets_20261207）中的 recommended_params.json、summary.csv、revision1_verification。Soft会压掉弱短音效；Full长尾是零PCM测试，不保证无包空闲时拖尾；Crisp不做BGM识别。
-- 全量/云端/最终产物状态将于本轮结束补齐。
+- 用户追加名称清理由code-pro完成：13文件21行纯文本更新，相关旧项目名称在源码/注释/文档/测试说明检索无残留；不改变算法及fixture数据，不改许可证或无关第三方引用。
+- 最终代码远程08834495048619b9bf8219191383a52f7f1a3731，本地7fff587cad143623aa44369c970454f0538a4342。测试包目录：E:\网页小工具\DfoVibration V3版本\CI测试包_D预设与模式记忆_20261207。
+- 主程序DfoVibration-Sorahk_R2.19.exe：10220032 B，SHA256 f209f6902af17c1827050da0860a903f3926fadecd923cad1ed9034054386cd6；Lite为7001600 B，SHA256 7e11ac96fe81359d008de420ff9e060dbc9c2a86ff4084795357269dfbf0d6cb。
+- ZIP SHA256 d586923850b46e1b2d10e84f21de7f3e3977f568f02b75b04ad90bf9653c989b，与GitHub artifact digest一致；包内build-info/verification核对提交、哈希和大小。
+- 无设备headless深浅主题截图已检查七卡/选中/说明/布局，首屏需滚动，不代表真实鼠标交互或实机手感验收。交接：E:\网页小工具\DfoVibration V3版本\交接_D预设校准与模式记忆_20261207.md。未合并主线、未正式发版。
 
 ## 2026-12-06：D 逐块输出修复（测试分支，构建全绿）
 

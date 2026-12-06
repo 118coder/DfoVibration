@@ -1,3 +1,19 @@
+本项目许可声明（Dual notice）
+
+原项目由 llnut 创作，采用 MIT License。本仓库建立在原项目之上，依照 MIT
+条款要求，原作者的版权声明与 MIT 许可全文在下方"原始项目 MIT 许可"一节
+完整保留，不做删除或修改。
+
+在此基础之上，摸大王对本项目的修改与新增部分，采用
+Creative Commons Attribution 4.0 International (CC BY 4.0) 授权，署名
+"摸大王, 2025"。MIT 许可允许再授权（sublicense），前提是保留原声明——
+本文件的双重声明即按此执行，两部分同时有效。
+
+  - 原项目（llnut）：MIT License，见文件末尾。
+  - 修改/新增（摸大王, 2025）：CC BY 4.0，见下文完整法律条款。
+
+=======================================================================
+
 Creative Commons Attribution 4.0 International (CC BY 4.0)
 
 Copyright (c) 2025 摸大王
@@ -410,3 +426,29 @@ public licenses.
 
 Creative Commons may be contacted at creativecommons.org.
 
+
+=======================================================================
+
+原始项目 MIT 许可（原作者 llnut，按 MIT 条款原样保留）
+
+MIT License
+
+Copyright (c) 2025 llnut
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

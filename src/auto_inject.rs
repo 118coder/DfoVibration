@@ -85,7 +85,13 @@ const CLIENTS: &[Client] = &[
 const US_EXTEND_MARKER: &str = "us_extend_dll\\DfoVibration.dll";
 
 /// 已知客户端身份标签 (各 profile 构建在 "target=…" 日志串里自证身份; 旧版构建无标签)。
-const PROFILE_TAGS: &[&str] = &["ACT1", "ACT4", "ACT5", "40JP", "90CN", "90US", "60US"];
+/// ★2026-12-07: 补 dof lx 六个新版本 —— S1A12/S2A3/Citris60 (OLD 老代);
+/// S4A21/90CNX/95CN (新代)。运行时进程名一律 DNF.exe, 身份只靠标签自证。
+/// 注意 90CNX 含子串 90CN —— 必须最长匹配优先, 见 `dll_profile_tag`。
+const PROFILE_TAGS: &[&str] = &[
+    "ACT1", "ACT4", "ACT5", "40JP", "90CN", "90US", "60US", // 原有
+    "90CNX", "95CN", "S1A12", "S4A21", "S2A3", "Citris60", // dof lx 六版本
+];
 
 /// 字节串计数 (Vec<u8> 没有现成的 matches)。
 fn count_subst(hay: &[u8], needle: &[u8]) -> usize {
@@ -95,13 +101,22 @@ fn count_subst(hay: &[u8], needle: &[u8]) -> usize {
     hay.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
-/// 读 DLL 字节, 辨认内嵌的客户端身份标签 (命中次数最多者; 无命中 = None)。
+/// 读 DLL 字节, 辨认内嵌的客户端身份标签。
+/// ★2026-12-07 最长标签优先: 90CNX 字节里 90CN/90CNX 都命中, 旧「次数最多者」
+/// 平手时按遍历顺序让 90CN 胜出 → 90CNX 被当成 90CN 判身份冲突。改为先比长度
+/// (更具体者胜), 同长再比次数; 老版单标签结果不变。
 fn dll_profile_tag(path: &std::path::Path) -> Option<&'static str> {
     let data = std::fs::read(path).ok()?;
     let mut best: Option<(&'static str, usize)> = None;
     for t in PROFILE_TAGS {
         let n = count_subst(&data, t.as_bytes());
-        if n > 0 && best.map_or(true, |(_, bn)| n > bn) {
+        if n == 0 {
+            continue;
+        }
+        let better = best.map_or(true, |(bt, bn)| {
+            t.len() > bt.len() || (t.len() == bt.len() && n > bn)
+        });
+        if better {
             best = Some((t, n));
         }
     }
@@ -136,7 +151,7 @@ fn pick_dll_to_inject(
     cands: &[DllCand],
     us_extend: bool,
     process_kind: Option<&str>,
-    dir_has_new: bool,
+    dir_new_tag: Option<&'static str>,
     dir_old_tag: Option<&'static str>,
     route_legacy: bool,
 ) -> Option<(&'static str, bool)> {
@@ -146,12 +161,20 @@ fn pick_dll_to_inject(
     // 客户端身份: 进程名直判最权威; DNF.exe 一名多客时借**单代**部署判 ——
     // 两代并存 = 部署歧义, 不拿任何一代的标签当身份 (否则误放入的 OLD.dll 会否决
     // 正确的新一代 DLL), 交给路线优先级排序。
+    // ★2026-12-07: 原 "只有新代 DLL 就硬编码 90CN" 会让新版本被判身份冲突拒注
+    // (上一轮靠假进程名绕过, 但运行时全是 DNF.exe)。只对新版本标签放行自证身份;
+    // 90CN/90US 老标签仍走旧默认 90CN (保住「90US 误放进 90CN 目录拒绝」)。
+    // S4A21(用户称 86) 也走 S4 体系(DfoVibration.dll), 一并放行; 它的 DLL 已改为
+    // 双路径自启(DllMain 延迟线程 + ClientPatchPluginInit 共用 do_init_once),
+    // 宿主 LoadLibrary 注入即可, 无需再补调导出。
     let kind = match process_kind {
         Some(k) => Some(k),
-        None => match (dir_old_tag, dir_has_new) {
-            (Some(t), false) => Some(t),
-            (None, true) => Some("90CN"),
-            _ => None,
+        None => match (dir_old_tag, dir_new_tag) {
+            (Some(t), None) => Some(t),
+            (None, Some(t)) if matches!(t, "90CNX" | "95CN" | "S4A21") => Some(t),
+            (None, Some(_)) => Some("90CN"),
+            (None, None) => Some("90CN"),
+            (Some(_), Some(_)) => None,
         },
     };
 
@@ -322,9 +345,10 @@ fn step_once(state: &Arc<AppState>) -> bool {
                 cands.push(DllCand { name, from_host, tag });
             }
         }
-        let dir_has_new = dir
-            .map(|d| d.join("DfoVibration.dll").exists())
-            .unwrap_or(false);
+        let dir_new_tag = dir
+            .map(|d| d.join("DfoVibration.dll"))
+            .filter(|p| p.exists())
+            .and_then(|p| dll_profile_tag(&p));
         let dir_old_tag = dir
             .map(|d| d.join("DfoVibration_OLD.dll"))
             .filter(|p| p.exists())
@@ -334,7 +358,7 @@ fn step_once(state: &Arc<AppState>) -> bool {
             &cands,
             us_extend,
             client_kind_from_process(c.process),
-            dir_has_new,
+            dir_new_tag,
             dir_old_tag,
             legacy,
         ) else {
@@ -756,7 +780,7 @@ pub fn host_dir_dll() -> bool {
 
 #[cfg(test)]
 mod decision_tests {
-    use super::{DllCand, client_kind_from_process, pick_dll_to_inject};
+    use super::{DllCand, client_kind_from_process, dll_profile_tag, pick_dll_to_inject};
 
     fn cands(list: &[(&'static str, bool, Option<&'static str>)]) -> Vec<DllCand> {
         list.iter()
@@ -772,7 +796,7 @@ mod decision_tests {
     fn sa_90cn_new_dll_with_legacy_route_still_injects() {
         let c = cands(&[(NEW, false, Some("90CN"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, true, None, true),
+            pick_dll_to_inject(&c, false, None, Some("90CN"), None, true),
             Some((NEW, false))
         );
     }
@@ -782,7 +806,7 @@ mod decision_tests {
     fn sb_act4_old_dll_with_s4_route_still_injects() {
         let c = cands(&[(OLD, false, Some("ACT4"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("ACT4"), false, None, false),
+            pick_dll_to_inject(&c, false, Some("ACT4"), None, None, false),
             Some((OLD, false))
         );
     }
@@ -791,7 +815,7 @@ mod decision_tests {
     #[test]
     fn sc_90us_self_mount_never_injects() {
         let c = cands(&[(OLD, false, Some("ACT1")), (NEW, false, Some("90US"))]);
-        assert_eq!(pick_dll_to_inject(&c, true, None, true, None, true), None);
+        assert_eq!(pick_dll_to_inject(&c, true, None, Some("90US"), None, true), None);
     }
 
     /// S-D ACT1 便携部署: 只有宿主目录 OLD (无标签) —— 兜底注入
@@ -799,7 +823,7 @@ mod decision_tests {
     fn sd_act1_portable_host_dir_fallback() {
         let c = cands(&[(OLD, true, None)]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, false, None, true),
+            pick_dll_to_inject(&c, false, None, None, None, true),
             Some((OLD, true))
         );
     }
@@ -811,22 +835,22 @@ mod decision_tests {
     fn se_both_deployed_tagged() {
         let c = cands(&[(OLD, false, Some("ACT4")), (NEW, false, Some("90CN"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("ACT4"), true, None, false),
+            pick_dll_to_inject(&c, false, Some("ACT4"), Some("90CN"), None, false),
             Some((OLD, false)),
             "身份匹配优先, 与路线无关"
         );
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("ACT4"), true, None, true),
+            pick_dll_to_inject(&c, false, Some("ACT4"), Some("90CN"), None, true),
             Some((OLD, false))
         );
         // dir_old_tag=Some(ACT4) 与现实一致 (目录里那颗 OLD 的标签会传进来)
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, true, Some("ACT4"), true),
+            pick_dll_to_inject(&c, false, None, Some("90CN"), Some("ACT4"), true),
             None,
             "身份不明时路线不裁决"
         );
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, true, Some("ACT4"), false),
+            pick_dll_to_inject(&c, false, None, Some("90CN"), Some("ACT4"), false),
             None
         );
     }
@@ -837,11 +861,11 @@ mod decision_tests {
     fn se2_both_untagged_route_tiebreak() {
         let c = cands(&[(OLD, false, None), (NEW, false, None)]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, true, None, true),
+            pick_dll_to_inject(&c, false, None, None, None, true),
             Some((OLD, false))
         );
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, true, None, false),
+            pick_dll_to_inject(&c, false, None, None, None, false),
             Some((NEW, false))
         );
     }
@@ -851,7 +875,7 @@ mod decision_tests {
     fn se3_dir_untagged_beats_host_conflict() {
         let c = cands(&[(NEW, false, None), (OLD, true, Some("ACT1"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, true, None, false),
+            pick_dll_to_inject(&c, false, None, None, None, false),
             Some((NEW, false))
         );
     }
@@ -859,7 +883,7 @@ mod decision_tests {
     /// S-F 什么都没部署
     #[test]
     fn sf_nothing_deployed_no_injection() {
-        assert_eq!(pick_dll_to_inject(&[], false, None, false, None, true), None);
+        assert_eq!(pick_dll_to_inject(&[], false, None, None, None, true), None);
     }
 
     /// T-A ★智能识别: ARAD(40JP) + 目录 DLL 标签 40JP → 匹配注入 (名字相同无需改名)
@@ -867,7 +891,7 @@ mod decision_tests {
     fn ta_arad_tagged_40jp_matches() {
         let c = cands(&[(OLD, false, Some("40JP"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("40JP"), false, None, true),
+            pick_dll_to_inject(&c, false, Some("40JP"), None, None, true),
             Some((OLD, false))
         );
     }
@@ -877,7 +901,7 @@ mod decision_tests {
     fn tb_profile_conflict_refuses_injection() {
         let c = cands(&[(OLD, false, Some("ACT4"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("40JP"), false, None, true),
+            pick_dll_to_inject(&c, false, Some("40JP"), None, None, true),
             None,
             "错版 DLL 会 hook 错地址, 必须拒绝"
         );
@@ -888,7 +912,7 @@ mod decision_tests {
     fn tc_untagged_dll_falls_back_to_deployment() {
         let c = cands(&[(OLD, false, None)]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("40JP"), false, None, true),
+            pick_dll_to_inject(&c, false, Some("40JP"), None, None, true),
             Some((OLD, false))
         );
     }
@@ -898,7 +922,7 @@ mod decision_tests {
     fn td_dnf_exe_kind_from_dir_tag() {
         let c = cands(&[(OLD, false, Some("ACT4"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, false, Some("ACT4"), true),
+            pick_dll_to_inject(&c, false, None, None, Some("ACT4"), true),
             Some((OLD, false))
         );
     }
@@ -908,7 +932,7 @@ mod decision_tests {
     fn te_dnf_exe_new_dll_tagged_90cn() {
         let c = cands(&[(NEW, false, Some("90CN"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, true, None, false),
+            pick_dll_to_inject(&c, false, None, Some("90CN"), None, false),
             Some((NEW, false))
         );
     }
@@ -918,7 +942,7 @@ mod decision_tests {
     fn tf_90us_dll_in_90cn_dir_refused() {
         let c = cands(&[(NEW, false, Some("90US"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, None, true, None, false),
+            pick_dll_to_inject(&c, false, None, Some("90US"), None, false),
             None,
             "90US 的 hook 地址在 90CN 里全错, 必须拒绝"
         );
@@ -929,7 +953,7 @@ mod decision_tests {
     fn tg_conflict_blocks_untagged_fallback() {
         let c = cands(&[(OLD, false, Some("ACT1")), (OLD, true, None)]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("40JP"), false, None, true),
+            pick_dll_to_inject(&c, false, Some("40JP"), None, None, true),
             None
         );
     }
@@ -941,12 +965,12 @@ mod decision_tests {
         let c = cands(&[(OLD, false, Some("60US"))]);
         // 真身 DFO_fixed_v3.exe
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("60US"), false, None, true),
+            pick_dll_to_inject(&c, false, Some("60US"), None, None, true),
             Some((OLD, false))
         );
         // 路线 S4+ 也不影响 (身份解绑原则)
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("60US"), false, None, false),
+            pick_dll_to_inject(&c, false, Some("60US"), None, None, false),
             Some((OLD, false))
         );
     }
@@ -956,13 +980,13 @@ mod decision_tests {
     fn ub_60us_conflict_refuses() {
         let c = cands(&[(OLD, false, Some("ACT5")), (NEW, false, Some("60US"))]);
         assert_eq!(
-            pick_dll_to_inject(&c, false, Some("60US"), false, None, true),
+            pick_dll_to_inject(&c, false, Some("60US"), None, None, true),
             Some((NEW, false)),
             "同代 NEW 命中 60US 标签时仍注入"
         );
         let c2 = cands(&[(OLD, false, Some("ACT5"))]);
         assert_eq!(
-            pick_dll_to_inject(&c2, false, Some("60US"), false, None, true),
+            pick_dll_to_inject(&c2, false, Some("60US"), None, None, true),
             None
         );
     }
@@ -974,5 +998,58 @@ mod decision_tests {
         assert_eq!(client_kind_from_process("DFO.exe"), Some("60US"));
         assert_eq!(client_kind_from_process("DNF.exe"), None);
         assert_eq!(client_kind_from_process("ARAD.exe"), Some("40JP"));
+    }
+
+    // ── ★2026-12-07 dof lx 六版本 (身份只靠 DLL 标签自证, 运行时进程名全 DNF.exe) ──
+
+    /// V-A OLD 老代三版本 (S1A12/S2A3/Citris60, 用户称 C服): 目录 OLD 带标签 → 身份匹配注入
+    #[test]
+    fn va_old_profile_tagged_injects() {
+        for tag in ["S1A12", "S2A3", "Citris60"] {
+            let c = cands(&[(OLD, false, Some(tag))]);
+            assert_eq!(
+                pick_dll_to_inject(&c, false, None, None, Some(tag), false),
+                Some((OLD, false)),
+                "{} 应作 OLD 代注入",
+                tag
+            );
+        }
+    }
+
+    /// V-B 新代版本 (90CNX/95CN/S4A21=86): DNF.exe + 只有新代 DLL, 靠标签自证身份注入
+    /// (旧逻辑硬编码 90CN 会把它们判成冲突拒注 —— 本轮修的核心 bug)
+    #[test]
+    fn vb_new_profile_tagged_injects() {
+        for tag in ["90CNX", "95CN", "S4A21"] {
+            let c = cands(&[(NEW, false, Some(tag))]);
+            assert_eq!(
+                pick_dll_to_inject(&c, false, None, Some(tag), None, false),
+                Some((NEW, false)),
+                "{} 不应被判成 90CN 冲突",
+                tag
+            );
+        }
+    }
+
+    /// V-C 90CNX 含子串 90CN: 必须判 90CNX (最长标签优先), 纯 90CN 串仍判 90CN
+    #[test]
+    fn vc_substring_longest_match() {
+        let path = std::env::temp_dir().join("sorahk_vc_tag.bin");
+        std::fs::write(&path, b"========.90CNX.alive collect=%d").unwrap();
+        assert_eq!(dll_profile_tag(&path), Some("90CNX"));
+        std::fs::write(&path, b"========.90CN.alive collect=%d").unwrap();
+        assert_eq!(dll_profile_tag(&path), Some("90CN"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// V-E 防回归: 90US 老标签不放行 —— 误放进 90CN 目录仍拒绝 (保住 T-F 语义)
+    #[test]
+    fn ve_90us_still_refused() {
+        let c = cands(&[(NEW, false, Some("90US"))]);
+        assert_eq!(
+            pick_dll_to_inject(&c, false, None, Some("90US"), None, false),
+            None,
+            "90US 不在放行名单, 仍按旧默认 90CN 判冲突"
+        );
     }
 }

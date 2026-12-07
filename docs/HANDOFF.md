@@ -1,5 +1,13 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-07：R2.20 正式发版
+
+- 版本号 `src/update/mod.rs` 的 `APP_VERSION` 由 R2.19 → **R2.20**（CI 产物名、tag、Release 均从该常量读取，只改这一处）。
+- 汇总自 R2.19 以来的全部改动：D 七档预设校准与 ABCD 模式记忆；dof lx 六版本 DLL 自动注入识别（S1A12/S2A3/Citris60 → S1 体系 `DfoVibration_OLD.dll`，90CNX/95CN/S4A21 → S4 体系 `DfoVibration.dll`，S4A21 采集 DLL 双路径自启）；D 模式改接原版 Xbox 独立算法与逐块输出修复；ACT 舒适版震动参数；按键映射 200 组性能优化；许可协议改 CC BY 4.0（保留原作者 MIT 声明）。
+- 发行说明：`docs/release/notes/R2.20.md`；CHANGELOG 顶部新增 R2.20 段。
+- 发版走 `build-windows.yml` 的 `workflow_dispatch`（task=release、tag=R2.20）；先 dry_run 验证构建，再正式发布。
+- **本次发版由 REST API 直接提交 main**（本地 C 盘无可用空间，无法用本地编辑器与备份），本地工作区不参与。
+
 ## 2026-12-07：D预设校准与ABCD模式记忆（测试分支，最终构建全绿）
 
 - 保留当前均衡核心与逐块输出；D七档名称/说明改为直白手感表达，revision1六档重新校准。旧profile revision0保留旧数值，显示旧名alias不写回；用户明确点击新版内置才用新表。

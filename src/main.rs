@@ -20,6 +20,8 @@ mod hid_layout;
 /* ★v24.19b 手柄隐藏暂时下线 —— 与 lib.rs 同步 (实现已移至 docs/frozen/hidhide.rs)。 */
 // mod hidhide;
 mod i18n;
+/// ★R2.22 原生手柄震动 (与 lib.rs 同步声明; bin 各自编译一份模块树)
+mod native_haptics;
 mod input_manager;
 mod input_ownership;
 mod job_presets;

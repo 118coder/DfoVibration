@@ -170,6 +170,114 @@ pub fn ns_rumble(left: u8, right: u8, seq: u8, timing: u8) -> [u8; 48] {
     r
 }
 
+/* ═══════════════ Steam (Valve) ═══════════════
+ * 来源: Linux 内核 drivers/hid/hid-steam.c (GPL) 的 steam_haptic_rumble(),
+ *       字节布局已实际访问核对。本报告构造为纯数据, 不含 GPL 代码。
+ * - 2015 Steam Controller / Steam Deck: feature report 0xEB (report_id=0)
+ * - Steam Controller 2 / Ibex:          output report 0x80
+ * 注意: Windows 上 Steam 客户端会独占 HID 接口, 打不开就静默降级, 不影响主路径。
+ */
+
+pub const VALVE: u16 = 0x28de;
+/// Steam Controller (2015) 有线 / 无线接收器
+pub const STEAM_CONTROLLER: u16 = 0x1102;
+pub const STEAM_CONTROLLER_WIRELESS: u16 = 0x1142;
+/// Steam Deck 内置手柄
+pub const STEAM_DECK: u16 = 0x1205;
+/// Steam Controller 2 (Ibex) 有线 / BLE / Puck / Steam Machine 接收器
+pub const STEAM_CONTROLLER_IBEX: u16 = 0x1302;
+pub const STEAM_CONTROLLER_IBEX_BLE: u16 = 0x1303;
+pub const STEAM_CONTROLLER_PROTEUS: u16 = 0x1304;
+pub const STEAM_CONTROLLER_NEREID: u16 = 0x1305;
+
+/// Steam 手柄报告风格 (决定用 feature 0xEB 还是 output 0x80)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamStyle {
+    /// 2015 Controller / Deck: feature report 0xEB, report_id=0
+    Legacy,
+    /// Controller 2 (Ibex 系): output report 0x80
+    Ibex,
+}
+
+/// 按 PID 判断是否是 Steam 手柄 (VID 0x28de)。
+pub fn is_steam(vendor: u16, product: u16) -> bool {
+    if vendor != VALVE {
+        return false;
+    }
+    matches!(
+        product,
+        STEAM_CONTROLLER
+            | STEAM_CONTROLLER_WIRELESS
+            | STEAM_DECK
+            | STEAM_CONTROLLER_IBEX
+            | STEAM_CONTROLLER_IBEX_BLE
+            | STEAM_CONTROLLER_PROTEUS
+            | STEAM_CONTROLLER_NEREID
+    )
+}
+
+/// 按 PID 选报告风格: Ibex 全系 (1302/1303/1304/1305) 走 output 0x80, 其余走 legacy feature 0xEB。
+pub fn steam_style(product: u16) -> SteamStyle {
+    match product {
+        STEAM_CONTROLLER_IBEX | STEAM_CONTROLLER_IBEX_BLE
+        | STEAM_CONTROLLER_PROTEUS | STEAM_CONTROLLER_NEREID => SteamStyle::Ibex,
+        _ => SteamStyle::Legacy,
+    }
+}
+
+const STEAM_RUMBLE_CMD: u8 = 0xEB;
+const STEAM_IBEX_REPORT_ID: u8 = 0x80;
+
+/// 把 Xbox u16 左右强度 (0..65535) 缩放成内核驱动用的 strong/weak magnitude (0..65535)。
+/// 线性直通 —— 算法层已经做过强度曲线, 这里不再二次处理。
+#[inline]
+fn steam_magnitude(v: u16) -> u16 {
+    v
+}
+
+/// Legacy (2015 / Deck) feature report, 12 字节 (hidapi send_feature_report 格式):
+/// [0]=0x00(report id) [1]=0xEB [2]=0x09(len) [3]=0x00 [4..6]=intensity
+/// [6..8]=left [8..10]=right [10]=left_gain(2) [11]=right_gain(0)
+/// 内核驱动实际传入 intensity=0, gain L=2/R=0, left=strong, right=weak。
+pub fn steam_legacy_rumble(left: u16, right: u16) -> [u8; 12] {
+    let l = steam_magnitude(left);
+    let r = steam_magnitude(right);
+    [
+        0x00, // report id (非 Ibex 固定 0)
+        STEAM_RUMBLE_CMD,
+        0x09,
+        0x00,
+        0x00, // intensity lo
+        0x00, // intensity hi
+        (l & 0xff) as u8,
+        (l >> 8) as u8,
+        (r & 0xff) as u8,
+        (r >> 8) as u8,
+        0x02, // left_gain
+        0x00, // right_gain
+    ]
+}
+
+/// Ibex (Controller 2) output report, 10 字节 (hidapi write 格式):
+/// [0]=0x80(report id) [1]=type(0) [2..4]=intensity [4..6]=left.speed [6]=left.gain(2)
+/// [7..9]=right.speed [9]=right.gain(0)
+pub fn steam_ibex_rumble(left: u16, right: u16) -> [u8; 10] {
+    let l = steam_magnitude(left);
+    let r = steam_magnitude(right);
+    [
+        STEAM_IBEX_REPORT_ID,
+        0x00, // type
+        0x00, // intensity lo
+        0x00, // intensity hi
+        (l & 0xff) as u8,
+        (l >> 8) as u8,
+        0x02, // left.gain
+        (r & 0xff) as u8,
+        (r >> 8) as u8,
+        0x00, // right.gain
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +347,51 @@ mod tests {
         assert_eq!(loud[2], 7);
         assert_eq!(loud[3 + 3], 0x40 + 0x32, "左路满强度到安全上限 0x72");
         assert_eq!(&loud[7..11], &NS_NEUTRAL, "右路强度 0 保持中性");
+    }
+
+    #[test]
+    fn steam_vid_pid_detection() {
+        assert!(is_steam(VALVE, STEAM_CONTROLLER));
+        assert!(is_steam(VALVE, STEAM_CONTROLLER_WIRELESS));
+        assert!(is_steam(VALVE, STEAM_DECK));
+        assert!(is_steam(VALVE, STEAM_CONTROLLER_IBEX));
+        assert!(is_steam(VALVE, STEAM_CONTROLLER_IBEX_BLE));
+        assert!(is_steam(VALVE, STEAM_CONTROLLER_PROTEUS));
+        assert!(is_steam(VALVE, STEAM_CONTROLLER_NEREID));
+        assert!(!is_steam(SONY, DUALSENSE), "PS5 不算 Steam");
+        assert!(!is_steam(0x045e, 0x02ea), "Xbox 不算 Steam");
+        assert_eq!(steam_style(STEAM_DECK), SteamStyle::Legacy);
+        assert_eq!(steam_style(STEAM_CONTROLLER), SteamStyle::Legacy);
+        assert_eq!(steam_style(STEAM_CONTROLLER_IBEX), SteamStyle::Ibex);
+        assert_eq!(steam_style(STEAM_CONTROLLER_IBEX_BLE), SteamStyle::Ibex);
+    }
+
+    #[test]
+    fn steam_legacy_report_layout() {
+        let r = steam_legacy_rumble(0x1234, 0x5678);
+        assert_eq!(r[0], 0x00, "report id=0");
+        assert_eq!(r[1], 0xEB);
+        assert_eq!(r[2], 0x09, "payload len = 9");
+        assert_eq!(r[3], 0x00);
+        assert_eq!(&r[4..6], &[0, 0], "intensity 固定 0");
+        assert_eq!(&r[6..8], &[0x34, 0x12], "left 小端");
+        assert_eq!(&r[8..10], &[0x78, 0x56], "right 小端");
+        assert_eq!(r[10], 0x02, "left_gain=2");
+        assert_eq!(r[11], 0x00, "right_gain=0");
+        // 停震: 左右都 0
+        let stop = steam_legacy_rumble(0, 0);
+        assert_eq!(&stop[6..10], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn steam_ibex_report_layout() {
+        let r = steam_ibex_rumble(0x1234, 0x5678);
+        assert_eq!(r[0], 0x80);
+        assert_eq!(r[1], 0x00, "type=0");
+        assert_eq!(&r[2..4], &[0, 0], "intensity=0");
+        assert_eq!(&r[4..6], &[0x34, 0x12], "left.speed 小端");
+        assert_eq!(r[6], 0x02, "left.gain=2");
+        assert_eq!(&r[7..9], &[0x78, 0x56], "right.speed 小端");
+        assert_eq!(r[9], 0x00, "right.gain=0");
     }
 }

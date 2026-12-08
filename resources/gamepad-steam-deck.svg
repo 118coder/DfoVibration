@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="22 135 545 401" width="545" height="401">
+
+  <g id="steam-deck">
+    
+    <path id="shoulder-l" d="M 38 238 C 46 222, 86 218, 128 224 L 128 238 Z" fill="#1D2122" />
+    <path id="shoulder-r" d="M 562 238 C 554 222, 514 218, 472 224 L 472 238 Z" fill="#1D2122" />
+    
+    <rect x="336" y="230" width="44" height="6" rx="2" fill="#1D2122" />
+    <rect x="424" y="231" width="16" height="5" rx="2" fill="#373F42" />
+
+    
+    <path id="body-main" fill="#222629" d="
+      M 86 234
+      L 514 234
+      C 554 234, 580 256, 582 296
+      L 582 406
+      C 580 448, 554 470, 514 470
+      L 470 470
+      C 454 470, 444 464, 434 462
+      L 166 462
+      C 156 464, 146 470, 130 470
+      L 86 470
+      C 46 470, 20 448, 18 406
+      L 18 296
+      C 20 256, 46 234, 86 234 Z" />
+
+    
+    <path d="M 148 238 L 148 456 C 148 462, 142 466, 134 466" fill="none" stroke="#101010" stroke-width="2" />
+    <path d="M 452 238 L 452 456 C 452 462, 458 466, 466 466" fill="none" stroke="#101010" stroke-width="2" />
+
+    
+    <g id="screen-assembly">
+      
+      <rect x="156" y="250" width="288" height="196" rx="10" fill="#101010" stroke="#2F3336" stroke-width="1.5" />
+      
+      <rect id="screen-display" x="168" y="262" width="264" height="164" rx="4" fill="#1C1D21" />
+      
+      <path d="M 176 262 L 236 262 L 168 358 L 168 274 Z" fill="#2F3336" opacity="0.55" />
+      
+      <rect x="180" y="434" width="32" height="4.5" rx="2.25" fill="#2F3336" />
+      <rect x="388" y="434" width="32" height="4.5" rx="2.25" fill="#2F3336" />
+    </g>
+
+    
+    <g id="left-controls">
+      
+      <g id="btn-view" transform="translate(132, 254)">
+        <rect x="-11" y="-5.5" width="22" height="11" rx="5.5" fill="#101010" stroke="#2F3336" stroke-width="1.2" />
+        <rect x="-4.5" y="-2.5" width="5" height="4" fill="none" stroke="#C0C0C0" stroke-width="1" />
+        <rect x="-1" y="-0.5" width="5" height="4" fill="#101010" stroke="#C0C0C0" stroke-width="1" />
+      </g>
+
+      
+      <g id="dpad" transform="translate(56, 290)">
+        <path d="
+          M -8.5 -24 C -8.5 -25.5, -7 -26.5, 0 -26.5 C 7 -26.5, 8.5 -25.5, 8.5 -24
+          L 8.5 -8.5 L 24 -8.5 C 25.5 -8.5, 26.5 -7, 26.5 0 C 26.5 7, 25.5 8.5, 24 8.5
+          L 8.5 8.5 L 8.5 24 C 8.5 25.5, 7 26.5, 0 26.5 C -7 26.5, -8.5 25.5, -8.5 24
+          L -8.5 8.5 L -24 8.5 C -25.5 8.5, -26.5 7, -26.5 0 C -26.5 -7, -25.5 -8.5, -24 -8.5
+          L -8.5 -8.5 Z" fill="#1D2122" stroke="#05060A" stroke-width="1.2" />
+        <circle r="4.5" fill="#1C1D21" />
+      </g>
+
+      
+      <g id="stick-left" transform="translate(114, 292)">
+        <circle r="24" fill="#1C1D21" />
+        <circle r="19" fill="#101010" />
+        <circle r="16" fill="#2F3336" />
+        <circle r="11.5" fill="#222629" />
+      </g>
+
+      
+      <g id="trackpad-left">
+        <rect x="78" y="338" width="54" height="54" rx="8" fill="#1D2122" />
+        <rect x="82" y="342" width="46" height="46" rx="6" fill="#2F3336" stroke="#1C1D21" stroke-width="1.2" />
+      </g>
+
+      
+      <g id="btn-steam" transform="translate(114, 416)">
+        <rect x="-18" y="-7.5" width="36" height="15" rx="4.5" fill="#1D2122" stroke="#2F3336" stroke-width="1.2" />
+        <text y="0.5" fill="#C0C0C0" font-family="system-ui, -apple-system, sans-serif" font-weight="700" font-size="7.5" letter-spacing="0.4" text-anchor="middle" dominant-baseline="central">STEAM</text>
+      </g>
+    </g>
+
+    
+    <g id="right-controls">
+      
+      <g id="btn-menu" transform="translate(468, 254)">
+        <rect x="-11" y="-5.5" width="22" height="11" rx="5.5" fill="#101010" stroke="#2F3336" stroke-width="1.2" />
+        <line x1="-4.5" y1="-2.5" x2="4.5" y2="-2.5" stroke="#C0C0C0" stroke-width="1.1" stroke-linecap="round" />
+        <line x1="-4.5" y1="0" x2="4.5" y2="0" stroke="#C0C0C0" stroke-width="1.1" stroke-linecap="round" />
+        <line x1="-4.5" y1="2.5" x2="4.5" y2="2.5" stroke="#C0C0C0" stroke-width="1.1" stroke-linecap="round" />
+      </g>
+
+      
+      <g id="stick-right" transform="translate(486, 292)">
+        <circle r="24" fill="#1C1D21" />
+        <circle r="19" fill="#101010" />
+        <circle r="16" fill="#2F3336" />
+        <circle r="11.5" fill="#222629" />
+      </g>
+
+      
+      <g id="face-buttons" transform="translate(544, 290)" font-family="system-ui, -apple-system, sans-serif" font-weight="700" font-size="11.5" text-anchor="middle" dominant-baseline="central">
+        
+        <g id="btn-y" transform="translate(0, -21)">
+          <circle r="10.5" fill="#1D2122" stroke="#05060A" stroke-width="1.2" />
+          <text y="0.5" fill="#FFFFFF">Y</text>
+        </g>
+        
+        <g id="btn-b" transform="translate(21, 0)">
+          <circle r="10.5" fill="#1D2122" stroke="#05060A" stroke-width="1.2" />
+          <text y="0.5" fill="#FFFFFF">B</text>
+        </g>
+        
+        <g id="btn-a" transform="translate(0, 21)">
+          <circle r="10.5" fill="#1D2122" stroke="#05060A" stroke-width="1.2" />
+          <text y="0.5" fill="#FFFFFF">A</text>
+        </g>
+        
+        <g id="btn-x" transform="translate(-21, 0)">
+          <circle r="10.5" fill="#1D2122" stroke="#05060A" stroke-width="1.2" />
+          <text y="0.5" fill="#FFFFFF">X</text>
+        </g>
+      </g>
+
+      
+      <g id="trackpad-right">
+        <rect x="468" y="338" width="54" height="54" rx="8" fill="#1D2122" />
+        <rect x="472" y="342" width="46" height="46" rx="6" fill="#2F3336" stroke="#1C1D21" stroke-width="1.2" />
+      </g>
+
+      
+      <g id="btn-qam" transform="translate(486, 416)">
+        <rect x="-18" y="-7.5" width="36" height="15" rx="4.5" fill="#1D2122" stroke="#2F3336" stroke-width="1.2" />
+        <circle cx="-6" cy="0" r="1.7" fill="#C0C0C0" />
+        <circle cx="0" cy="0" r="1.7" fill="#C0C0C0" />
+        <circle cx="6" cy="0" r="1.7" fill="#C0C0C0" />
+      </g>
+    </g>
+  </g>
+</svg>

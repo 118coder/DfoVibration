@@ -25,6 +25,12 @@ pub(crate) fn gamepad_color_image_for(
         (super::layout::PadLayout::DualSense, false) => include_bytes!("../../../resources/gamepad-ps5-light.svg"),
         (super::layout::PadLayout::SwitchPro, true) => include_bytes!("../../../resources/gamepad-ns.svg"),
         (super::layout::PadLayout::SwitchPro, false) => include_bytes!("../../../resources/gamepad-ns-light.svg"),
+        (super::layout::PadLayout::SteamDeck, true) => include_bytes!("../../../resources/gamepad-steam-deck.svg"),
+        (super::layout::PadLayout::SteamDeck, false) => include_bytes!("../../../resources/gamepad-steam-deck-light.svg"),
+        (super::layout::PadLayout::SteamController2, true) => include_bytes!("../../../resources/gamepad-steam-controller-2.svg"),
+        (super::layout::PadLayout::SteamController2, false) => include_bytes!("../../../resources/gamepad-steam-controller-2-light.svg"),
+        (super::layout::PadLayout::SteamController, true) => include_bytes!("../../../resources/gamepad-steam-controller.svg"),
+        (super::layout::PadLayout::SteamController, false) => include_bytes!("../../../resources/gamepad-steam-controller-light.svg"),
     };
     gamepad_color_image_from_data(svg_data)
 }

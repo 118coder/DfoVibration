@@ -1,4 +1,4 @@
-//! ★R2.22 原生手柄震动输出 (PS5 DualSense / NS Pro)。
+//! ★R2.22 原生手柄震动输出 (PS5 DualSense / NS Pro / Steam 系)。
 //!
 //! 定位: 算法层输出的 Xbox 左右马达强度 (u16) 经 [`report`] 转译成手柄原生 HID 报告。
 //! **不改任何震动算法**, 只在出口多写一路设备。
@@ -10,7 +10,9 @@
 //! - 独立 writer 线程: HID 写可能阻塞, 绝不在震动回调线程里直接写;
 //! - 退出归零: 线程退出前给两台设备各发一次"停震"报告。
 //!
-//! 参考: LionSpacer/horizon (MIT) 的 horizon-dualsense, dekuNukem NS 逆向笔记。
+//! Steam: 内核 hid-steam.c 协议 (feature 0xEB / output 0x80), 尽力而为;
+//!   Windows 上 Steam 客户端会独占 HID, 打不开就静默降级。
+//! 参考: LionSpacer/horizon (MIT) 的 horizon-dualsense, dekuNukem NS 逆向笔记, Linux hid-steam.c。
 
 pub mod report;
 
@@ -27,12 +29,16 @@ pub enum NativePad {
     None,
     DualSense,
     SwitchPro,
+    /// Steam Controller 2015 / Steam Deck (feature report 0xEB)
+    SteamLegacy,
+    /// Steam Controller 2 / Ibex 系 (output report 0x80)
+    SteamIbex,
 }
 
 /// 开关: 全局原生震动 + 蓝牙输出。默认全局开、蓝牙关。
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static BLUETOOTH: AtomicBool = AtomicBool::new(false);
-/// 当前 writer 打开的设备类型 (0=none, 1=DS, 2=NS), 供 UI/诊断查询。
+/// 当前 writer 打开的设备类型 (0=none, 1=DS, 2=NS, 3=SteamLegacy, 4=SteamIbex), 供 UI/诊断查询。
 static ACTIVE_PAD: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_enabled(on: bool) {
@@ -54,6 +60,8 @@ pub fn active_pad() -> NativePad {
     match ACTIVE_PAD.load(Ordering::Relaxed) {
         1 => NativePad::DualSense,
         2 => NativePad::SwitchPro,
+        3 => NativePad::SteamLegacy,
+        4 => NativePad::SteamIbex,
         _ => NativePad::None,
     }
 }
@@ -113,31 +121,46 @@ struct OpenPad {
     seq: u8,
     timing: u8,
     vibration: report::Vibration,
-    last_sent: Option<(u8, u8)>,
+    last_sent: Option<(u16, u16)>,
 }
 
 impl OpenPad {
-    /// 写一帧 (左右为 0..255)。相同强度去重; 失败返回 Err 交上层处理。
-    fn send(&mut self, left: u8, right: u8) -> Result<(), hidapi::HidError> {
+    /// 写一帧 (左右为 Xbox u16 0..65535)。相同强度去重; 失败返回 Err 交上层处理。
+    /// Steam 手柄用 u16 原值 (内核 strong/weak magnitude 语义), PS5/NS 用 u8。
+    fn send(&mut self, left: u16, right: u16) -> Result<(), hidapi::HidError> {
         if self.last_sent == Some((left, right)) {
             return Ok(());
         }
         match self.kind {
             NativePad::DualSense => {
+                let l = report::xbox_to_byte(left);
+                let r = report::xbox_to_byte(right);
                 if self.bluetooth {
-                    let frame = report::ds_bluetooth(left, right, self.vibration, true, self.seq);
+                    let frame = report::ds_bluetooth(l, r, self.vibration, true, self.seq);
                     self.device.write(&frame)?;
                     self.seq = self.seq.wrapping_add(1) & 0x0f;
                 } else {
-                    let frame = report::ds_usb(left, right, self.vibration, true);
+                    let frame = report::ds_usb(l, r, self.vibration, true);
                     self.device.write(&frame)?;
                 }
             }
             NativePad::SwitchPro => {
-                let frame = report::ns_rumble(left, right, self.seq, self.timing);
+                let l = report::xbox_to_byte(left);
+                let r = report::xbox_to_byte(right);
+                let frame = report::ns_rumble(l, r, self.seq, self.timing);
                 self.device.write(&frame)?;
                 self.seq = self.seq.wrapping_add(1) & 0x0f;
                 self.timing = self.timing.wrapping_add(1);
+            }
+            NativePad::SteamLegacy => {
+                // feature report: hidapi 首字节为 report id (0), 后面 11 字节 payload
+                let frame = report::steam_legacy_rumble(left, right);
+                self.device.send_feature_report(&frame)?;
+            }
+            NativePad::SteamIbex => {
+                // output report 0x80: hidapi 首字节为 report id
+                let frame = report::steam_ibex_rumble(left, right);
+                self.device.write(&frame)?;
             }
             NativePad::None => {}
         }
@@ -162,6 +185,12 @@ fn open_pad(api: &HidApi) -> Option<OpenPad> {
             NativePad::DualSense
         } else if report::is_switch_pro(vid, pid) {
             NativePad::SwitchPro
+        } else if report::is_steam(vid, pid) {
+            // Steam 手柄: Steam 客户端运行时会独占 HID, 打不开就静默跳过 (尽力而为)
+            match report::steam_style(pid) {
+                report::SteamStyle::Legacy => NativePad::SteamLegacy,
+                report::SteamStyle::Ibex => NativePad::SteamIbex,
+            }
         } else {
             continue;
         };
@@ -179,7 +208,7 @@ fn open_pad(api: &HidApi) -> Option<OpenPad> {
         let vibration = if kind == NativePad::DualSense {
             report::ds_vibration(pid, None)
         } else {
-            report::Vibration::V2 // NS 不用此字段
+            report::Vibration::V2 // NS / Steam 不用此字段
         };
         return Some(OpenPad {
             kind,
@@ -196,13 +225,18 @@ fn open_pad(api: &HidApi) -> Option<OpenPad> {
     if bt_allowed {
         if let Some((info, kind)) = bt_candidate {
             if let Ok(device) = info.open_device(api) {
+                let vibration = if kind == NativePad::DualSense {
+                    report::ds_vibration(info.product_id(), None)
+                } else {
+                    report::Vibration::V2
+                };
                 return Some(OpenPad {
                     kind,
                     device,
                     bluetooth: true,
                     seq: 0,
                     timing: 0,
-                    vibration: report::ds_vibration(info.product_id(), None),
+                    vibration,
                     last_sent: None,
                 });
             }
@@ -239,6 +273,8 @@ fn writer_loop(rx: mpsc::Receiver<Frame>, stop: Arc<AtomicBool>) {
                 match pad.as_ref().map(|p| p.kind) {
                     Some(NativePad::DualSense) => 1,
                     Some(NativePad::SwitchPro) => 2,
+                    Some(NativePad::SteamLegacy) => 3,
+                    Some(NativePad::SteamIbex) => 4,
                     _ => 0,
                 },
                 Ordering::Relaxed,
@@ -252,10 +288,9 @@ fn writer_loop(rx: mpsc::Receiver<Frame>, stop: Arc<AtomicBool>) {
             }
             continue;
         }
-        let left = report::xbox_to_byte(frame.left);
-        let right = report::xbox_to_byte(frame.right);
+        // 直接传 u16 原值: send() 内部按设备类型决定用 u8 (PS5/NS) 还是 u16 (Steam)
         if let Some(p) = pad.as_mut() {
-            if let Err(e) = p.send(left, right) {
+            if let Err(e) = p.send(frame.left, frame.right) {
                 // 写失败: 丢弃会话, 下轮重新枚举
                 if last_error_log.elapsed() >= Duration::from_secs(10) {
                     last_error_log = Instant::now();

@@ -18,6 +18,12 @@ pub enum PadLayout {
     DualSense,
     /// Nintendo Switch Pro
     SwitchPro,
+    /// Steam Deck 掌机
+    SteamDeck,
+    /// Steam Controller 2 (2026 / Ibex)
+    SteamController2,
+    /// Valve Steam Controller (2015)
+    SteamController,
 }
 
 impl PadLayout {
@@ -26,15 +32,26 @@ impl PadLayout {
             PadLayout::Xbox => "xbox",
             PadLayout::DualSense => "ps5",
             PadLayout::SwitchPro => "ns",
+            PadLayout::SteamDeck => "steam_deck",
+            PadLayout::SteamController2 => "steam_controller_2",
+            PadLayout::SteamController => "steam_controller",
         }
     }
 
     /// 按 VID:PID 判断布局; 未知手柄一律 Xbox (保持旧行为)。
     pub fn from_vid_pid(vid: u16, pid: u16) -> Self {
-        if crate::native_haptics::report::is_dualsense(vid, pid) {
+        let report = crate::native_haptics::report;
+        if report::is_dualsense(vid, pid) {
             PadLayout::DualSense
-        } else if crate::native_haptics::report::is_switch_pro(vid, pid) {
+        } else if report::is_switch_pro(vid, pid) {
             PadLayout::SwitchPro
+        } else if report::is_steam(vid, pid) {
+            use crate::native_haptics::report::SteamStyle;
+            match (pid, report::steam_style(pid)) {
+                (report::STEAM_DECK, _) => PadLayout::SteamDeck,
+                (_, SteamStyle::Ibex) => PadLayout::SteamController2,
+                _ => PadLayout::SteamController, // 2015 有线/无线
+            }
         } else {
             PadLayout::Xbox
         }
@@ -49,6 +66,12 @@ impl PadLayout {
             (PadLayout::DualSense, false) => "gamepad-ps5-light.svg",
             (PadLayout::SwitchPro, true) => "gamepad-ns.svg",
             (PadLayout::SwitchPro, false) => "gamepad-ns-light.svg",
+            (PadLayout::SteamDeck, true) => "gamepad-steam-deck.svg",
+            (PadLayout::SteamDeck, false) => "gamepad-steam-deck-light.svg",
+            (PadLayout::SteamController2, true) => "gamepad-steam-controller-2.svg",
+            (PadLayout::SteamController2, false) => "gamepad-steam-controller-2-light.svg",
+            (PadLayout::SteamController, true) => "gamepad-steam-controller.svg",
+            (PadLayout::SteamController, false) => "gamepad-steam-controller-light.svg",
         }
     }
 }
@@ -105,6 +128,34 @@ fn position_for(layout: PadLayout, id: usize, default: (f32, f32)) -> (f32, f32)
             22 => (0.2385, 0.3516), 23 => (0.6642, 0.5511),
             _ => default,
         },
+        // Steam Deck: 握持居中, 左手区(十字/摇杆/触控板)在左端, 右手区(面键/摇杆/触控板)在右端
+        PadLayout::SteamDeck => match id {
+            4 => (0.0624, 0.3317), 5 => (0.0624, 0.4414), 6 => (0.0220, 0.3865), 7 => (0.1028, 0.3865),
+            8 => (0.1688, 0.3367), 9 => (0.1688, 0.4464), 10 => (0.1284, 0.3915), 11 => (0.2092, 0.3915),
+            12 => (0.8514, 0.3367), 13 => (0.8514, 0.4464), 14 => (0.8110, 0.3915), 15 => (0.8917, 0.3915),
+            16 => (0.9193, 0.3865), 17 => (0.9578, 0.3342), 18 => (0.9963, 0.3865), 19 => (0.9578, 0.4389),
+            20 => (0.2018, 0.2968), 21 => (0.8183, 0.2968),
+            22 => (0.1523, 0.5736), 23 => (0.8679, 0.5736), // 22/23 映射到左右触控板中心
+            _ => default,
+        },
+        PadLayout::SteamController2 => match id {
+            4 => (0.1615, 0.2868), 5 => (0.1615, 0.4065), 6 => (0.1174, 0.3466), 7 => (0.2055, 0.3466),
+            8 => (0.3376, 0.3117), 9 => (0.3376, 0.4214), 10 => (0.2972, 0.3666), 11 => (0.3780, 0.3666),
+            12 => (0.6826, 0.3117), 13 => (0.6826, 0.4214), 14 => (0.6422, 0.3666), 15 => (0.7229, 0.3666),
+            16 => (0.8128, 0.3466), 17 => (0.8587, 0.2843), 18 => (0.9046, 0.3466), 19 => (0.8587, 0.4090),
+            20 => (0.2972, 0.2219), 21 => (0.7229, 0.2219),
+            22 => (0.4624, 0.3666), 23 => (0.5578, 0.3666), // Steam / QAM 键
+            _ => default,
+        },
+        PadLayout::SteamController => match id {
+            4 => (0.2239, 0.3766), 5 => (0.2239, 0.3766), 6 => (0.2239, 0.3766), 7 => (0.2239, 0.3766), // 左侧触控板 (无十字键)
+            8 => (0.3560, 0.5461), 9 => (0.3560, 0.6559), 10 => (0.3156, 0.6010), 11 => (0.3963, 0.6010),
+            12 => (0.6642, 0.5387), 13 => (0.6642, 0.6633), 14 => (0.6183, 0.6010), 15 => (0.7101, 0.6010),
+            16 => (0.6183, 0.6010), 17 => (0.6642, 0.5387), 18 => (0.7101, 0.6010), 19 => (0.6642, 0.6633),
+            20 => (0.4147, 0.3466), 21 => (0.6055, 0.3466),
+            22 => (0.2239, 0.3766), 23 => (0.7963, 0.3766), // 左右触控板
+            _ => default,
+        },
     };
     xy
 }
@@ -139,6 +190,31 @@ fn relabel(
         (PadLayout::SwitchPro, 19) => ("B", "B 键"),
         (PadLayout::SwitchPro, 20) => ("−", "Minus"),
         (PadLayout::SwitchPro, 21) => ("+", "Plus"),
+        // Steam 系: 用 Steam 语义标签; 面键沿用 ABXY; QAM/Steam 键映射到系统键槽
+        (PadLayout::SteamDeck, 0) => ("L2", "L2 扳机"),
+        (PadLayout::SteamDeck, 1) => ("L1", "L1 肩键"),
+        (PadLayout::SteamDeck, 2) => ("R2", "R2 扳机"),
+        (PadLayout::SteamDeck, 3) => ("R1", "R1 肩键"),
+        (PadLayout::SteamDeck, 20) => ("◉", "View"),
+        (PadLayout::SteamDeck, 21) => ("☰", "Menu"),
+        (PadLayout::SteamDeck, 22) => ("▣", "左触控板"),
+        (PadLayout::SteamDeck, 23) => ("▣", "右触控板"),
+        (PadLayout::SteamController2, 0) => ("L2", "L2 扳机"),
+        (PadLayout::SteamController2, 1) => ("L1", "L1 肩键"),
+        (PadLayout::SteamController2, 2) => ("R2", "R2 扳机"),
+        (PadLayout::SteamController2, 3) => ("R1", "R1 肩键"),
+        (PadLayout::SteamController2, 20) => ("◉", "View"),
+        (PadLayout::SteamController2, 21) => ("☰", "Menu"),
+        (PadLayout::SteamController2, 22) => ("◆", "Steam 键"),
+        (PadLayout::SteamController2, 23) => ("▣", "QAM 键"),
+        (PadLayout::SteamController, 0) => ("L2", "L2 扳机"),
+        (PadLayout::SteamController, 1) => ("L1", "L1 肩键"),
+        (PadLayout::SteamController, 2) => ("R2", "R2 扳机"),
+        (PadLayout::SteamController, 3) => ("R1", "R1 肩键"),
+        (PadLayout::SteamController, 20) => ("◉", "Back"),
+        (PadLayout::SteamController, 21) => ("☰", "Start"),
+        (PadLayout::SteamController, 22) => ("▣", "左触控板"),
+        (PadLayout::SteamController, 23) => ("▣", "右触控板"),
         _ => (default_short, default_label),
     }
 }
@@ -158,11 +234,16 @@ mod tests {
         assert_eq!(PadLayout::from_vid_pid(0x057e, 0x2009), PadLayout::SwitchPro);
         assert_eq!(PadLayout::from_vid_pid(0x045e, 0x02ea), PadLayout::Xbox);
         assert_eq!(PadLayout::from_vid_pid(0x20bc, 0x5159), PadLayout::Xbox);
+        // Steam 系 (VID 28de)
+        assert_eq!(PadLayout::from_vid_pid(0x28de, 0x1205), PadLayout::SteamDeck);
+        assert_eq!(PadLayout::from_vid_pid(0x28de, 0x1302), PadLayout::SteamController2);
+        assert_eq!(PadLayout::from_vid_pid(0x28de, 0x1102), PadLayout::SteamController);
+        assert_eq!(PadLayout::from_vid_pid(0x28de, 0x1142), PadLayout::SteamController);
     }
 
     #[test]
     fn all_layouts_have_24_slots_in_range() {
-        for layout in [PadLayout::Xbox, PadLayout::DualSense, PadLayout::SwitchPro] {
+        for layout in [PadLayout::Xbox, PadLayout::DualSense, PadLayout::SwitchPro, PadLayout::SteamDeck, PadLayout::SteamController2, PadLayout::SteamController] {
             let slots = slots_for(layout);
             assert_eq!(slots.len(), 24);
             for s in slots {
@@ -174,7 +255,7 @@ mod tests {
 
     #[test]
     fn slot_ids_stable_across_layouts() {
-        for layout in [PadLayout::Xbox, PadLayout::DualSense, PadLayout::SwitchPro] {
+        for layout in [PadLayout::Xbox, PadLayout::DualSense, PadLayout::SwitchPro, PadLayout::SteamDeck, PadLayout::SteamController2, PadLayout::SteamController] {
             let slots = slots_for(layout);
             for (i, s) in slots.iter().enumerate() {
                 assert_eq!(s.id, i, "槽位 id 必须稳定 (配置兼容)");
@@ -185,7 +266,7 @@ mod tests {
     #[test]
     fn coordinates_match_each_svg_buttons() {
         // 三套手柄按钮位置不同: 坐标按各自 SVG 内部按钮实测标定, 都须落在图内
-        for layout in [PadLayout::Xbox, PadLayout::DualSense, PadLayout::SwitchPro] {
+        for layout in [PadLayout::Xbox, PadLayout::DualSense, PadLayout::SwitchPro, PadLayout::SteamDeck, PadLayout::SteamController2, PadLayout::SteamController] {
             let slots = slots_for(layout);
             assert_eq!(slots.len(), 24);
             for s in &slots {

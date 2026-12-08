@@ -58,17 +58,55 @@ pub const SVG_W: f32 = 545.0;
 pub const SVG_H: f32 = 401.0;
 
 /// 生成某布局下 24 个槽位。
-/// 坐标 / 半径 / kind / default_trigger 一律沿用原表 (保证语义与配置兼容),
-/// 只按手柄替换标签文字 (PS5 的 △○×□ / NS 的 A B 对调)。
+/// 坐标按各手柄 SVG 内部按钮实测位置标定 (viewBox 22 135 545 401),
+/// kind / 半径 / default_trigger / id 沿用原表 (保证语义与配置兼容),
+/// 标签按手柄替换 (PS5 的 △○×□ / NS 的 A B 对调)。
 pub fn slots_for(layout: PadLayout) -> Vec<GamepadSlot> {
     super::model::SLOTS
         .iter()
         .copied()
         .map(|s| {
             let (short, label) = relabel(layout, s.id, s.short, s.label);
-            GamepadSlot { short, label, ..s }
+            let pos = position_for(layout, s.id, s.pos);
+            GamepadSlot { pos, short, label, ..s }
         })
         .collect()
+}
+
+/// 各手柄按钮中心 (归一化, viewBox 22 135 545 401)。来自 SVG 内部按钮实测坐标。
+/// id 0..3 为扳机/肩键 (上方筐筐已删, 沿用原表肩线位置); id 22/23 摇杆按下 = 摇杆中心。
+fn position_for(layout: PadLayout, id: usize, default: (f32, f32)) -> (f32, f32) {
+    // (nx, ny) 由 (x-22)/545, (y-135)/401 得出
+    let xy = match layout {
+        PadLayout::Xbox => match id {
+            4 => (0.3596, 0.4688), 5 => (0.3596, 0.6434), 6 => (0.2954, 0.5561), 7 => (0.4239, 0.5561),
+            8 => (0.2422, 0.2643), 9 => (0.2422, 0.4389), 10 => (0.1780, 0.3516), 11 => (0.3064, 0.3516),
+            12 => (0.6606, 0.4688), 13 => (0.6606, 0.6434), 14 => (0.5963, 0.5561), 15 => (0.7248, 0.5561),
+            16 => (0.7138, 0.3516), 17 => (0.7780, 0.2643), 18 => (0.8422, 0.3516), 19 => (0.7780, 0.4389),
+            20 => (0.4037, 0.3317), 21 => (0.6165, 0.3317),
+            22 => (0.2422, 0.3516), 23 => (0.6606, 0.5561),
+            _ => default,
+        },
+        PadLayout::DualSense => match id {
+            4 => (0.2092, 0.2818), 5 => (0.2092, 0.4713), 6 => (0.1394, 0.3766), 7 => (0.2789, 0.3766),
+            8 => (0.3596, 0.4564), 9 => (0.3596, 0.6459), 10 => (0.2899, 0.5511), 11 => (0.4294, 0.5511),
+            12 => (0.6606, 0.4564), 13 => (0.6606, 0.6459), 14 => (0.5908, 0.5511), 15 => (0.7303, 0.5511),
+            16 => (0.7413, 0.3766), 17 => (0.8110, 0.2818), 18 => (0.8807, 0.3766), 19 => (0.8110, 0.4713),
+            20 => (0.2862, 0.2319), 21 => (0.7339, 0.2319),
+            22 => (0.3596, 0.5511), 23 => (0.6606, 0.5511),
+            _ => default,
+        },
+        PadLayout::SwitchPro => match id {
+            4 => (0.3560, 0.4663), 5 => (0.3560, 0.6359), 6 => (0.2936, 0.5511), 7 => (0.4183, 0.5511),
+            8 => (0.2385, 0.2668), 9 => (0.2385, 0.4364), 10 => (0.1761, 0.3516), 11 => (0.3009, 0.3516),
+            12 => (0.6642, 0.4663), 13 => (0.6642, 0.6359), 14 => (0.6018, 0.5511), 15 => (0.7266, 0.5511),
+            16 => (0.7193, 0.3516), 17 => (0.7817, 0.2668), 18 => (0.8440, 0.3516), 19 => (0.7817, 0.4364),
+            20 => (0.4037, 0.2618), 21 => (0.6165, 0.2618),
+            22 => (0.2385, 0.3516), 23 => (0.6642, 0.5511),
+            _ => default,
+        },
+    };
+    xy
 }
 
 /// 按手柄系列替换按键标签; 未在表内的槽位沿用原版标签。
@@ -145,15 +183,19 @@ mod tests {
     }
 
     #[test]
-    fn coordinates_identical_across_layouts() {
-        // 三套图形共用横版底图, 坐标必须完全一致 (只有标签不同)
-        let xbox = slots_for(PadLayout::Xbox);
-        for layout in [PadLayout::DualSense, PadLayout::SwitchPro] {
+    fn coordinates_match_each_svg_buttons() {
+        // 三套手柄按钮位置不同: 坐标按各自 SVG 内部按钮实测标定, 都须落在图内
+        for layout in [PadLayout::Xbox, PadLayout::DualSense, PadLayout::SwitchPro] {
             let slots = slots_for(layout);
-            for (a, b) in xbox.iter().zip(slots.iter()) {
-                assert_eq!(a.pos, b.pos, "槽位 {} 坐标必须一致", a.id);
-                assert_eq!(a.radius, b.radius);
+            assert_eq!(slots.len(), 24);
+            for s in &slots {
+                assert!(s.pos.0 > 0.0 && s.pos.0 < 1.0, "{} x 越界: {}", s.label, s.pos.0);
+                assert!(s.pos.1 > 0.0 && s.pos.1 < 1.0, "{} y 越界: {}", s.label, s.pos.1);
             }
         }
+        // 至少面键的 x 坐标在三套间不同 (证明不是同一套坐标)
+        let ax = slots_for(PadLayout::Xbox)[19].pos;
+        let bx = slots_for(PadLayout::DualSense)[19].pos;
+        assert_ne!(ax, bx, "PS5 与 Xbox 面键坐标应不同");
     }
 }

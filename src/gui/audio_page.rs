@@ -1068,6 +1068,60 @@ impl SorahkGui {
                     .id_salt("audio_wl_advanced")
                     .show(ui, |ui| {
                         ui.add_space(SP_XS);
+                        /* ★R2.21 采集输出设备: 默认 = 系统当前默认输出设备;
+                         * 手动选中某台后, 全设备环回固定抓那台, 不受系统默认设备切换影响。 */
+                        let devices = crate::audio_haptics::list_render_devices();
+                        let cur = audio.capture_device_id.as_str();
+                        let mut dev_sel = if cur.is_empty() {
+                            0usize
+                        } else {
+                            devices
+                                .iter()
+                                .position(|(id, _)| id == cur)
+                                .map(|i| i + 1)
+                                .unwrap_or(0)
+                        };
+                        let before_sel = dev_sel;
+                        let default_label = "系统默认输出设备（跟随系统切换）";
+                        let selected_text = if dev_sel == 0 {
+                            default_label.to_string()
+                        } else {
+                            devices
+                                .get(dev_sel - 1)
+                                .map(|(_, n)| n.clone())
+                                .unwrap_or_else(|| default_label.to_string())
+                        };
+                        egui::ComboBox::from_id_salt("audio_capture_device")
+                            .selected_text(selected_text)
+                            .width(240.0)
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(dev_sel == 0, default_label).clicked() {
+                                    dev_sel = 0;
+                                }
+                                for (i, (_, name)) in devices.iter().enumerate() {
+                                    if ui.selectable_label(dev_sel == i + 1, name).clicked() {
+                                        dev_sel = i + 1;
+                                    }
+                                }
+                            });
+                        ui.label(
+                            egui::RichText::new(
+                                "默认跟随系统默认输出设备；抓不到声音时在这里手动指定那台设备（仅全设备环回生效）",
+                            )
+                            .size(11.0)
+                            .color(th.text_weak),
+                        );
+                        if dev_sel != before_sel {
+                            let id = if dev_sel == 0 {
+                                String::new()
+                            } else {
+                                devices[dev_sel - 1].0.clone()
+                            };
+                            self.backend
+                                .update_audio_config(|a| a.capture_device_id = id);
+                            dirty = true;
+                        }
+                        ui.add_space(SP_XS);
                         let mut process_mode = audio.whitelist_mode.eq_ignore_ascii_case("process");
                         if ui
                             .checkbox(&mut process_mode, "只监听名单进程的声音（Win10 2004+）")

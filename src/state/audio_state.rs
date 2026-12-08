@@ -210,6 +210,9 @@ pub struct AudioHapState {
     /// 游戏震动配置中“马达倍率段”的发布序号 (奇=写入中, 偶=稳定)。
     /// 音频回调读取 motor_l/r 前捕获；变化只拒绝当前块，不清理已有音频贡献。
     motor_config_seq: AtomicU64,
+    /// ★R2.21 采集输出设备 endpoint id (空 = 跟随系统默认设备)。
+    /// 与 audio_config_seq 同一写入边界发布; 采集线程每 tick 读一次, 变了就重建环回。
+    pub(crate) capture_device_id: Mutex<String>,
     /// 遥测 (Mutex 因含 String/Vec; 引擎与 GUI 都 try_lock)
     pub telemetry: Mutex<AudioTelemetry>,
 }
@@ -265,6 +268,7 @@ impl Default for AudioHapState {
             audio_config_seq: AtomicU64::new(0),
             audio_config_write: Mutex::new(()),
             motor_config_seq: AtomicU64::new(0),
+            capture_device_id: Mutex::new(String::new()),
             telemetry: Mutex::new(AudioTelemetry::default()),
         }
     }
@@ -418,6 +422,14 @@ impl AudioHapState {
         self.audio_config_seq.load(Ordering::Acquire)
     }
 
+    /// ★R2.21 采集输出设备 id (空 = 跟随系统默认输出设备)。
+    pub fn capture_device_id(&self) -> String {
+        self.capture_device_id
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
     /// 令牌是否仍是同一稳定代 (偶且未变)。
     pub fn audio_config_stable(&self, token: u64) -> bool {
         token & 1 == 0 && self.audio_config_seq.load(Ordering::Acquire) == token
@@ -470,6 +482,10 @@ impl AudioHapState {
             .store(!c.whitelist_source.eq_ignore_ascii_case("custom"), rel);
         self.whitelist_include_tree
             .store(c.whitelist_include_tree, rel);
+        /* ★R2.21 采集输出设备: 与配置序号同一写入边界发布。 */
+        if let Ok(mut id) = self.capture_device_id.lock() {
+            *id = c.capture_device_id.clone();
+        }
         self.smart_enabled.store(c.smart_enabled, rel);
         self.smart_strength.store(c.smart_strength_pct.clamp(0, 100), rel);
         self.smart_duration.store(c.smart_duration_pct.clamp(0, 100), rel);

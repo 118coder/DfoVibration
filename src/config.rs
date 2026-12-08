@@ -1612,6 +1612,11 @@ pub struct AudioHapticsConfig {
     /// process 模式是否连目标进程的子进程音频一起采集
     #[serde(default = "default_ah_whitelist_tree")]
     pub whitelist_include_tree: bool,
+    /// ★R2.21 采集输出设备 endpoint id。空 = 系统当前默认输出设备 (默认, 老配置零感知);
+    /// 非空 = 枚举全部活跃 Render 端点按 id 精确匹配 (音响/显示器 HDMI 等),
+    /// 找不到或设备被禁用则回退默认设备并写日志。仅"全设备环回"路径生效, 进程环回不受影响。
+    #[serde(default)]
+    pub capture_device_id: String,
     /// ★AI 智能增强总开关 = A/B 模式 (false=A 经典 / true=B AI 智能)。
     /// 默认关 → 输出与旧版逐字节一致; 所有新字段 serde default, 旧 Config.toml 不改也能开。
     #[serde(default)]
@@ -1684,6 +1689,7 @@ impl Default for AudioHapticsConfig {
             whitelist_processes: Vec::new(),
             whitelist_mode: default_ah_whitelist_mode(),
             whitelist_include_tree: default_ah_whitelist_tree(),
+            capture_device_id: String::new(),
             smart_enabled: false,
             smart_strength_pct: default_ah_smart_strength(),
             smart_duration_pct: default_ah_smart_duration(),

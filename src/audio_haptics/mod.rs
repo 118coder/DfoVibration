@@ -311,12 +311,10 @@ impl Loopback {
             if let Ok(e) = wasapi::DeviceEnumerator::new() {
                 if let Ok(d) = e.get_default_device(wasapi::Direction::Render) {
                     if let Ok(id) = d.get_id() {
-                        if Some(id) != self.bound_device_id {
+                        if self.bound_device_id.as_deref() != Some(id.as_str()) {
                             return Err(format!(
                                 "系统默认输出设备已切换 ({} → {id})",
-                                self.bound_device_id
-                                    .clone()
-                                    .unwrap_or_else(|| "(未知)".to_string())
+                                self.bound_device_id.as_deref().unwrap_or("(未知)")
                             ));
                         }
                     }

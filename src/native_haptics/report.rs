@@ -17,13 +17,9 @@ pub fn xbox_to_byte(v: u16) -> u8 {
 
 /* ═══════════════ DualSense (PS5) ═══════════════ */
 
-pub const SONY: u16 = 0x054c;
-pub const DUALSENSE: u16 = 0x0ce6;
-pub const DUALSENSE_EDGE: u16 = 0x0df2;
-
-pub fn is_dualsense(vendor: u16, product: u16) -> bool {
-    vendor == SONY && (product == DUALSENSE || product == DUALSENSE_EDGE)
-}
+// ★R2.24: VID/PID 常量与身份判定统一由 pad_identity 提供 (唯一真相);
+// 这里 re-export 保持 report::* 旧 API 不变, report 的字节级单测照常可用。
+pub use crate::pad_identity::{DUALSENSE, DUALSENSE_EDGE, SONY, is_dualsense};
 
 const DS_USB_REPORT_ID: u8 = 0x02;
 const DS_BT_REPORT_ID: u8 = 0x31;
@@ -132,12 +128,7 @@ fn crc32_update(crc: u32, byte: u8) -> u32 {
 
 /* ═══════════════ NS Pro (HD rumble) ═══════════════ */
 
-pub const NINTENDO: u16 = 0x057e;
-pub const SWITCH_PRO: u16 = 0x2009;
-
-pub fn is_switch_pro(vendor: u16, product: u16) -> bool {
-    vendor == NINTENDO && product == SWITCH_PRO
-}
+pub use crate::pad_identity::{NINTENDO, SWITCH_PRO, is_switch_pro};
 
 /// NS Pro 中性 rumble data: 320Hz 0.0f / 160Hz 0.0f (dekuNukem 原文)。
 const NS_NEUTRAL: [u8; 4] = [0x00, 0x01, 0x40, 0x40];
@@ -178,52 +169,11 @@ pub fn ns_rumble(left: u8, right: u8, seq: u8, timing: u8) -> [u8; 48] {
  * 注意: Windows 上 Steam 客户端会独占 HID 接口, 打不开就静默降级, 不影响主路径。
  */
 
-pub const VALVE: u16 = 0x28de;
-/// Steam Controller (2015) 有线 / 无线接收器
-pub const STEAM_CONTROLLER: u16 = 0x1102;
-pub const STEAM_CONTROLLER_WIRELESS: u16 = 0x1142;
-/// Steam Deck 内置手柄
-pub const STEAM_DECK: u16 = 0x1205;
-/// Steam Controller 2 (Ibex) 有线 / BLE / Puck / Steam Machine 接收器
-pub const STEAM_CONTROLLER_IBEX: u16 = 0x1302;
-pub const STEAM_CONTROLLER_IBEX_BLE: u16 = 0x1303;
-pub const STEAM_CONTROLLER_PROTEUS: u16 = 0x1304;
-pub const STEAM_CONTROLLER_NEREID: u16 = 0x1305;
-
-/// Steam 手柄报告风格 (决定用 feature 0xEB 还是 output 0x80)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SteamStyle {
-    /// 2015 Controller / Deck: feature report 0xEB, report_id=0
-    Legacy,
-    /// Controller 2 (Ibex 系): output report 0x80
-    Ibex,
-}
-
-/// 按 PID 判断是否是 Steam 手柄 (VID 0x28de)。
-pub fn is_steam(vendor: u16, product: u16) -> bool {
-    if vendor != VALVE {
-        return false;
-    }
-    matches!(
-        product,
-        STEAM_CONTROLLER
-            | STEAM_CONTROLLER_WIRELESS
-            | STEAM_DECK
-            | STEAM_CONTROLLER_IBEX
-            | STEAM_CONTROLLER_IBEX_BLE
-            | STEAM_CONTROLLER_PROTEUS
-            | STEAM_CONTROLLER_NEREID
-    )
-}
-
-/// 按 PID 选报告风格: Ibex 全系 (1302/1303/1304/1305) 走 output 0x80, 其余走 legacy feature 0xEB。
-pub fn steam_style(product: u16) -> SteamStyle {
-    match product {
-        STEAM_CONTROLLER_IBEX | STEAM_CONTROLLER_IBEX_BLE
-        | STEAM_CONTROLLER_PROTEUS | STEAM_CONTROLLER_NEREID => SteamStyle::Ibex,
-        _ => SteamStyle::Legacy,
-    }
-}
+pub use crate::pad_identity::{
+    is_steam, steam_style, STEAM_CONTROLLER, STEAM_CONTROLLER_IBEX,
+    STEAM_CONTROLLER_IBEX_BLE, STEAM_CONTROLLER_NEREID, STEAM_CONTROLLER_PROTEUS,
+    STEAM_CONTROLLER_WIRELESS, STEAM_DECK, SteamStyle, VALVE,
+};
 
 const STEAM_RUMBLE_CMD: u8 = 0xEB;
 const STEAM_IBEX_REPORT_ID: u8 = 0x80;

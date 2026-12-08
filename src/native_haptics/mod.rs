@@ -181,18 +181,15 @@ fn open_pad(api: &HidApi) -> Option<OpenPad> {
     for info in api.device_list() {
         let vid = info.vendor_id();
         let pid = info.product_id();
-        let kind = if report::is_dualsense(vid, pid) {
-            NativePad::DualSense
-        } else if report::is_switch_pro(vid, pid) {
-            NativePad::SwitchPro
-        } else if report::is_steam(vid, pid) {
+        // ★R2.24: 身份判定统一走纯数据层 pad_identity, 与 GUI 图形切换同源,
+        // 避免"显示成 A 手柄却按 B 协议震动"的漂移。
+        let kind = match crate::pad_identity::detect(vid, pid) {
+            crate::pad_identity::PadIdentity::DualSense => NativePad::DualSense,
+            crate::pad_identity::PadIdentity::SwitchPro => NativePad::SwitchPro,
             // Steam 手柄: Steam 客户端运行时会独占 HID, 打不开就静默跳过 (尽力而为)
-            match report::steam_style(pid) {
-                report::SteamStyle::Legacy => NativePad::SteamLegacy,
-                report::SteamStyle::Ibex => NativePad::SteamIbex,
-            }
-        } else {
-            continue;
+            crate::pad_identity::PadIdentity::SteamLegacy => NativePad::SteamLegacy,
+            crate::pad_identity::PadIdentity::SteamIbex => NativePad::SteamIbex,
+            crate::pad_identity::PadIdentity::Unknown => continue,
         };
         let bluetooth = matches!(info.bus_type(), hidapi::BusType::Bluetooth);
         if bluetooth && !bt_allowed {
@@ -294,6 +291,11 @@ fn writer_loop(rx: mpsc::Receiver<Frame>, stop: Arc<AtomicBool>) {
                 // 写失败: 丢弃会话, 下轮重新枚举
                 if last_error_log.elapsed() >= Duration::from_secs(10) {
                     last_error_log = Instant::now();
+                    /* ★R2.24 DEBUG: 这里保留对 vibration::vib_log 的单向函数调用。
+                     * 表面上与 vibration/core → native_haptics 构成模块级环,
+                     * 但 vib_log 只用独立 OnceLock (VIB_LOG_PATH/MIN) 写日志,
+                     * 不回调震动层、无状态反写, 运行期不存在初始化死锁。
+                     * 强行剥离需重写日志注入链路, 风险大于收益 —— 有意为之。 */
                     crate::vibration::vib_log(&format!("[NATIVE] HID 写失败: {e} (将重扫)"));
                 }
                 pad = None;

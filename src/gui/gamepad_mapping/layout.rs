@@ -39,21 +39,18 @@ impl PadLayout {
     }
 
     /// 按 VID:PID 判断布局; 未知手柄一律 Xbox (保持旧行为)。
+    ///
+    /// ★R2.24 解耦: 身份判定统一走纯数据模块 `pad_identity`,
+    /// GUI 不再依赖 HID 驱动层 `native_haptics` (架构白名单已相应收紧)。
     pub fn from_vid_pid(vid: u16, pid: u16) -> Self {
-        use crate::native_haptics::report;
-        if report::is_dualsense(vid, pid) {
-            PadLayout::DualSense
-        } else if report::is_switch_pro(vid, pid) {
-            PadLayout::SwitchPro
-        } else if report::is_steam(vid, pid) {
-            use crate::native_haptics::report::SteamStyle;
-            match (pid, report::steam_style(pid)) {
-                (report::STEAM_DECK, _) => PadLayout::SteamDeck,
-                (_, SteamStyle::Ibex) => PadLayout::SteamController2,
-                _ => PadLayout::SteamController, // 2015 有线/无线
-            }
-        } else {
-            PadLayout::Xbox
+        use crate::pad_identity::{self, PadIdentity};
+        match pad_identity::detect(vid, pid) {
+            PadIdentity::DualSense => PadLayout::DualSense,
+            PadIdentity::SwitchPro => PadLayout::SwitchPro,
+            PadIdentity::SteamLegacy if pid == pad_identity::STEAM_DECK => PadLayout::SteamDeck,
+            PadIdentity::SteamLegacy => PadLayout::SteamController,
+            PadIdentity::SteamIbex => PadLayout::SteamController2,
+            PadIdentity::Unknown => PadLayout::Xbox,
         }
     }
 

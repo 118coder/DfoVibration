@@ -40,7 +40,7 @@ impl PadLayout {
 
     /// 按 VID:PID 判断布局; 未知手柄一律 Xbox (保持旧行为)。
     pub fn from_vid_pid(vid: u16, pid: u16) -> Self {
-        let report = crate::native_haptics::report;
+        use crate::native_haptics::report;
         if report::is_dualsense(vid, pid) {
             PadLayout::DualSense
         } else if report::is_switch_pro(vid, pid) {

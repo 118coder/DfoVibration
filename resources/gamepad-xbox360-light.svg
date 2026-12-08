@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" width="600" height="720">
+  
+  <g id="top-triggers" fill="#CED2DA" stroke="#B0B6C1" stroke-width="6">
+    
+    <rect id="btn-lt" x="24" y="20" width="110" height="54" rx="27" />
+    <rect id="btn-l3-ind" x="156" y="20" width="72" height="42" rx="21" />
+    <rect id="btn-lb" x="24" y="88" width="142" height="54" rx="27" />
+    
+    <rect id="btn-r3-ind" x="372" y="20" width="72" height="42" rx="21" />
+    <rect id="btn-rt" x="466" y="20" width="110" height="54" rx="27" />
+    <rect id="btn-rb" x="434" y="88" width="142" height="54" rx="27" />
+  </g>
+
+  
+  <g id="xbox360-controller">
+    
+    <path id="shoulder-l" d="M 106 218 C 120 190, 166 176, 214 186 L 214 204 Z" fill="#E4E8EE" />
+    <path id="shoulder-r" d="M 494 218 C 480 190, 434 176, 386 186 L 386 204 Z" fill="#E4E8EE" />
+
+    
+    <path id="body-main" fill="#CED2DA" d="
+      M 300 192
+      L 388 192
+      C 432 192, 474 202, 498 224
+      C 522 246, 538 294, 548 352
+      C 558 412, 554 468, 534 504
+      C 520 528, 502 538, 484 536
+      C 464 534, 448 514, 430 484
+      C 412 454, 396 426, 372 418
+      C 352 412, 328 414, 300 414
+      C 272 414, 248 412, 228 418
+      C 204 426, 188 454, 170 484
+      C 152 514, 136 534, 116 536
+      C 98 538, 80 528, 66 504
+      C 46 468, 42 412, 52 352
+      C 62 294, 78 246, 102 224
+      C 126 202, 168 192, 212 192 Z" />
+
+    
+    <path id="center-bezel" fill="#C3C8D2" d="
+      M 206 192
+      L 394 192
+      C 386 218, 378 238, 360 244
+      L 240 244
+      C 222 238, 214 218, 206 192 Z" />
+
+    
+    <g id="btn-guide" transform="translate(300, 260)">
+      
+      <circle r="24" fill="#E0E4EA" />
+      
+      <path d="M -20 -3 A 20 20 0 0 1 -3 -20" fill="none" stroke="#6CC24A" stroke-width="3.2" stroke-linecap="round" />
+      <path d="M 3 -20 A 20 20 0 0 1 20 -3" fill="none" stroke="#B0B6C1" stroke-width="3.2" stroke-linecap="round" />
+      <path d="M 20 3 A 20 20 0 0 1 3 20" fill="none" stroke="#B0B6C1" stroke-width="3.2" stroke-linecap="round" />
+      <path d="M -3 20 A 20 20 0 0 1 -20 3" fill="none" stroke="#B0B6C1" stroke-width="3.2" stroke-linecap="round" />
+      
+      <circle r="15.5" fill="#BCC2CC" stroke="#D9DDE4" stroke-width="1" />
+      <path d="M -9 -9 Q 0 -1, 9 9 M 9 -9 Q 0 -1, -9 9" fill="none" stroke="#6E7783" stroke-width="2.4" stroke-linecap="round" />
+    </g>
+
+    
+    <g id="btn-back" transform="translate(242, 268)">
+      <rect x="-13" y="-8.5" width="26" height="17" rx="8.5" fill="#DEE2E8" stroke="#B8BEC8" stroke-width="1.5" />
+      <polygon points="-4,0 3,-4 3,4" fill="#646E7A" />
+    </g>
+    <g id="btn-start" transform="translate(358, 268)">
+      <rect x="-13" y="-8.5" width="26" height="17" rx="8.5" fill="#DEE2E8" stroke="#B8BEC8" stroke-width="1.5" />
+      <polygon points="4,0 -3,-4 -3,4" fill="#646E7A" />
+    </g>
+
+    
+    <g id="stick-left" transform="translate(154, 276)">
+      <circle r="41" fill="#D9DDE4" />
+      <circle r="32" fill="#E6EAF0" />
+      <circle r="28" fill="#C0C6D0" />
+      <circle r="21" fill="#D2D6DE" />
+      <g fill="#ABB2BD">
+        <circle cx="-11" cy="-11" r="2.2" />
+        <circle cx="11" cy="-11" r="2.2" />
+        <circle cx="-11" cy="11" r="2.2" />
+        <circle cx="11" cy="11" r="2.2" />
+      </g>
+    </g>
+
+    
+    <g id="dpad" transform="translate(218, 358)">
+      <circle r="40" fill="#DBDFE6" stroke="#E4E8EE" stroke-width="1.5" />
+      <path d="
+        M -11 -31 C -11 -33, -9 -34, 0 -34 C 9 -34, 11 -33, 11 -31
+        L 11 -11 L 31 -11 C 33 -11, 34 -9, 34 0 C 34 9, 33 11, 31 11
+        L 11 11 L 11 31 C 11 33, 9 34, 0 34 C -9 34, -11 33, -11 31
+        L -11 11 L -31 11 C -33 11, -34 9, -34 0 C -34 -9, -33 -11, -31 -11
+        L -11 -11 Z" fill="#121518" />
+      <circle r="5.5" fill="#DBDFE6" />
+    </g>
+
+    
+    <g id="face-buttons" transform="translate(446, 276)" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="19" text-anchor="middle" dominant-baseline="central">
+      
+      <g id="btn-y" transform="translate(0, -35)">
+        <circle r="17.5" fill="#E4E8EE" stroke="#E9EDF2" stroke-width="1.5" />
+        <text y="0.5" fill="#F5B700">Y</text>
+      </g>
+      
+      <g id="btn-b" transform="translate(35, 0)">
+        <circle r="17.5" fill="#E4E8EE" stroke="#E9EDF2" stroke-width="1.5" />
+        <text y="0.5" fill="#E8453C">B</text>
+      </g>
+      
+      <g id="btn-a" transform="translate(0, 35)">
+        <circle r="17.5" fill="#E4E8EE" stroke="#E9EDF2" stroke-width="1.5" />
+        <text y="0.5" fill="#6CC24A">A</text>
+      </g>
+      
+      <g id="btn-x" transform="translate(-35, 0)">
+        <circle r="17.5" fill="#E4E8EE" stroke="#E9EDF2" stroke-width="1.5" />
+        <text y="0.5" fill="#2596FF">X</text>
+      </g>
+    </g>
+
+    
+    <g id="stick-right" transform="translate(382, 358)">
+      <circle r="41" fill="#D9DDE4" />
+      <circle r="32" fill="#E6EAF0" />
+      <circle r="28" fill="#C0C6D0" />
+      <circle r="21" fill="#D2D6DE" />
+      <g fill="#ABB2BD">
+        <circle cx="-11" cy="-11" r="2.2" />
+        <circle cx="11" cy="-11" r="2.2" />
+        <circle cx="-11" cy="11" r="2.2" />
+        <circle cx="11" cy="11" r="2.2" />
+      </g>
+    </g>
+  </g>
+
+  
+  <g id="bottom-arrows">
+    
+    <g id="ind-up">
+      <polygon points="108,556 216,556 246,620 74,620" fill="#CED2DA" stroke="#B0B6C1" stroke-width="5" stroke-linejoin="round" />
+      <path d="M 160 571 L 173 586 L 165 586 L 165 604 L 155 604 L 155 586 L 147 586 Z" fill="#FFFFFF" />
+    </g>
+    
+    <g id="ind-down">
+      <polygon points="384,556 492,556 526,620 354,620" fill="#CED2DA" stroke="#B0B6C1" stroke-width="5" stroke-linejoin="round" />
+      <path d="M 440 604 L 453 589 L 445 589 L 445 571 L 435 571 L 435 589 L 427 589 Z" fill="#FFFFFF" />
+    </g>
+    
+    <g id="ind-left">
+      <polygon points="74,642 222,642 210,706 50,706" fill="#CED2DA" stroke="#B0B6C1" stroke-width="5" stroke-linejoin="round" />
+      <path d="M 122 674 L 137 661 L 137 669 L 156 669 L 156 679 L 137 679 L 137 687 Z" fill="#FFFFFF" />
+    </g>
+    
+    <g id="ind-right">
+      <polygon points="378,642 526,642 550,706 390,706" fill="#CED2DA" stroke="#B0B6C1" stroke-width="5" stroke-linejoin="round" />
+      <path d="M 478 674 L 463 661 L 463 669 L 444 669 L 444 679 L 463 679 L 463 687 Z" fill="#FFFFFF" />
+    </g>
+  </g>
+</svg>

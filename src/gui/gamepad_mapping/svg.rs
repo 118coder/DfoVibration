@@ -7,20 +7,34 @@ use super::*;
 pub(super) const SVG_RENDER_SCALE: f32 = 2.0;
 
 /// SVG 原始尺寸 (viewBox), 用于计算显示宽高比。
-pub(super) const SVG_SIZE: egui::Vec2 = egui::vec2(545.0, 401.0);
+/// ★R2.22: 三套新手柄均为竖版 600x720; 保留 SVG_SIZE 名字给老调用点, 值改新尺寸。
+pub(super) const SVG_SIZE: egui::Vec2 = egui::vec2(super::layout::SVG_W, super::layout::SVG_H);
 
 
 /// ★v24.36 光栅化手柄 SVG → egui 图像 (纯 CPU, **可在后台线程执行**)。
-/// 手柄 SVG 不含 `<text>` (纯几何路径), 因此**不需要** `load_system_fonts()`
-/// —— 旧代码在这里白扫了一遍全系统字体 (首次进页额外 ~100ms+)。
-pub(crate) fn gamepad_color_image(dark: bool) -> Option<egui::ColorImage> {
-    // 双主题变体: 亮色 = resources/gamepad-light.svg (仅 style 颜色不同, 几何一致,
-    // 热点坐标共用同一 viewBox)
-    let svg_data: &[u8] = if dark {
-        include_bytes!("../../../resources/gamepad.svg")
-    } else {
-        include_bytes!("../../../resources/gamepad-light.svg")
+/// 手柄 SVG 不含 `<text>` (纯几何路径), 因此**不需要** `load_system_fonts()`。
+/// ★R2.22: 按传入的布局+主题选对应的内嵌 SVG。
+pub(crate) fn gamepad_color_image_for(
+    layout: super::layout::PadLayout,
+    dark: bool,
+) -> Option<egui::ColorImage> {
+    let svg_data: &[u8] = match (layout, dark) {
+        (super::layout::PadLayout::Xbox, true) => include_bytes!("../../../resources/gamepad-xbox360.svg"),
+        (super::layout::PadLayout::Xbox, false) => include_bytes!("../../../resources/gamepad-xbox360-light.svg"),
+        (super::layout::PadLayout::DualSense, true) => include_bytes!("../../../resources/gamepad-ps5.svg"),
+        (super::layout::PadLayout::DualSense, false) => include_bytes!("../../../resources/gamepad-ps5-light.svg"),
+        (super::layout::PadLayout::SwitchPro, true) => include_bytes!("../../../resources/gamepad-ns.svg"),
+        (super::layout::PadLayout::SwitchPro, false) => include_bytes!("../../../resources/gamepad-ns-light.svg"),
     };
+    gamepad_color_image_from_data(svg_data)
+}
+
+/// 保留旧签名 (默认 Xbox 布局), 供可能存在的旧调用点/测试使用。
+pub(crate) fn gamepad_color_image(dark: bool) -> Option<egui::ColorImage> {
+    gamepad_color_image_for(super::layout::PadLayout::Xbox, dark)
+}
+
+fn gamepad_color_image_from_data(svg_data: &[u8]) -> Option<egui::ColorImage> {
 
     let opt = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(svg_data, &opt).ok()?;
@@ -44,12 +58,18 @@ pub(crate) fn gamepad_color_image(dark: bool) -> Option<egui::ColorImage> {
 
 /// 使用 resvg 将内嵌手柄 SVG 渲染为 egui 纹理 (2x 超采样, HiDPI 清晰)。
 pub fn load_gamepad_texture(ctx: &egui::Context, dark: bool) -> Option<egui::TextureHandle> {
-    let color_image = gamepad_color_image(dark)?;
-    Some(ctx.load_texture(
-        if dark { "gamepad_svg_dark" } else { "gamepad_svg_light" },
-        color_image,
-        egui::TextureOptions::LINEAR,
-    ))
+    load_gamepad_texture_for(ctx, super::layout::PadLayout::Xbox, dark)
+}
+
+/// ★R2.22 按手柄布局 + 主题加载纹理 (纹理 id 含版本, 切换布局时自动换新)。
+pub fn load_gamepad_texture_for(
+    ctx: &egui::Context,
+    layout: super::layout::PadLayout,
+    dark: bool,
+) -> Option<egui::TextureHandle> {
+    let color_image = gamepad_color_image_for(layout, dark)?;
+    let id = format!("gamepad_svg_{}_{}", layout.key(), if dark { "dark" } else { "light" });
+    Some(ctx.load_texture(id, color_image, egui::TextureOptions::LINEAR))
 }
 
 /// 计算热点在指定显示矩形内的屏幕圆心与半径。

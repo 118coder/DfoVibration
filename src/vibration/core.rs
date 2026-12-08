@@ -5,7 +5,16 @@
 //! 两条引擎 (s1.rs / s4.rs) 各自持有自己的状态机与参数解读逻辑, 互不引用。
 
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+/// ★R2.22 原生手柄震动句柄 (PS5/NS)。惰性启动一次; 失败则永久降级为"无原生震动"。
+static NATIVE_HAPTICS: OnceLock<Option<crate::native_haptics::NativeHaptics>> = OnceLock::new();
+
+fn native_haptics() -> Option<&'static crate::native_haptics::NativeHaptics> {
+    NATIVE_HAPTICS
+        .get_or_init(crate::native_haptics::NativeHaptics::start)
+        .as_ref()
+}
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
@@ -410,6 +419,11 @@ pub(super) fn xinput_external_generation() -> u64 {
 /// 仲裁层决定是否调用；`force` 仅保留给低层语义/测试，不再做第二层缓存。
 /// 返回是否真正调用 `XInputSetState` 成功。锁内不打印日志。
 pub(super) fn send_vibration(left: u16, right: u16, _force: bool) -> bool {
+    /* ★R2.22: 同一帧投给原生手柄 writer (PS5/NS), 与 XInput 并行、互不影响。
+     * 通道非阻塞, writer 线程自己处理设备枚举/失败降级。 */
+    if let Some(native) = native_haptics() {
+        native.write(left, right);
+    }
     for slot in 0..4u32 {
         let mut st = XINPUT_STATE::default();
         if unsafe { crate::xinput::xinput_get_state(slot, &mut st) } == 0 {

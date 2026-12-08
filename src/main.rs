@@ -124,6 +124,10 @@ fn main() -> Result<()> {
     // 旧配置只补模式记忆和稳定身份；精确数值及自定义名称保持原样。
     config.audio_haptics.capture_active_mode();
 
+    /* ★R2.22: 应用原生手柄震动开关 (PS5/NS)。默认开、蓝牙关。 */
+    native_haptics::set_enabled(config.native_haptics.enabled);
+    native_haptics::set_bluetooth(config.native_haptics.bluetooth);
+
     /* ★R2.14: 「仅用连发」(dfo_player=false) → 震动关闭并落盘 (原 SorahkGui::new 的启动修正
      * 移到装配处、AppState 构造前 —— 保证运行态镜像的就是修正后的配置)。 */
     if !config.dfo_player && config.vibration.enabled {

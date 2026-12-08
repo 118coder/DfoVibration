@@ -96,6 +96,8 @@ pub struct SorahkGui {
     pub gamepad_texture: Option<egui::TextureHandle>,
     /// gamepad_texture 对应的主题 (false=亮色变体, true=深色变体)
     pub gamepad_texture_dark: bool,
+    /// ★R2.22 手柄映射页当前图形布局 (按识别到的手柄 vid:pid 自动切换)
+    pub gamepad_layout: gamepad_mapping::layout::PadLayout,
     /// ★v22.0: 手柄映射页交互状态机 (唯一真相; 取代旧的 selected_slot/pending/delete_arm 散落字段)
     pub gp_flow: GpFlow,
     /// ★v23.1: 本次会话是否已跑过手柄映射清理 (进页面时一次, 清掉历史坏/重复条目)
@@ -418,6 +420,7 @@ impl SorahkGui {
             active_page: Page::Gamepad,
             gamepad_texture: None,
             gamepad_texture_dark: false,
+            gamepad_layout: gamepad_mapping::layout::PadLayout::Xbox,
             tex_prewarm_rx: None,
             tex_prewarm_dark: None,
             gp_flow: GpFlow::Idle,

@@ -78,6 +78,11 @@ ico = "0.5.0"
 rfd = { version = "0.16.0", default-features = false }
 scc = "3.4.8"
 smallvec = { version = "1.15.1", features = ["serde"] }
+# ★R2.22 原生手柄震动: 直接写 PS5 DualSense / NS Pro 的 HID 输出报告。
+# hidapi = MIT; Windows 用 windows-native (纯 Rust 直调 hid.dll, 不引入 C 编译/换驱动),
+# Linux 用默认 linux-static-hidraw, macOS 用 macos-shared-device (与输入读取共享同一手柄)。
+# 参考 LionSpacer/horizon 的 horizon-dualsense (MIT) 与 SDL_hidapi_ps5.c 的字节布局。
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native", "macos-shared-device"] }
 # ★R2.21 更新自升级: 解压下载的 zip 定位新 exe。zip 为 MIT/Apache 纯 Rust,
 # 其 deflate 后端 flate2 早已在依赖树内, 只增加 central-directory 解析那点代码。
 zip = { version = "2.2", default-features = false, features = ["deflate"] }

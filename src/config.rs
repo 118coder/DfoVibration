@@ -1874,6 +1874,9 @@ pub struct AppConfig {    /// Display tray icon
     /// ★v24.55 检查更新 (默认开自动检查; 见 [`UpdateConfig`])
     #[serde(default)]
     pub update: UpdateConfig,
+    /// ★R2.22 原生手柄震动 (PS5/NS), 见 [`NativeHapticsConfig`]
+    #[serde(default)]
+    pub native_haptics: NativeHapticsConfig,
     /// Worker thread count (0 for auto-detection)
     #[serde(default = "default_worker_count")]
     pub worker_count: usize,
@@ -2178,6 +2181,26 @@ where
     sorted.serialize(s)
 }
 
+/// ★R2.22 原生手柄震动配置 (PS5 DualSense / NS Pro)。
+/// 默认: 总开关开、蓝牙关 (蓝牙报告会切手柄到完整输入模式, 可能干扰 RawInput 识别)。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NativeHapticsConfig {
+    /// 原生震动总开关 (默认开; 关闭后退化为只有 XInput 震动)
+    #[serde(default = "default_nh_enabled")]
+    pub enabled: bool,
+    /// 蓝牙输出开关 (默认关; 打开后蓝牙手柄也写原生报告, 可能影响手柄识别)
+    #[serde(default)]
+    pub bluetooth: bool,
+}
+
+fn default_nh_enabled() -> bool { true }
+
+impl Default for NativeHapticsConfig {
+    fn default() -> Self {
+        Self { enabled: default_nh_enabled(), bluetooth: false }
+    }
+}
+
 impl Default for AppConfig {
     /// Creates a default configuration with sensible defaults.
     fn default() -> Self {
@@ -2200,6 +2223,7 @@ impl Default for AppConfig {
             chord_exclusive_keys: Vec::new(),
             audio_haptics: AudioHapticsConfig::default(),
             update: UpdateConfig::default(),
+            native_haptics: NativeHapticsConfig::default(),
             vib_edition_asked: false,
             switch_key: String::new(),
             /* ★R2.19d: 首次启动 = 干净的「无」状态。旧版出厂自带 Q→Q 连发映射，

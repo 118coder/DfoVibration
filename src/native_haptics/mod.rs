@@ -15,7 +15,7 @@
 pub mod report;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -226,8 +226,8 @@ fn writer_loop(rx: mpsc::Receiver<Frame>, stop: Arc<AtomicBool>) {
         }
         let frame = match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(f) => Some(f),
-            Err(TryRecvError::Timeout) => None,
-            Err(TryRecvError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
 
         // 每 5s 重新枚举一次 (热插拔自愈); 已有设备时不频繁扫, 只在写失败时立即重扫

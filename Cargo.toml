@@ -23,6 +23,11 @@ path = "src/lite_main.rs"
 name = "haptics-xbox"
 path = "src/haptics_xbox_main.rs"
 
+# ★R2.21 只读诊断工具: 列出全部输出设备 + 标出默认设备 + 验证按 id 精确选中。
+[[bin]]
+name = "audio-device-probe"
+path = "src/audio_device_probe.rs"
+
 [build-dependencies]
 embed-resource = "3.0.6"
 

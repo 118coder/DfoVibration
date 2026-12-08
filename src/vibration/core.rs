@@ -117,11 +117,25 @@ pub(super) fn rank_type_strength(etype: u32) -> f32 {
     }
 }
 
+/// ★R2.23 永久屏蔽的 4 个细分事件 (UI 无滑块、默认强度 0):
+/// 破招(3)/背击(4)/镜头震动(10)/技能震动(12)。2026-08-15 因客户端判定未定位
+/// 而搁置。这些事件客户端仍可能发来, 若在分发入口放过会产生"看不到来源的震动",
+/// 排查极麻烦。统一在此判定: S1/S4 分发前直接丢弃、不计入累计事件总数。
+/// 细分事件计数 vibration_rank_type_events[idx] 仍保留累加 (隐藏计数, 供排查),
+/// 只是 UI 上没有对应滑块所以不显示。
+pub(super) fn is_suppressed_event(etype: u32) -> bool {
+    matches!(
+        etype,
+        VEV_BREAK | VEV_BACK | VEV_SHAKE_SCREEN | VEV_SKILL_HIT
+    )
+}
+
 /// 事件是否计入「累计事件」显示。
 /// 移动洪流 (6ms 续期, 10 分钟 ≈ 6 万条) 两种模式都不计入总数;
+/// ★R2.23 永久屏蔽的 4 个事件也不计入 (不在 UI 冒出来);
 /// S1 额外只计真实注入的震动 (老宿主同源口径), S4 计全部到达事件。
 pub(super) fn counts_toward_event_total(etype: u32, legacy: bool, last_injected: bool) -> bool {
-    etype != VEV_MOVE && (!legacy || last_injected)
+    !is_suppressed_event(etype) && etype != VEV_MOVE && (!legacy || last_injected)
 }
 
 /* ---------------- 时间 ---------------- */
@@ -852,5 +866,39 @@ mod log_tests {
         /* 该用例不写盘, 只验证常量语义 (真实写到文件会污染发行目录) */
         assert_eq!(LogLevel::Info as u8, 1);
         assert!((LogLevel::Debug as u8) < (LogLevel::Info as u8));
+    }
+}
+
+
+#[cfg(test)]
+mod suppressed_event_tests {
+    use super::*;
+
+    /// ★R2.23: 4 个永久屏蔽事件必须被识别, 其余细分事件不能误伤。
+    #[test]
+    fn four_hidden_events_are_suppressed() {
+        for et in [VEV_BREAK, VEV_BACK, VEV_SHAKE_SCREEN, VEV_SKILL_HIT] {
+            assert!(is_suppressed_event(et), "etype {et} 应被屏蔽");
+        }
+        // 可见事件绝不能被误屏蔽
+        for et in [
+            VEV_KILLPOINT, VEV_DODGE, VEV_CRIT, VEV_FINAL_KILL, VEV_AERIAL,
+            VEV_ARMOR_BREAK, VEV_BUFF_STACK, VEV_KILL, VEV_MOVE, VEV_CRIT_SHAKE,
+            VEV_RANKING, VEV_TARGET_DIE, VEV_FONT, VEV_COMBO,
+        ] {
+            assert!(!is_suppressed_event(et), "etype {et} 不该被屏蔽");
+        }
+    }
+
+    /// 屏蔽事件不计入累计事件总数 (UI 的「累计事件」不该被隐藏事件污染)。
+    #[test]
+    fn suppressed_events_never_count_toward_total() {
+        for et in [VEV_BREAK, VEV_BACK, VEV_SHAKE_SCREEN, VEV_SKILL_HIT] {
+            assert!(!counts_toward_event_total(et, false, true));
+            assert!(!counts_toward_event_total(et, true, true));
+        }
+        // 普通事件在 S4 仍照常计数
+        assert!(counts_toward_event_total(VEV_CRIT, false, false));
+        assert!(counts_toward_event_total(VEV_CRIT, true, true));
     }
 }

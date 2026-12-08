@@ -22,6 +22,7 @@ mod hid_layout;
 mod i18n;
 /// ★R2.22 原生手柄震动 (与 lib.rs 同步声明; bin 各自编译一份模块树)
 mod native_haptics;
+mod pad_identity;
 mod input_manager;
 mod input_ownership;
 mod job_presets;

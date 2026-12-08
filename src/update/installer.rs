@@ -52,7 +52,8 @@ fn is_target_exe(name: &str, edition: Edition) -> bool {
 
 /// 当前 exe 路径 + 所在目录是否可写 (决定能否自动升级)。
 pub fn can_auto_upgrade() -> bool {
-    let Some(dir) = exe_dir().parent() else { return false; };
+    let exe = exe_dir(); // 先绑定, 避免临时 PathBuf 在 .parent() 后立刻释放
+    let Some(dir) = exe.parent() else { return false; };
     let probe = dir.join(".sorahk_upgrade_probe");
     let ok = std::fs::write(&probe, b"1").is_ok();
     if ok {

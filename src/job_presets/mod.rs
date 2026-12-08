@@ -70,8 +70,10 @@ pub struct JobPreset {
 
 /// 通用评分参数 (等级/时长/细分), 按力度档微调
 const fn rank_cfg(level: u32, dur: u32, points: u32, mv: u32, crit: u32, kill: u32) -> [u32; 15] {
+    /* ★R2.23: idx 3/4/10/12 (破招/背击/镜头震动/技能震动) 永久屏蔽, 强度固定 0
+     * —— 与 default_vib_rank_gain 及引擎入口屏蔽一致, 职业预设也不会让它们震。 */
     [
-        points, 85, 90, 90, 90, 90, 85, 65, 70, 75, 90, mv, 90, crit, kill,
+        points, 85, 90, 0, 0, 90, 85, 65, 70, 75, 0, mv, 0, crit, kill,
     ]
 }
 

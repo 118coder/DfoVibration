@@ -24,10 +24,24 @@ impl SorahkGui {
                     .update_config(crate::ui_api::Commit::Reload, |_| {});
             }
         }
-        /* ★v24.36 性能: 正常由启动预热线程备好 (首帧零成本); 主题切换期间沿用旧
-         * 纹理, 后台重渲染完成后自动替换 —— 既不卡一下也不闪空白。 */
-        if self.gamepad_texture.is_none() {
-            self.gamepad_texture = load_gamepad_texture(ctx, self.dark_mode);
+        /* ★R2.22: 按"正在识别的手柄"自动切换图形布局。
+         * 手柄页识别到 PS5 (054C:0CE6/0DF2) → DualSense 图; NS Pro (057E:2009) → NS 图;
+         * 其余/未识别 → Xbox 图 (保持旧行为)。停止识别后回到 Xbox。 */
+        let detected = self
+            .backend
+            .live_hid_pad()
+            .map(|(v, p)| layout::PadLayout::from_vid_pid(v, p))
+            .unwrap_or(layout::PadLayout::Xbox);
+        if detected != self.gamepad_layout {
+            self.gamepad_layout = detected;
+            self.gamepad_texture = None; // 触发下方按新布局重载
+        }
+
+        /* ★v24.36: 纹理为懒加载; ★R2.22: 主题或布局变了都重建对应变体。 */
+        let tex_key_ok = self.gamepad_texture.is_some() && self.gamepad_texture_dark == self.dark_mode;
+        if !tex_key_ok {
+            self.gamepad_texture =
+                load_gamepad_texture_for(ctx, self.gamepad_layout, self.dark_mode);
             self.gamepad_texture_dark = self.dark_mode;
         }
         let th = Theme::new(self.dark_mode);
@@ -567,7 +581,10 @@ impl SorahkGui {
         };
         // 捕获等待态: 各槽位独立雷达动画 (见下方 is_capturing 分支)
 
-        for slot in SLOTS {
+        /* ★R2.22: 热点坐标按当前手柄布局取 (三套 SVG 按钮位置不同)。
+         * 槽位 id / kind / 配置键不变, 只换坐标与标签 —— 用户映射不丢。 */
+        let current_slots = layout::slots_for(self.gamepad_layout);
+        for slot in &current_slots {
             let (center, radius) = hotspot_rect(rect, slot);
             let hit_rect = egui::Rect::from_center_size(
                 center,

@@ -139,6 +139,7 @@ fn gui_dependency_allowlist() {
         "hid_layout",   // 键名映射纯函数
         "audio_haptics",// 音频状态名/模式常量/预设表 (纯展示词汇)
         "haptics_xbox", // 独立测试程序的配置与Controller门面；GUI不直接调用XInput/WASAPI
+        "native_haptics", // ★R2.22: GUI 只调用 report::is_dualsense/is_switch_pro 做 vid:pid→图形映射 (纯查询)
         "update",       // 更新快照类型/版本常量 (操作走 backend)
     ];
     let mut files = Vec::new();
@@ -213,7 +214,7 @@ const EXPECTED_APP_KEYS: &[&str] = &[
     "current_preset", "dark_mode", "device_api_preferences", "dfo_player",
     "event_duration", "guide_seen", "hid_baselines", "hid_slot_usages",
     "input_timeout", "interval", "language", "mappings", "minimal_mode",
-    "minimal_vib_preset_job", "presets", "process_whitelist",
+    "minimal_vib_preset_job", "native_haptics", "presets", "process_whitelist",
     "rawinput_capture_mode", "show_notifications", "show_tray_icon",
     "switch_key", "universal_macros", "update", "vib_edition_asked", "vib_legacy_client",
     "whitelist_enabled", "whitelist_simple_mode", "worker_count",

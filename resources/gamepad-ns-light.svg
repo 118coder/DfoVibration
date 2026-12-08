@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="22 135 545 401" width="545" height="401">
+
+  <g id="ns-pro-controller">
+    
+    <path id="shoulder-l" d="M 106 214 C 118 188, 162 178, 206 184 L 206 202 Z" fill="#E3E3E3" />
+    <path id="shoulder-r" d="M 494 214 C 482 188, 438 178, 394 184 L 394 202 Z" fill="#E3E3E3" />
+
+    
+    <path id="body-main" fill="#E9E9E9" d="
+      M 300 192
+      L 398 192
+      C 442 192, 480 202, 502 224
+      C 524 246, 536 290, 544 344
+      C 552 398, 550 456, 534 494
+      C 522 522, 504 534, 484 534
+      C 464 534, 450 516, 436 486
+      C 420 452, 404 422, 380 416
+      C 358 412, 330 414, 300 414
+      C 270 414, 242 412, 220 416
+      C 196 422, 180 452, 164 486
+      C 150 516, 136 534, 116 534
+      C 96 534, 78 522, 66 494
+      C 50 456, 48 398, 56 344
+      C 64 290, 76 246, 98 224
+      C 120 202, 158 192, 202 192 Z" />
+
+    
+    <path id="top-trim" fill="#ECECEC" d="
+      M 206 192 L 394 192 L 386 212 C 384 216, 378 218, 372 218
+      L 228 218 C 222 218, 216 216, 214 212 Z" />
+
+    
+    <path id="grip-left" fill="#E9E9E9" d="
+      M 58 332
+      C 88 346, 122 374, 148 408
+      C 162 426, 172 448, 180 456
+      C 172 468, 166 482, 164 486
+      C 150 516, 136 534, 116 534
+      C 96 534, 78 522, 66 494
+      C 50 456, 48 398, 56 344 Z" />
+    <path id="grip-right" fill="#E9E9E9" d="
+      M 542 332
+      C 512 346, 478 374, 452 408
+      C 438 426, 428 448, 420 456
+      C 428 468, 434 482, 436 486
+      C 450 516, 464 534, 484 534
+      C 504 534, 522 522, 534 494
+      C 550 456, 552 398, 544 344 Z" />
+
+    
+    <path d="M 58 332 C 88 346, 122 374, 148 408 C 162 426, 172 448, 180 456" fill="none" stroke="#D9D9D9" stroke-width="2" />
+    <path d="M 542 332 C 512 346, 478 374, 452 408 C 438 426, 428 448, 420 456" fill="none" stroke="#D9D9D9" stroke-width="2" />
+
+    
+    <g id="stick-left" transform="translate(152, 276)">
+      <circle r="40" fill="#E9E9E9" />
+      <circle r="31" fill="#D9D9D9" />
+      <circle r="27" fill="#D9D9D9" />
+      <circle r="20" fill="#E9E9E9" />
+    </g>
+
+    
+    <g id="dpad" transform="translate(216, 356)">
+      <circle r="38" fill="#E9E9E9" />
+      <path d="
+        M -11 -32 C -11 -34, -9 -35, 0 -35 C 9 -35, 11 -34, 11 -32
+        L 11 -11 L 32 -11 C 34 -11, 35 -9, 35 0 C 35 9, 34 11, 32 11
+        L 11 11 L 11 32 C 11 34, 9 35, 0 35 C -9 35, -11 34, -11 32
+        L -11 11 L -32 11 C -34 11, -35 9, -35 0 C -35 -9, -34 -11, -32 -11
+        L -11 -11 Z" fill="#EFEFEF" stroke="#ECECEC" stroke-width="1.5" />
+      
+      <circle r="6" fill="#ECECEC" />
+    </g>
+
+    
+    <g id="face-buttons" transform="translate(448, 276)" font-family="system-ui, -apple-system, sans-serif" font-weight="700" font-size="18" text-anchor="middle" dominant-baseline="central">
+      
+      <g id="btn-x" transform="translate(0, -34)">
+        <circle r="17" fill="#E3E3E3" stroke="#ECECEC" stroke-width="1.5" />
+        <text y="0.5" fill="#FFFFFF">X</text>
+      </g>
+      
+      <g id="btn-a" transform="translate(34, 0)">
+        <circle r="17" fill="#E3E3E3" stroke="#ECECEC" stroke-width="1.5" />
+        <text y="0.5" fill="#FFFFFF">A</text>
+      </g>
+      
+      <g id="btn-b" transform="translate(0, 34)">
+        <circle r="17" fill="#E3E3E3" stroke="#ECECEC" stroke-width="1.5" />
+        <text y="0.5" fill="#FFFFFF">B</text>
+      </g>
+      
+      <g id="btn-y" transform="translate(-34, 0)">
+        <circle r="17" fill="#E3E3E3" stroke="#ECECEC" stroke-width="1.5" />
+        <text y="0.5" fill="#FFFFFF">Y</text>
+      </g>
+    </g>
+
+    
+    <g id="stick-right" transform="translate(384, 356)">
+      <circle r="40" fill="#E9E9E9" />
+      <circle r="31" fill="#D9D9D9" />
+      <circle r="27" fill="#D9D9D9" />
+      <circle r="20" fill="#E9E9E9" />
+    </g>
+
+    
+    <g id="system-buttons">
+      
+      <g id="btn-minus" transform="translate(242, 240)">
+        <circle r="11" fill="#ECECEC" stroke="#E3E3E3" stroke-width="1.2" />
+        <rect x="-5.5" y="-1.5" width="11" height="3" rx="1" fill="#909090" />
+      </g>
+      
+      <g id="btn-plus" transform="translate(358, 240)">
+        <circle r="11" fill="#ECECEC" stroke="#E3E3E3" stroke-width="1.2" />
+        <rect x="-5.5" y="-1.5" width="11" height="3" rx="1" fill="#909090" />
+        <rect x="-1.5" y="-5.5" width="3" height="11" rx="1" fill="#909090" />
+      </g>
+      
+      <g id="btn-capture" transform="translate(258, 284)">
+        <rect x="-10" y="-10" width="20" height="20" rx="3.5" fill="#ECECEC" stroke="#E3E3E3" stroke-width="1.2" />
+        <circle r="5" fill="#D9D9D9" stroke="#909090" stroke-width="1.2" />
+      </g>
+      
+      <g id="btn-home" transform="translate(342, 284)">
+        <circle r="12" fill="#909090" />
+        <circle r="9.5" fill="#ECECEC" />
+        <path d="M 0 -5 L -5.5 0 L -3.8 0 L -3.8 4.5 L -1.2 4.5 L -1.2 1.8 L 1.2 1.8 L 1.2 4.5 L 3.8 4.5 L 3.8 0 L 5.5 0 Z" fill="#909090" />
+      </g>
+    </g>
+
+    
+    <g id="player-leds" transform="translate(300, 404)">
+      <rect x="-24" y="-2.5" width="8" height="4.5" rx="2" fill="#4ADE80" />
+      <rect x="-10" y="-2.5" width="8" height="4.5" rx="2" fill="#EFEFEF" />
+      <rect x="4" y="-2.5" width="8" height="4.5" rx="2" fill="#EFEFEF" />
+      <rect x="18" y="-2.5" width="8" height="4.5" rx="2" fill="#EFEFEF" />
+    </g>
+  </g>
+</svg>

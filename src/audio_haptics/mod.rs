@@ -24,6 +24,16 @@
 //! - 采集层按实际 `WaveFormat` 解码 (旧代码无条件把 4 字节当 f32, 非 float 设备直接全哑);
 //! - 音频专属白名单: 独立列表 + 可关闭 + fail-closed + 按 PID 精确环回;
 //! - 自检脉冲: 绕过 DSP 直写马达, 一击区分"音频链"与"马达链"。
+//!
+//! ★R2.21 修复 (反馈:"默认只能监测首位扬声器, 切到显示器自带扬声器才能读取"):
+//! - 根因: `open_device_loopback()` 用 `get_default_device(Render)` 只绑系统默认输出设备,
+//!   声音走到非默认设备 (音响) 时环回里没有数据 → 一直"等待声音";
+//! - 修复: `AudioHapticsConfig.capture_device_id` 新增「采集输出设备」选项:
+//!   空字符串 = 系统当前默认输出设备 (默认值不变, 老用户零感知);
+//!   非空 = 按 endpoint id 枚举匹配指定设备, 找不到/被禁用则回退默认设备并写日志;
+//! - GUI「监听方式」折叠区列出全部活跃渲染设备供用户自己选, 改完配置即重建采集;
+//! - 默认模式下每 5s 比对系统默认设备 id, 跟随用户在系统里切换输出设备;
+//! - 进程环回路径不改动 (本身是虚拟设备, 与输出设备无关)。
 
 pub mod c_mode;
 pub mod d_mode;
@@ -67,7 +77,7 @@ enum SampleKind {
 }
 
 /// WASAPI 环回采集会话。
-/// `pid = Some` 表示按进程环回 (只读该 PID 的音频); `None` = 默认输出设备全量环回。
+/// `pid = Some` 表示按进程环回 (只读该 PID 的音频); `None` = 输出设备全量环回。
 struct Loopback {
     audio_client: wasapi::AudioClient,
     capture: wasapi::AudioCaptureClient,
@@ -77,6 +87,14 @@ struct Loopback {
     bytes_per_sample: usize,
     sample_kind: SampleKind,
     pid: Option<u32>,
+    /// ★R2.21 实际绑定的设备显示名 (仅设备环回有值, 写进启动日志便于验证)
+    device_name: String,
+    /// ★R2.21 true = 绑的是系统默认设备, 需定期检测用户切换输出设备
+    follow_default: bool,
+    /// ★R2.21 绑定时刻的系统默认设备 endpoint id (follow_default 时用于比对)
+    bound_device_id: Option<String>,
+    /// ★R2.21 上次检测默认设备是否变化
+    last_default_check: Instant,
 }
 
 /// 按 PID 精确环回 (Win10 2004+/19041+)。wasapi 0.27 的 process loopback
@@ -123,19 +141,69 @@ fn open_process_loopback(
         bytes_per_sample: 4,
         sample_kind: SampleKind::F32,
         pid: Some(pid),
+        device_name: String::new(),
+        follow_default: false,
+        bound_device_id: None,
+        last_default_check: Instant::now(),
     })
 }
 
-/// 打开默认输出设备的共享模式环回采集。
+/// ★R2.21 枚举全部活跃渲染端点, 返回 (endpoint id, 友好名)。
+/// GUI「监听方式」折叠区用它填下拉框; 用户看到的名字与 Windows 声音设置一致。
+pub fn list_render_devices() -> Vec<(String, String)> {
+    let _ = wasapi::initialize_mta();
+    let Ok(enumerator) = wasapi::DeviceEnumerator::new() else {
+        return Vec::new();
+    };
+    let Ok(coll) = enumerator.get_device_collection(wasapi::Direction::Render) else {
+        return Vec::new();
+    };
+    let Ok(n) = coll.get_nbr_devices() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for i in 0..n {
+        if let Ok(dev) = coll.get_device_at_index(i) {
+            if let Ok(id) = dev.get_id() {
+                let name = dev.get_friendlyname().unwrap_or_else(|_| id.clone());
+                out.push((id, name));
+            }
+        }
+    }
+    out
+}
+
+/// 打开指定输出设备 (或系统默认设备) 的共享模式环回采集。
 /// 关键: 方向传 `Direction::Capture` 而设备来自 Render → wasapi-rs 自动加
 /// AUDCLNT_STREAMFLAGS_LOOPBACK (api.rs:1289 匹配表); 环回必须**轮询**驱动
 /// (事件模式在 loopback 下不可靠, WASAPI 经典坑)。
-fn open_device_loopback() -> Result<(Loopback, SampleKind), String> {
+/// `device_id` 为空 = 系统当前默认输出设备 (默认); 非空 = 按 endpoint id 精确匹配,
+/// 匹配不到/设备被禁用则回退默认设备并写日志, 不会让采集无声卡死。
+fn open_device_loopback(device_id: &str) -> Result<(Loopback, SampleKind), String> {
     let enumerator =
         wasapi::DeviceEnumerator::new().map_err(|e| format!("DeviceEnumerator: {e}"))?;
-    let device = enumerator
-        .get_default_device(wasapi::Direction::Render)
-        .map_err(|e| format!("默认输出设备: {e}"))?;
+    let (device, bound_id, follow_default) = if device_id.is_empty() {
+        let d = enumerator
+            .get_default_device(wasapi::Direction::Render)
+            .map_err(|e| format!("默认输出设备: {e}"))?;
+        let id = d.get_id().unwrap_or_default();
+        (d, id, true)
+    } else {
+        match enumerator.get_device(device_id) {
+            Ok(d) => (d, device_id.to_string(), false),
+            Err(e) => {
+                crate::vibration::vib_log(&format!(
+                    "[AUDIO] 指定输出设备 {device_id} 不可用 ({e}) → 回退系统默认设备"
+                ));
+                let d = enumerator
+                    .get_default_device(wasapi::Direction::Render)
+                    .map_err(|e| format!("默认输出设备: {e}"))?;
+                let id = d.get_id().unwrap_or_default();
+                (d, id, true)
+            }
+        }
+    };
+    let device_name = device.get_friendlyname().unwrap_or_else(|_| bound_id.clone());
     let mut audio_client = device.get_iaudioclient().map_err(|e| format!("IAudioClient: {e}"))?;
     let format = device
         .get_device_format()
@@ -185,33 +253,43 @@ fn open_device_loopback() -> Result<(Loopback, SampleKind), String> {
             bytes_per_sample,
             sample_kind,
             pid: None,
+            device_name,
+            follow_default,
+            bound_device_id: if follow_default { Some(bound_id) } else { None },
+            last_default_check: Instant::now(),
         },
         sample_kind,
     ))
 }
 
 /// 统一入口: 白名单 process 模式优先按 PID 精确环回; 失败 (旧系统/目标进程
-/// 尚未建立音频流) 才回退默认设备全量环回, 并写一行日志明示降级。
+/// 尚未建立音频流) 才回退输出设备全量环回, 并写一行日志明示降级。
 fn open_loopback(
     target_pid: Option<u32>,
     include_tree: bool,
+    device_id: &str,
 ) -> Result<(Loopback, &'static str), String> {
     if let Some(pid) = target_pid {
         match open_process_loopback(pid, include_tree) {
             Ok(c) => return Ok((c, "进程环回")),
             Err(e) => {
                 crate::vibration::vib_log(&format!(
-                    "[AUDIO] 进程环回不可用 (pid={pid}): {e} → 回退默认设备环回(仅前台门控)"
+                    "[AUDIO] 进程环回不可用 (pid={pid}): {e} → 回退输出设备环回(仅前台门控)"
                 ));
             }
         }
     }
-    let (c, kind) = open_device_loopback()?;
-    Ok((c, match kind {
-        SampleKind::F32 => "默认设备环回/FLOAT32",
-        SampleKind::I16 => "默认设备环回/INT16",
-        SampleKind::I24Packed => "默认设备环回/INT24",
-        SampleKind::I32 => "默认设备环回/INT32",
+    let (c, kind) = open_device_loopback(device_id)?;
+    let follow = c.follow_default;
+    Ok((c, match (follow, kind) {
+        (true, SampleKind::F32) => "默认设备环回/FLOAT32",
+        (true, SampleKind::I16) => "默认设备环回/INT16",
+        (true, SampleKind::I24Packed) => "默认设备环回/INT24",
+        (true, SampleKind::I32) => "默认设备环回/INT32",
+        (false, SampleKind::F32) => "指定设备环回/FLOAT32",
+        (false, SampleKind::I16) => "指定设备环回/INT16",
+        (false, SampleKind::I24Packed) => "指定设备环回/INT24",
+        (false, SampleKind::I32) => "指定设备环回/INT32",
     }))
 }
 
@@ -225,6 +303,24 @@ impl Drop for Loopback {
 impl Loopback {
     /// 轮询读取当前缓冲 → 交错的 f32 样本 (按设备真实格式解码, 归一到 -1..1)。
     fn read(&mut self, preserve_silence: bool) -> Result<Vec<f32>, String> {
+        /* ★R2.21 默认模式跟随系统输出设备: 每 5s 比对一次 endpoint id。
+         * 用户在系统里把声音从音响切到显示器 (或反过来) 后, 旧环回仍挂在旧设备上,
+         * 会一直静默; 这里主动报错 → 引擎丢弃会话 → 5s 内用新默认设备重开。 */
+        if self.follow_default && self.last_default_check.elapsed() >= Duration::from_secs(5) {
+            self.last_default_check = Instant::now();
+            if let Ok(e) = wasapi::DeviceEnumerator::new() {
+                if let Ok(d) = e.get_default_device(wasapi::Direction::Render) {
+                    if let Ok(id) = d.get_id() {
+                        if self.bound_device_id.as_deref() != Some(id.as_str()) {
+                            return Err(format!(
+                                "系统默认输出设备已切换 ({} → {id})",
+                                self.bound_device_id.as_deref().unwrap_or("(未知)")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         let info = self
             .capture
             .read_from_device_to_deque(&mut self.byte_deque)
@@ -514,9 +610,12 @@ fn engine_loop(state: Arc<AppState>) {
             }
             log_status_change(ah, &mut last_status);
             last_retry = Instant::now();
+            // ★R2.21 读本次配置的目标设备 id (配置变化已在本循环开头触发重建)。
+            let device_id = ah.capture_device_id();
             match open_loopback(
                 wl_target_pid,
                 ah.whitelist_include_tree.load(Ordering::Relaxed),
+                &device_id,
             ) {
                 Ok((c, source)) => {
                     let degraded = wl_target_pid.is_some() && c.pid.is_none();
@@ -524,11 +623,16 @@ fn engine_loop(state: Arc<AppState>) {
                         t.wl_degraded = degraded;
                     }
                     crate::vibration::vib_log(&format!(
-                        "[AUDIO] 环回采集已启动 ({}Hz {}ch, {}{}){}",
+                        "[AUDIO] 环回采集已启动 ({}Hz {}ch, {}{}{}){}",
                         c.sample_rate,
                         c.channels,
                         source,
                         c.pid.map(|p| format!(", pid={p}")).unwrap_or_default(),
+                        if c.device_name.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", 设备={}", c.device_name)
+                        },
                         if degraded {
                             " [降级] 进程环回不可用, 可能因为游戏以管理员运行/旧系统"
                         } else {

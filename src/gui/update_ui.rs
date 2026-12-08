@@ -4,17 +4,17 @@
 //! 因此这里没有任何 Modal 遮罩、没有"必须更新才能继续"的分支; 浮窗 16 秒后自己
 //! 淡掉, 用户点 ✕ 立刻消失, 之后的入口留在「设置 → 检查更新」里, 想找才找得到。
 //!
-//! 面板里两个发行包并列展示, 点哪个下哪个:
-//!   - 基础引擎 (无音频震动, ~10MB) —— 只要连发/映射/DLL 震动的人
-//!   - 完全版 (音频震动 + 后续全部 MOD, ~49MB) —— 全功能
-//! 下载只落盘到 `updates\` 目录并打开文件夹, **绝不自动替换正在运行的 exe**。
+//! ★R2.21 面板里三个下载入口: 跟随当前版本 / 完整版(Sorahk) / Lite 音频震动版。
+//! 下载落盘到 `updates\` 后, 可点「解压并准备升级」→「重启并升级」:
+//! 脚本等本进程退出 → 只覆盖 exe → 拉起新版, 配置文件一律不动。
+//! 替换 exe 由用户点击触发, **绝不自动替换正在运行的 exe**。
 
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use crate::gui::SorahkGui;
-use crate::update::{APP_VERSION, Channel, Phase, Snapshot, same_version};
+use crate::update::{APP_VERSION, Edition, Phase, Snapshot, same_version};
 
 const TOAST_W: f32 = 340.0;
 const TOAST_FADE_IN: f32 = 0.30;
@@ -215,7 +215,7 @@ impl SorahkGui {
                         });
                         ui.add_space(6.0);
                         ui.label(
-                            egui::RichText::new("不影响当前使用 · 基础引擎 / 完全版均可选")
+                            egui::RichText::new("不影响当前使用 · 完整版 / Lite 音频震动版均可选")
                                 .size(12.0)
                                 .color(fade(th.text_weak, alpha)),
                         );
@@ -274,6 +274,7 @@ impl SorahkGui {
         let th = self.theme();
         let snap: Snapshot = self.update_state.clone();
         let current = APP_VERSION.to_string();
+        let my_edition = crate::update::current_edition();
         let latest = snap.latest.clone();
         let newer = latest
             .as_ref()
@@ -283,6 +284,10 @@ impl SorahkGui {
         let busy_check = snap.phase == Phase::Checking;
 
         let mut close = false;
+        /* ★R2.21: 闭包内只记录意图, 闭包外再执行 backend/升级 (避开 egui 借用冲突) */
+        let mut start_download: Option<(crate::update::Edition, crate::update::Package)> = None;
+        let mut do_prepare_upgrade = false;
+        let mut do_restart_upgrade = false;
 
         egui::Window::new("update_dialog")
             .id(egui::Id::new("update_dialog_window"))
@@ -408,18 +413,27 @@ impl SorahkGui {
                             });
                     });
 
-                    /* ── 两个发行包 ── */
+                    /* ── ★R2.21 三个下载选项: 跟随当前版本 / 完整版 / Lite版 ── */
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("选择要下载的发行包").size(13.0).strong().color(th.heading));
+                    ui.label(egui::RichText::new("选择要下载的版本").size(13.0).strong().color(th.heading));
+                    ui.add_space(2.0);
+                    ui.label(th.hint_text(
+                        "默认跟随你正在用的版本；也可以主动下载另一个版本备用。下载后可一键重启升级。",
+                    ));
                     ui.add_space(6.0);
-                    for ch in [Channel::Full, Channel::Basic] {
-                        let Some(pkg) = rel.package(ch) else {
-                            continue;
-                        };
-                        let is_active = snap.active == Some(ch) && busy_download;
-                        let mut start = false;
+
+                    // 三个入口: (版本, 标题, 说明, 是否推荐)
+                    let options: [(Edition, &str, &str, bool); 3] = [
+                        (my_edition, "跟随当前版本（推荐）", "下载与你正在使用的版本一致的安装包", true),
+                        (Edition::Sorahk, "完整版（Sorahk）", "全功能：连发 / 映射 / DLL 震动 / 音频震动", false),
+                        (Edition::Lite, "Lite 音频震动版", "只有白名单 + 音频震动两页，轻巧", false),
+                    ];
+                    for (ed, title, desc, recommended) in options {
+                        let Some(pkg) = rel.package_for(ed) else { continue };
+                        // "跟随当前版本"可能与其他两项重复, 只在不是重复项时展示独立卡
+                        let is_active = snap.active == Some(pkg.channel) && busy_download;
                         egui::Frame::NONE
-                            .fill(if is_active { th.accent_soft } else { th.card_alt })
+                            .fill(if is_active { th.accent_soft } else if recommended { th.accent_soft } else { th.card_alt })
                             .stroke(egui::Stroke::new(1.0, th.stroke))
                             .corner_radius(egui::CornerRadius::same(10))
                             .inner_margin(egui::Margin::same(10))
@@ -427,59 +441,30 @@ impl SorahkGui {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(&pkg.label)
-                                                .size(13.0)
-                                                .strong()
-                                                .color(th.heading),
-                                        );
-                                        let detail = match ch {
-                                            Channel::Full => format!(
-                                                "{} · 音频震动引擎内嵌（无需模型文件），开箱全功能",
-                                                fmt_size(pkg.size)
-                                            ),
-                                            Channel::Basic => format!(
-                                                "{} · 旧版遗留渠道，已停发",
-                                                fmt_size(pkg.size)
-                                            ),
-                                        };
-                                        ui.label(th.hint_text(detail));
-                                    });
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let btn = egui::Button::new(
-                                                egui::RichText::new("下载")
-                                                    .size(13.0)
-                                                    .strong()
-                                                    .color(egui::Color32::WHITE),
-                                            )
-                                            .fill(if busy_download { th.faint } else { th.btn_primary })
-                                            .corner_radius(9.0);
-                                            if ui
-                                                .add_enabled(
-                                                    !busy_download && !busy_check,
-                                                    btn,
-                                                )
-                                                .clicked()
-                                            {
-                                                start = true;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(title)
+                                                    .size(13.0).strong().color(th.heading),
+                                            );
+                                            if recommended {
+                                                th.badge(ui, "当前", th.accent, th.accent_soft);
                                             }
-                                        },
-                                    );
+                                        });
+                                        ui.label(th.hint_text(format!("{} · {desc}", fmt_size(pkg.size))));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let btn = egui::Button::new(
+                                            egui::RichText::new("下载").size(13.0).strong()
+                                                .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(if busy_download { th.faint } else { th.btn_primary })
+                                        .corner_radius(9.0);
+                                        if ui.add_enabled(!busy_download && !busy_check, btn).clicked() {
+                                            start_download = Some((ed, pkg.clone()));
+                                        }
+                                    });
                                 });
                             });
-                        if start {
-                            /* ★R2.14: 渠道选择落盘 + 下载都走 backend */
-                            let configured =
-                                self.backend.with_config(|c| c.update.download_dir.clone());
-                            let dir = crate::update::resolve_download_dir(&configured);
-                            let _ = self.backend.update_config(crate::ui_api::Commit::Save, |c| {
-                                c.update.channel = ch.key().to_string();
-                            });
-                            self.backend
-                                .update_download(rel.version.clone(), pkg.clone(), dir);
-                        }
                         ui.add_space(6.0);
                     }
                 }
@@ -524,20 +509,53 @@ impl SorahkGui {
                                         .strong()
                                         .color(th.good),
                                     );
-                                    ui.label(th.hint_text(
-                                        "放到任意位置解压，退出本程序后用新 exe 覆盖旧的即可。Config.toml / Vibration.toml 不必替换。",
-                                    ));
+                                    /* ★R2.21: 解压准备升级 / 打开文件夹 */
+                                    ui.add_space(4.0);
                                     ui.horizontal(|ui| {
+                                        if self.pending_upgrade.is_none()
+                                            && ui.button("解压并准备升级").clicked()
+                                        {
+                                            do_prepare_upgrade = true;
+                                        }
                                         if let Some(dir) = path.parent()
                                             && ui.button("打开所在文件夹").clicked()
                                         {
                                             open_in_explorer(dir);
                                         }
                                     });
+                                    if !crate::update::installer::can_auto_upgrade() {
+                                        ui.label(th.hint_text(
+                                            "程序目录不可写（可能装在 Program Files），请手动解压替换 exe。Config.toml / Vibration.toml 不用动。",
+                                        ));
+                                    }
                                 });
                         }
                     }
                     _ => {}
+                }
+
+                /* ── ★R2.21 待升级: 点"重启并升级"完成替换 ── */
+                ui.add_space(4.0);
+                if let Some(pending) = &self.pending_upgrade {
+                    egui::Frame::NONE
+                        .fill(th.accent_soft)
+                        .stroke(egui::Stroke::new(1.0, th.accent))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(format!("新版已就绪（v{}）", pending.version))
+                                    .size(13.0).strong().color(th.accent),
+                            );
+                            ui.label(th.hint_text(
+                                "点下面按钮：程序会退出，自动用新版覆盖旧 exe 并重新启动。\n你的配置、白名单、预设和映射全部保留，不会丢失。",
+                            ));
+                            ui.add_space(4.0);
+                            if ui.button("重启并升级").clicked() {
+                                do_restart_upgrade = true;
+                            }
+                        });
                 }
 
                 /* ── 底部操作区 ── */
@@ -594,6 +612,44 @@ impl SorahkGui {
                 });
                 ui.add_space(4.0);
             });
+
+        /* ── ★R2.21 闭包外执行实际动作 ── */
+        if let Some((ed, pkg)) = start_download {
+            let configured = self.backend.with_config(|c| c.update.download_dir.clone());
+            let dir = crate::update::resolve_download_dir(&configured);
+            let _ = self.backend.update_config(crate::ui_api::Commit::Save, |c| {
+                c.update.channel = ed.key().to_string();
+            });
+            let ver = snap.latest.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+            self.backend.update_download(ver, pkg, dir);
+        }
+        if do_prepare_upgrade {
+            if let (Some(path), Some(rel)) = (&snap.saved, &snap.latest) {
+                let ed = crate::update::current_edition();
+                match crate::update::installer::prepare(path, &rel.version, ed) {
+                    Ok(p) => {
+                        crate::util::crash_log("update", &format!("升级已就绪: {}", p.new_exe.display()));
+                        self.pending_upgrade = Some(p);
+                    }
+                    Err(e) => {
+                        crate::util::crash_log("update", &format!("准备升级失败: {e}"));
+                    }
+                }
+            }
+        }
+        if do_restart_upgrade {
+            if let Some(pending) = self.pending_upgrade.take() {
+                match crate::update::installer::launch_upgrade(&pending) {
+                    Ok(()) => {
+                        // 脚本已独立启动, 它等本进程退出后覆盖+拉起新版。这里关闭主窗口。
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(e) => {
+                        crate::util::crash_log("update", &format!("启动升级失败: {e}"));
+                    }
+                }
+            }
+        }
 
         if close {
             self.show_update_dialog = false;

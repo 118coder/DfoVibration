@@ -21,6 +21,7 @@ pub mod lite;
 pub mod ui_api;
 /// ★R2.14 前后端分离: 后端服务门面 (配置权威/快照/事件/命令/领域 API)
 pub mod backend;
+pub mod native_haptics;
 pub mod input_manager;
 pub mod input_ownership;
 pub mod job_presets;

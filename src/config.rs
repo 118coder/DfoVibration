@@ -409,7 +409,15 @@ pub mod vib_arr15 {
 }
 
 pub fn default_vib_rank_gain() -> [u32; 15] {
-    [100; 15]
+    /* ★R2.23: 4 个永久屏蔽事件默认强度 0 (破招/背击/镜头震动/技能震动)。
+     * 这些事件 UI 无滑块、默认不该震; 设 0 与引擎入口屏蔽形成双保险。
+     * idx: 3=破招 4=背击 10=镜头震动 12=技能震动 */
+    let mut g = [100u32; 15];
+    g[3] = 0;
+    g[4] = 0;
+    g[10] = 0;
+    g[12] = 0;
+    g
 }
 
 pub fn default_vib_rank_dur() -> u32 {
@@ -1612,6 +1620,11 @@ pub struct AudioHapticsConfig {
     /// process 模式是否连目标进程的子进程音频一起采集
     #[serde(default = "default_ah_whitelist_tree")]
     pub whitelist_include_tree: bool,
+    /// ★R2.21 采集输出设备 endpoint id。空 = 系统当前默认输出设备 (默认, 老配置零感知);
+    /// 非空 = 枚举全部活跃 Render 端点按 id 精确匹配 (音响/显示器 HDMI 等),
+    /// 找不到或设备被禁用则回退默认设备并写日志。仅"全设备环回"路径生效, 进程环回不受影响。
+    #[serde(default)]
+    pub capture_device_id: String,
     /// ★AI 智能增强总开关 = A/B 模式 (false=A 经典 / true=B AI 智能)。
     /// 默认关 → 输出与旧版逐字节一致; 所有新字段 serde default, 旧 Config.toml 不改也能开。
     #[serde(default)]
@@ -1684,6 +1697,7 @@ impl Default for AudioHapticsConfig {
             whitelist_processes: Vec::new(),
             whitelist_mode: default_ah_whitelist_mode(),
             whitelist_include_tree: default_ah_whitelist_tree(),
+            capture_device_id: String::new(),
             smart_enabled: false,
             smart_strength_pct: default_ah_smart_strength(),
             smart_duration_pct: default_ah_smart_duration(),
@@ -1868,6 +1882,9 @@ pub struct AppConfig {    /// Display tray icon
     /// ★v24.55 检查更新 (默认开自动检查; 见 [`UpdateConfig`])
     #[serde(default)]
     pub update: UpdateConfig,
+    /// ★R2.22 原生手柄震动 (PS5/NS), 见 [`NativeHapticsConfig`]
+    #[serde(default)]
+    pub native_haptics: NativeHapticsConfig,
     /// Worker thread count (0 for auto-detection)
     #[serde(default = "default_worker_count")]
     pub worker_count: usize,
@@ -2172,6 +2189,26 @@ where
     sorted.serialize(s)
 }
 
+/// ★R2.22 原生手柄震动配置 (PS5 DualSense / NS Pro)。
+/// 默认: 总开关开、蓝牙关 (蓝牙报告会切手柄到完整输入模式, 可能干扰 RawInput 识别)。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NativeHapticsConfig {
+    /// 原生震动总开关 (默认开; 关闭后退化为只有 XInput 震动)
+    #[serde(default = "default_nh_enabled")]
+    pub enabled: bool,
+    /// 蓝牙输出开关 (默认关; 打开后蓝牙手柄也写原生报告, 可能影响手柄识别)
+    #[serde(default)]
+    pub bluetooth: bool,
+}
+
+fn default_nh_enabled() -> bool { true }
+
+impl Default for NativeHapticsConfig {
+    fn default() -> Self {
+        Self { enabled: default_nh_enabled(), bluetooth: false }
+    }
+}
+
 impl Default for AppConfig {
     /// Creates a default configuration with sensible defaults.
     fn default() -> Self {
@@ -2194,6 +2231,7 @@ impl Default for AppConfig {
             chord_exclusive_keys: Vec::new(),
             audio_haptics: AudioHapticsConfig::default(),
             update: UpdateConfig::default(),
+            native_haptics: NativeHapticsConfig::default(),
             vib_edition_asked: false,
             switch_key: String::new(),
             /* ★R2.19d: 首次启动 = 干净的「无」状态。旧版出厂自带 Q→Q 连发映射，

@@ -154,6 +154,12 @@ impl RouteEngine {
         rank_level_gain: u32,
         rank_duration: u32,
     ) {
+        /* ★R2.23: 永久屏蔽的 4 个细分事件 (破招/背击/镜头震动/技能震动) ——
+         * 在 S1/S4 分发的唯一入口直接丢弃, 绝不产生"看不到来源的震动"。
+         * 隐藏计数 (vibration_rank_type_events[idx]) 由调用方循环独立累加, 不受影响。 */
+        if is_suppressed_event(ev.etype) {
+            return;
+        }
         match self {
             RouteEngine::S1(e) => e.push_event(
                 ev,

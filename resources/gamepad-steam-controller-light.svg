@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="22 135 545 401" width="545" height="401">
+
+  <g id="steam-controller">
+    
+    <path id="shoulder-l" d="M 100 218 C 118 190, 168 178, 222 186 L 222 204 Z" fill="#D9D9D9" />
+    <path id="shoulder-r" d="M 500 218 C 482 190, 432 178, 378 186 L 378 204 Z" fill="#D9D9D9" />
+
+    
+    <path id="body-main" fill="#E9E9E9" d="
+      M 300 192
+      L 382 192
+      C 434 192, 480 202, 506 226
+      C 532 250, 546 296, 552 356
+      C 558 416, 550 474, 526 508
+      C 508 532, 486 538, 466 532
+      C 446 526, 434 504, 418 474
+      C 402 444, 386 424, 362 420
+      C 344 416, 322 418, 300 418
+      C 278 418, 256 416, 238 420
+      C 214 424, 198 444, 182 474
+      C 166 504, 154 526, 134 532
+      C 114 538, 92 532, 74 508
+      C 50 474, 42 416, 48 356
+      C 54 296, 68 250, 94 226
+      C 120 202, 166 192, 218 192 Z" />
+
+    
+    <path id="center-gloss" fill="#ECECEC" d="
+      M 218 192
+      L 382 192
+      C 386 228, 374 282, 358 322
+      C 348 346, 328 358, 300 358
+      C 272 358, 252 346, 242 322
+      C 226 282, 214 228, 218 192 Z" />
+
+    
+    <g id="trackpad-left" transform="translate(144, 286)">
+      <circle r="57" fill="#D9D9D9" />
+      <circle r="52" fill="#D9D9D9" stroke="#ECECEC" stroke-width="2" />
+      <circle r="44" fill="#E9E9E9" />
+      
+      <path d="
+        M -7 -36 L 7 -36 L 7 -7 L 36 -7 L 36 7 L 7 7
+        L 7 36 L -7 36 L -7 7 L -36 7 L -36 -7 L -7 -7 Z" fill="#ECECEC" stroke="#E3E3E3" stroke-width="1.5" stroke-linejoin="round" />
+    </g>
+
+    
+    <g id="trackpad-right" transform="translate(456, 286)">
+      <circle r="57" fill="#D9D9D9" />
+      <circle r="52" fill="#D9D9D9" stroke="#ECECEC" stroke-width="2" />
+      <circle r="44" fill="#E9E9E9" />
+      
+      <circle r="30" fill="none" stroke="#D9D9D9" stroke-width="1.5" />
+    </g>
+
+    
+    <g id="system-buttons">
+      
+      <g id="btn-back" transform="translate(248, 274)">
+        <rect x="-12" y="-8.5" width="24" height="17" rx="8.5" fill="#D9D9D9" stroke="#E3E3E3" stroke-width="1.5" />
+        <polygon points="-4,0 3,-4 3,4" fill="#909090" />
+      </g>
+      
+      <g id="btn-start" transform="translate(352, 274)">
+        <rect x="-12" y="-8.5" width="24" height="17" rx="8.5" fill="#D9D9D9" stroke="#E3E3E3" stroke-width="1.5" />
+        <polygon points="4,0 -3,-4 -3,4" fill="#909090" />
+      </g>
+      
+      <g id="btn-steam" transform="translate(300, 274)">
+        <circle r="21" fill="#E3E3E3" />
+        <circle r="18" fill="#D9D9D9" stroke="#909090" stroke-width="1.5" />
+        
+        <g stroke="#FFFFFF" fill="none" stroke-linecap="round">
+          <circle cx="5.5" cy="-4.5" r="5" stroke-width="2.4" />
+          <circle cx="5.5" cy="-4.5" r="1.8" fill="#FFFFFF" stroke="none" />
+          <circle cx="-3.5" cy="6" r="3.5" stroke-width="2" />
+          <line x1="2.2" y1="-1" x2="-1.2" y2="3.5" stroke-width="3.2" />
+          <line x1="-13.5" y1="1.5" x2="-5" y2="5.2" stroke-width="2.6" />
+        </g>
+      </g>
+    </g>
+
+    
+    <g id="stick-left" transform="translate(216, 376)">
+      <circle r="37" fill="#ECECEC" />
+      <circle r="29" fill="#E3E3E3" />
+      <circle r="25" fill="#D9D9D9" />
+      <circle r="18" fill="#E9E9E9" />
+    </g>
+
+    
+    <g id="face-buttons" transform="translate(384, 376)" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="14" text-anchor="middle" dominant-baseline="central">
+      
+      <g id="btn-y" transform="translate(0, -25)">
+        <circle r="13.5" fill="#D9D9D9" stroke="#D9D9D9" stroke-width="1.2" />
+        <text y="0.5" fill="#DDB42C">Y</text>
+      </g>
+      
+      <g id="btn-b" transform="translate(25, 0)">
+        <circle r="13.5" fill="#D9D9D9" stroke="#D9D9D9" stroke-width="1.2" />
+        <text y="0.5" fill="#CF3930">B</text>
+      </g>
+      
+      <g id="btn-a" transform="translate(0, 25)">
+        <circle r="13.5" fill="#D9D9D9" stroke="#D9D9D9" stroke-width="1.2" />
+        <text y="0.5" fill="#88BF57">A</text>
+      </g>
+      
+      <g id="btn-x" transform="translate(-25, 0)">
+        <circle r="13.5" fill="#D9D9D9" stroke="#D9D9D9" stroke-width="1.2" />
+        <text y="0.5" fill="#009CD3">X</text>
+      </g>
+    </g>
+  </g>
+</svg>

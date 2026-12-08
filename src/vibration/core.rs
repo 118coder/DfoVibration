@@ -5,7 +5,16 @@
 //! 两条引擎 (s1.rs / s4.rs) 各自持有自己的状态机与参数解读逻辑, 互不引用。
 
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+/// ★R2.22 原生手柄震动句柄 (PS5/NS)。惰性启动一次; 失败则永久降级为"无原生震动"。
+static NATIVE_HAPTICS: OnceLock<Option<crate::native_haptics::NativeHaptics>> = OnceLock::new();
+
+fn native_haptics() -> Option<&'static crate::native_haptics::NativeHaptics> {
+    NATIVE_HAPTICS
+        .get_or_init(crate::native_haptics::NativeHaptics::start)
+        .as_ref()
+}
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
@@ -108,11 +117,25 @@ pub(super) fn rank_type_strength(etype: u32) -> f32 {
     }
 }
 
+/// ★R2.23 永久屏蔽的 4 个细分事件 (UI 无滑块、默认强度 0):
+/// 破招(3)/背击(4)/镜头震动(10)/技能震动(12)。2026-08-15 因客户端判定未定位
+/// 而搁置。这些事件客户端仍可能发来, 若在分发入口放过会产生"看不到来源的震动",
+/// 排查极麻烦。统一在此判定: S1/S4 分发前直接丢弃、不计入累计事件总数。
+/// 细分事件计数 vibration_rank_type_events[idx] 仍保留累加 (隐藏计数, 供排查),
+/// 只是 UI 上没有对应滑块所以不显示。
+pub(super) fn is_suppressed_event(etype: u32) -> bool {
+    matches!(
+        etype,
+        VEV_BREAK | VEV_BACK | VEV_SHAKE_SCREEN | VEV_SKILL_HIT
+    )
+}
+
 /// 事件是否计入「累计事件」显示。
 /// 移动洪流 (6ms 续期, 10 分钟 ≈ 6 万条) 两种模式都不计入总数;
+/// ★R2.23 永久屏蔽的 4 个事件也不计入 (不在 UI 冒出来);
 /// S1 额外只计真实注入的震动 (老宿主同源口径), S4 计全部到达事件。
 pub(super) fn counts_toward_event_total(etype: u32, legacy: bool, last_injected: bool) -> bool {
-    etype != VEV_MOVE && (!legacy || last_injected)
+    !is_suppressed_event(etype) && etype != VEV_MOVE && (!legacy || last_injected)
 }
 
 /* ---------------- 时间 ---------------- */
@@ -410,6 +433,11 @@ pub(super) fn xinput_external_generation() -> u64 {
 /// 仲裁层决定是否调用；`force` 仅保留给低层语义/测试，不再做第二层缓存。
 /// 返回是否真正调用 `XInputSetState` 成功。锁内不打印日志。
 pub(super) fn send_vibration(left: u16, right: u16, _force: bool) -> bool {
+    /* ★R2.22: 同一帧投给原生手柄 writer (PS5/NS), 与 XInput 并行、互不影响。
+     * 通道非阻塞, writer 线程自己处理设备枚举/失败降级。 */
+    if let Some(native) = native_haptics() {
+        native.write(left, right);
+    }
     for slot in 0..4u32 {
         let mut st = XINPUT_STATE::default();
         if unsafe { crate::xinput::xinput_get_state(slot, &mut st) } == 0 {
@@ -838,5 +866,39 @@ mod log_tests {
         /* 该用例不写盘, 只验证常量语义 (真实写到文件会污染发行目录) */
         assert_eq!(LogLevel::Info as u8, 1);
         assert!((LogLevel::Debug as u8) < (LogLevel::Info as u8));
+    }
+}
+
+
+#[cfg(test)]
+mod suppressed_event_tests {
+    use super::*;
+
+    /// ★R2.23: 4 个永久屏蔽事件必须被识别, 其余细分事件不能误伤。
+    #[test]
+    fn four_hidden_events_are_suppressed() {
+        for et in [VEV_BREAK, VEV_BACK, VEV_SHAKE_SCREEN, VEV_SKILL_HIT] {
+            assert!(is_suppressed_event(et), "etype {et} 应被屏蔽");
+        }
+        // 可见事件绝不能被误屏蔽
+        for et in [
+            VEV_KILLPOINT, VEV_DODGE, VEV_CRIT, VEV_FINAL_KILL, VEV_AERIAL,
+            VEV_ARMOR_BREAK, VEV_BUFF_STACK, VEV_KILL, VEV_MOVE, VEV_CRIT_SHAKE,
+            VEV_RANKING, VEV_TARGET_DIE, VEV_FONT, VEV_COMBO,
+        ] {
+            assert!(!is_suppressed_event(et), "etype {et} 不该被屏蔽");
+        }
+    }
+
+    /// 屏蔽事件不计入累计事件总数 (UI 的「累计事件」不该被隐藏事件污染)。
+    #[test]
+    fn suppressed_events_never_count_toward_total() {
+        for et in [VEV_BREAK, VEV_BACK, VEV_SHAKE_SCREEN, VEV_SKILL_HIT] {
+            assert!(!counts_toward_event_total(et, false, true));
+            assert!(!counts_toward_event_total(et, true, true));
+        }
+        // 普通事件在 S4 仍照常计数
+        assert!(counts_toward_event_total(VEV_CRIT, false, false));
+        assert!(counts_toward_event_total(VEV_CRIT, true, true));
     }
 }

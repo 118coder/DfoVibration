@@ -7,7 +7,7 @@ use super::*;
 pub(super) const SVG_RENDER_SCALE: f32 = 2.0;
 
 /// SVG 原始尺寸 (viewBox), 用于计算显示宽高比。
-/// ★R2.22: 三套新手柄均为竖版 600x720; 保留 SVG_SIZE 名字给老调用点, 值改新尺寸。
+/// 三套手柄均为横版 "22 135 545 401" (与原版一致), 显示大小不放大。
 pub(super) const SVG_SIZE: egui::Vec2 = egui::vec2(super::layout::SVG_W, super::layout::SVG_H);
 
 

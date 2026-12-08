@@ -2,9 +2,9 @@
 //!
 //! 左侧渲染内嵌的 Xbox 手柄 SVG, 按键区域做成可点击热点; 右侧显示选中槽位的当前映射,
 //! 支持两步快速设置 (捕获手柄键 → 捕获键盘/鼠标键)。
-//! 热点坐标: ★R2.22 起三套手柄 SVG 统一 viewBox "0 0 600 720" (竖版),
-//! 坐标与标签按手柄类型在 layout.rs 定义; model.rs 的 SLOTS 只保留槽位语义/id。
-//! 改 SVG 后须同步 layout.rs 的 slot_geometry。
+//! 热点坐标: 三套手柄 SVG 统一 viewBox "22 135 545 401" (横版, 与原版一致),
+//! 24 槽位坐标直接复用 model.rs 的 SLOTS; layout.rs 只按手柄切换图形与标签。
+//! 改 SVG 时保持 viewBox 不变即可, 热点坐标无需改动。
 //!
 //! 拆分: model(槽位模型) / capture(捕获对账器) / helpers(配置读写) / svg(光栅化) /
 //!       page(页面主体) / quick_connect(右栏快捷卡) / flow(GpFlow 状态机) / panel(槽位面板) / tests。

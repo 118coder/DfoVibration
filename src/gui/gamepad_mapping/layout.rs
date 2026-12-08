@@ -1,10 +1,10 @@
-//! ★R2.22 手柄布局 (Layout) —— 三套手柄图形 + 各自的 24 槽位热点坐标。
+//! ★R2.22 手柄布局 (Layout) —— 三套手柄图形 + 各自的按键标签。
 //!
-//! 设计: **槽位 id (0..23) 不变**, 只按手柄切换「坐标 / 标签 / 图形」。
-//! 这样用户已保存的映射 (按 slot id 存) 在三套图形间通用, 不会丢配置。
+//! 设计: **槽位 id / 坐标完全不变** (复用 `model::SLOTS`, 与原版横版底图一致),
+//! 只按手柄切换「图形 / 标签」。用户已保存的映射 (按 slot id 存) 在三套图形间通用。
 //!
-//! 坐标来源: 三套新 SVG (viewBox 600x720) 实际按钮中心, 见 resources/gamepad-*.svg。
-//! 归一化方式: x/600, y/720; 半径按图片宽度归一化。
+//! 三套 SVG 均为横版 `viewBox "22 135 545 401"`, 只画机身轮廓 + 区分性装饰;
+//! 所有按键位置由程序叠加的彩色热点圆圈表示 (即 `model::SLOTS` 的 24 个坐标)。
 
 use super::model::{GamepadSlot, SlotKind};
 
@@ -53,134 +53,58 @@ impl PadLayout {
     }
 }
 
-/// 三套 SVG 统一 viewBox 600x720 (竖版)。显示宽高比按此计算。
-pub const SVG_W: f32 = 600.0;
-pub const SVG_H: f32 = 720.0;
+/// 三套 SVG 统一 viewBox "22 135 545 401" (横版, 与原版一致)。
+pub const SVG_W: f32 = 545.0;
+pub const SVG_H: f32 = 401.0;
 
-/// 归一化坐标辅助: SVG 绝对像素 → (0..1, 0..1).
-#[inline]
-const fn p(x: f32, y: f32) -> (f32, f32) {
-    (x / SVG_W, y / SVG_H)
-}
-
-/// 生成某布局下 24 个槽位的坐标/标签。
-/// id 与 `model::SLOTS` 一一对应, `kind/default_trigger` 沿用原表 (保证语义/配置兼容)。
+/// 生成某布局下 24 个槽位。
+/// 坐标 / 半径 / kind / default_trigger 一律沿用原表 (保证语义与配置兼容),
+/// 只按手柄替换标签文字 (PS5 的 △○×□ / NS 的 A B 对调)。
 pub fn slots_for(layout: PadLayout) -> Vec<GamepadSlot> {
-    // 以原表为骨架, 只替换 pos / short / label
     super::model::SLOTS
         .iter()
         .copied()
         .map(|s| {
-            let (pos, short, label) = slot_geometry(layout, s.id);
-            GamepadSlot { pos, short, label, ..s }
+            let (short, label) = relabel(layout, s.id, s.short, s.label);
+            GamepadSlot { short, label, ..s }
         })
         .collect()
 }
 
-/// 每个槽位在三套手柄上的 (坐标, 短标签, 完整标签)。
-/// 坐标来自 SVG 实测; 方向键/摇杆方向按其中心的四等分点推算。
-fn slot_geometry(layout: PadLayout, id: usize) -> ((f32, f32), &'static str, &'static str) {
-    match layout {
-        PadLayout::Xbox => xbox_geometry(id),
-        PadLayout::DualSense => ps5_geometry(id),
-        PadLayout::SwitchPro => ns_geometry(id),
+/// 按手柄系列替换按键标签; 未在表内的槽位沿用原版标签。
+fn relabel(
+    layout: PadLayout,
+    id: usize,
+    default_short: &'static str,
+    default_label: &'static str,
+) -> (&'static str, &'static str) {
+    match (layout, id) {
+        // PS5: 扳机/肩键 L2 L1 R2 R1; 面键 △○×□ 对应上位/右位/下位/左位; 系统键 Create/Options
+        (PadLayout::DualSense, 0) => ("L2", "L2 扳机"),
+        (PadLayout::DualSense, 1) => ("L1", "L1 肩键"),
+        (PadLayout::DualSense, 2) => ("R2", "R2 扳机"),
+        (PadLayout::DualSense, 3) => ("R1", "R1 肩键"),
+        (PadLayout::DualSense, 16) => ("□", "方块键"),
+        (PadLayout::DualSense, 17) => ("△", "三角键"),
+        (PadLayout::DualSense, 18) => ("○", "圆圈键"),
+        (PadLayout::DualSense, 19) => ("×", "叉键"),
+        (PadLayout::DualSense, 20) => ("Create", "Create"),
+        (PadLayout::DualSense, 21) => ("Options", "Options"),
+        // NS Pro: ZL L ZR R; 面键 A/B 与 Xbox 位置互换; 系统键 −/+
+        (PadLayout::SwitchPro, 0) => ("ZL", "ZL 扳机"),
+        (PadLayout::SwitchPro, 1) => ("L", "L 肩键"),
+        (PadLayout::SwitchPro, 2) => ("ZR", "ZR 扳机"),
+        (PadLayout::SwitchPro, 3) => ("R", "R 肩键"),
+        (PadLayout::SwitchPro, 16) => ("X", "X 键"),
+        (PadLayout::SwitchPro, 17) => ("Y", "Y 键"),
+        (PadLayout::SwitchPro, 18) => ("A", "A 键"),
+        (PadLayout::SwitchPro, 19) => ("B", "B 键"),
+        (PadLayout::SwitchPro, 20) => ("−", "Minus"),
+        (PadLayout::SwitchPro, 21) => ("+", "Plus"),
+        _ => (default_short, default_label),
     }
 }
 
-/* ── Xbox 360 (新 SVG) ── 扳机/肩键/面键取实测中心, 十字/摇杆四方向按中心推算 ── */
-fn xbox_geometry(id: usize) -> ((f32, f32), &'static str, &'static str) {
-    match id {
-        0 => (p(79.0, 47.0), "LT", "LT"),
-        1 => (p(95.0, 115.0), "LB", "LB"),
-        2 => (p(521.0, 47.0), "RT", "RT"),
-        3 => (p(505.0, 115.0), "RB", "RB"),
-        4 => (p(218.0, 324.0), "↑", "十字键·上"),
-        5 => (p(218.0, 392.0), "↓", "十字键·下"),
-        6 => (p(184.0, 358.0), "←", "十字键·左"),
-        7 => (p(252.0, 358.0), "→", "十字键·右"),
-        8 => (p(154.0, 242.0), "↑", "左摇杆·上"),
-        9 => (p(154.0, 310.0), "↓", "左摇杆·下"),
-        10 => (p(120.0, 276.0), "←", "左摇杆·左"),
-        11 => (p(188.0, 276.0), "→", "左摇杆·右"),
-        12 => (p(382.0, 324.0), "↑", "右摇杆·上"),
-        13 => (p(382.0, 392.0), "↓", "右摇杆·下"),
-        14 => (p(348.0, 358.0), "←", "右摇杆·左"),
-        15 => (p(416.0, 358.0), "→", "右摇杆·右"),
-        16 => (p(411.0, 276.0), "X", "X 键"),
-        17 => (p(446.0, 241.0), "Y", "Y 键"),
-        18 => (p(481.0, 276.0), "B", "B 键"),
-        19 => (p(446.0, 311.0), "A", "A 键"),
-        20 => (p(242.0, 268.0), "Back", "Back"),
-        21 => (p(358.0, 268.0), "Start", "Start"),
-        22 => (p(154.0, 276.0), "", "左摇杆·按下"),
-        23 => (p(382.0, 358.0), "", "右摇杆·按下"),
-        _ => (p(300.0, 360.0), "?", "?"),
-    }
-}
-
-/* ── PS5 DualSense ── 面键 △○×□ 映射语义到 X/Y/B/A 槽位 ── */
-fn ps5_geometry(id: usize) -> ((f32, f32), &'static str, &'static str) {
-    match id {
-        0 => (p(79.0, 47.0), "L2", "L2 扳机"),
-        1 => (p(95.0, 115.0), "L1", "L1 肩键"),
-        2 => (p(521.0, 47.0), "R2", "R2 扳机"),
-        3 => (p(505.0, 115.0), "R1", "R1 肩键"),
-        4 => (p(136.0, 244.0), "↑", "十字键·上"),
-        5 => (p(136.0, 328.0), "↓", "十字键·下"),
-        6 => (p(94.0, 286.0), "←", "十字键·左"),
-        7 => (p(178.0, 286.0), "→", "十字键·右"),
-        8 => (p(218.0, 314.0), "↑", "左摇杆·上"),
-        9 => (p(218.0, 398.0), "↓", "左摇杆·下"),
-        10 => (p(176.0, 356.0), "←", "左摇杆·左"),
-        11 => (p(260.0, 356.0), "→", "左摇杆·右"),
-        12 => (p(382.0, 314.0), "↑", "右摇杆·上"),
-        13 => (p(382.0, 398.0), "↓", "右摇杆·下"),
-        14 => (p(340.0, 356.0), "←", "右摇杆·左"),
-        15 => (p(424.0, 356.0), "→", "右摇杆·右"),
-        16 => (p(426.0, 286.0), "□", "方块键"),
-        17 => (p(464.0, 248.0), "△", "三角键"),
-        18 => (p(502.0, 286.0), "○", "圆圈键"),
-        19 => (p(464.0, 324.0), "×", "叉键"),
-        20 => (p(178.0, 228.0), "Create", "Create"),
-        21 => (p(422.0, 228.0), "Options", "Options"),
-        22 => (p(218.0, 356.0), "", "左摇杆·按下"),
-        23 => (p(382.0, 356.0), "", "右摇杆·按下"),
-        _ => (p(300.0, 360.0), "?", "?"),
-    }
-}
-
-/* ── NS Pro ── ZL/L/ZR/R + 面键 A/B/X/Y (与 Xbox 位置互换) ── */
-fn ns_geometry(id: usize) -> ((f32, f32), &'static str, &'static str) {
-    match id {
-        0 => (p(79.0, 47.0), "ZL", "ZL 扳机"),
-        1 => (p(95.0, 115.0), "L", "L 肩键"),
-        2 => (p(521.0, 47.0), "ZR", "ZR 扳机"),
-        3 => (p(505.0, 115.0), "R", "R 肩键"),
-        4 => (p(216.0, 322.0), "↑", "十字键·上"),
-        5 => (p(216.0, 390.0), "↓", "十字键·下"),
-        6 => (p(182.0, 356.0), "←", "十字键·左"),
-        7 => (p(250.0, 356.0), "→", "十字键·右"),
-        8 => (p(152.0, 242.0), "↑", "左摇杆·上"),
-        9 => (p(152.0, 310.0), "↓", "左摇杆·下"),
-        10 => (p(118.0, 276.0), "←", "左摇杆·左"),
-        11 => (p(186.0, 276.0), "→", "左摇杆·右"),
-        12 => (p(384.0, 322.0), "↑", "右摇杆·上"),
-        13 => (p(384.0, 390.0), "↓", "右摇杆·下"),
-        14 => (p(350.0, 356.0), "←", "右摇杆·左"),
-        15 => (p(418.0, 356.0), "→", "右摇杆·右"),
-        16 => (p(414.0, 276.0), "X", "X 键"),
-        17 => (p(448.0, 242.0), "Y", "Y 键"),
-        18 => (p(482.0, 276.0), "A", "A 键"),
-        19 => (p(448.0, 310.0), "B", "B 键"),
-        20 => (p(242.0, 240.0), "−", "Minus"),
-        21 => (p(358.0, 240.0), "+", "Plus"),
-        22 => (p(152.0, 276.0), "", "左摇杆·按下"),
-        23 => (p(384.0, 356.0), "", "右摇杆·按下"),
-        _ => (p(300.0, 360.0), "?", "?"),
-    }
-}
-
-/// 槽位配色沿用 SlotKind::base_rgb() (明暗主题通用), 无需额外定义。
 #[allow(dead_code)]
 fn _kind_reference(k: SlotKind) -> (u8, u8, u8) {
     k.base_rgb()
@@ -216,6 +140,19 @@ mod tests {
             let slots = slots_for(layout);
             for (i, s) in slots.iter().enumerate() {
                 assert_eq!(s.id, i, "槽位 id 必须稳定 (配置兼容)");
+            }
+        }
+    }
+
+    #[test]
+    fn coordinates_identical_across_layouts() {
+        // 三套图形共用横版底图, 坐标必须完全一致 (只有标签不同)
+        let xbox = slots_for(PadLayout::Xbox);
+        for layout in [PadLayout::DualSense, PadLayout::SwitchPro] {
+            let slots = slots_for(layout);
+            for (a, b) in xbox.iter().zip(slots.iter()) {
+                assert_eq!(a.pos, b.pos, "槽位 {} 坐标必须一致", a.id);
+                assert_eq!(a.radius, b.radius);
             }
         }
     }

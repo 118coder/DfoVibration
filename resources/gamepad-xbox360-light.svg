@@ -1,159 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" width="600" height="720">
-  
-  <g id="top-triggers" fill="#CED2DA" stroke="#B0B6C1" stroke-width="6">
-    
-    <rect id="btn-lt" x="24" y="20" width="110" height="54" rx="27" />
-    <rect id="btn-l3-ind" x="156" y="20" width="72" height="42" rx="21" />
-    <rect id="btn-lb" x="24" y="88" width="142" height="54" rx="27" />
-    
-    <rect id="btn-r3-ind" x="372" y="20" width="72" height="42" rx="21" />
-    <rect id="btn-rt" x="466" y="20" width="110" height="54" rx="27" />
-    <rect id="btn-rb" x="434" y="88" width="142" height="54" rx="27" />
-  </g>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 亮色主题变体: 配色对齐原版 gamepad-light.svg; 几何与 dark 一致 -->
+<!-- 横版手柄底图 (viewBox 与原版一致, 按键靠程序热点圆圈叠加表示) -->
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px"
+	 viewBox="22 135 545 401" style="enable-background:new 0 0 595.3 704.2;" xml:space="preserve">
+<style type="text/css">
+	.st0{fill:#FFFFFF;stroke:#C8C8C8;stroke-width:2;}
+	.st1{fill:#E9E9E9;}
+	.st3{fill:#D9D9D9;}
+	.st5{fill:#EAEAEA;}
+</style>
+<g id="图层_1">
+	<g transform="matrix(.32978 0 0 .32978 103.66 -1.2829)">
+<path class="st0" d="M875.3,494.1c-11.2,0-20.7,1.6-29.9,5.4c-11.3,4.7-22,13-30.3,18.1c-8.3,5.1-14.3,7.2-23.9,8
+			c-9.6,0.8-23,0.2-51.1,0c-18.4-0.2-44.1-0.2-72.2-0.2c-3.4,0-7.2,0-12.2,0H497.3c-5,0-8.8,0-12.2,0c-28,0-53.8,0.1-72.2,0.2
+			c-28.1,0.3-41.4,0.8-51.1,0c-9.6-0.8-15.6-2.9-23.9-8c-8.3-5.1-19-13.4-30.3-18.1c-9.2-3.9-18.8-5.4-29.9-5.4
+			c-2.6,0-5.2,0.1-8,0.2c-14.7,0.7-32.3,3.5-52.5,7.3c-20.1,3.8-42.8,8.7-70.2,19.1c-27.4,10.4-59.4,26.3-80.5,37.8
+			s-31.3,18.6-39.4,39c-2.7,6.7-5.1,14.9-7.7,24.9c8-5.7,17.4-11.5,28.8-17.8c24.3-13.3,57.8-28.5,91.8-40.7
+			c34.1-12.2,68.8-21.4,93.5-24.7c7.7-1,14.5-1.5,20.6-1.5c13.5,0,24,2,35.4,4.7c16.5,3.8,34.8,8.9,50.1,10.9
+			c15.3,2,27.6,0.9,76,0.4c28.7-0.3,69.5-0.4,107.3-0.5c0.3,0,0.5-0.1,0.6-0.1c0.3,0,0.3,0,42.6,0c3.4,0,8.4,0,12.3,0
+			c3.9,0,8.9,0,12.3,0c42.2,0,42.2,0,42.6,0c0.1,0,0.3,0,0.6,0.1c37.7,0.1,78.6,0.2,107.2,0.5c48.4,0.5,60.7,1.6,76-0.4
+			c15.3-2,33.6-7.1,50.1-10.9c16.5-3.8,31.3-6.5,56-3.1c24.7,3.3,59.4,12.5,93.5,24.7s67.6,27.4,91.8,40.7
+			c9.3,5.1,17.3,9.9,24.3,14.6c-2.2-8.5-4.5-15.7-6.9-21.8c-8.1-20.4-18.3-27.5-39.4-39c-21.1-11.5-53.2-27.4-80.5-37.8
+			c-27.4-10.4-50.1-15.3-70.2-19.1c-20.1-3.8-37.7-6.5-52.5-7.3C880.5,494.2,877.9,494.1,875.3,494.1L875.3,494.1z"/><path class="st1" d="M254.2,534.5c-6.1,0-12.9,0.5-20.6,1.5c-24.7,3.3-59.4,12.5-93.5,24.7s-67.6,27.4-91.8,40.7
+			c-24.3,13.3-39.3,24.7-51.7,36.9c-12.4,12.3-22,25.5-39.5,65.6c-17.4,40.1-42.6,107.3-76.7,204.8s-77.1,225.5-93.5,332.3
+			c-16.4,106.8-6.3,192.5,14.4,245.5c20.7,53,51.5,73.2,75.4,87.3s40.6,21.9,50.6,26.1c10,4.3,13.2,5,18.7,3.1
+			c5.5-1.9,13.4-6.3,26.9-15.4c13.5-9.1,32.8-22.9,51.6-42.4c18.8-19.5,37.3-44.7,60.2-75.2c22.9-30.5,50.3-66.4,73.7-96.2
+			c23.5-29.9,43-53.8,72.1-66.6c29.1-12.8,67.8-14.6,132.1-15.4c63-0.9,150.3-0.9,215.8-0.9c65.5,0,152.8,0,215.8,0.9
+			c64.3,0.9,102.9,2.6,132.1,15.4c29.1,12.8,48.7,36.7,72.1,66.6c23.5,29.9,50.8,65.7,73.7,96.2c22.9,30.5,41.4,55.7,60.2,75.2
+			c18.8,19.5,38.1,33.3,51.6,42.4c13.5,9.1,21.4,13.6,26.9,15.4c5.5,1.9,8.8,1.2,18.7-3.1c10-4.3,26.7-12.1,50.6-26.1
+			s54.8-34.2,75.4-87.3c20.7-53,30.8-138.7,14.4-245.5c-16.4-106.8-59.4-234.8-93.5-332.3c-34.1-97.5-59.3-164.7-76.7-204.8
+			c-17.4-40.1-27.1-53.3-39.5-65.6c-12.4-12.3-27.4-23.7-51.7-36.9c-24.3-13.3-57.8-28.5-91.8-40.7c-34.1-12.2-68.8-21.4-93.5-24.7
+			c-24.7-3.3-39.5-0.7-56,3.1c-16.5,3.8-34.8,8.9-50.1,10.9c-15.3,2-27.6,0.9-76,0.4c-28.7-0.3-69.5-0.4-107.2-0.5
+			c-0.3,0-0.5-0.1-0.6-0.1c-0.3,0-0.3,0-42.6,0c-3.4,0-8.4,0-12.3,0c-3.9,0-8.9,0-12.3,0c-42.2,0-42.2,0-42.6,0
+			c-0.1,0-0.3,0-0.6,0.1c-37.7,0.1-78.6,0.2-107.3,0.5c-48.4,0.5-60.7,1.6-76-0.4c-15.3-2-33.6-7.1-50.1-10.9
+			C278.2,536.5,267.7,534.5,254.2,534.5L254.2,534.5z"/>
+	</g>
 
-  
-  <g id="xbox360-controller">
-    
-    <path id="shoulder-l" d="M 106 218 C 120 190, 166 176, 214 186 L 214 204 Z" fill="#E4E8EE" />
-    <path id="shoulder-r" d="M 494 218 C 480 190, 434 176, 386 186 L 386 204 Z" fill="#E4E8EE" />
-
-    
-    <path id="body-main" fill="#CED2DA" d="
-      M 300 192
-      L 388 192
-      C 432 192, 474 202, 498 224
-      C 522 246, 538 294, 548 352
-      C 558 412, 554 468, 534 504
-      C 520 528, 502 538, 484 536
-      C 464 534, 448 514, 430 484
-      C 412 454, 396 426, 372 418
-      C 352 412, 328 414, 300 414
-      C 272 414, 248 412, 228 418
-      C 204 426, 188 454, 170 484
-      C 152 514, 136 534, 116 536
-      C 98 538, 80 528, 66 504
-      C 46 468, 42 412, 52 352
-      C 62 294, 78 246, 102 224
-      C 126 202, 168 192, 212 192 Z" />
-
-    
-    <path id="center-bezel" fill="#C3C8D2" d="
-      M 206 192
-      L 394 192
-      C 386 218, 378 238, 360 244
-      L 240 244
-      C 222 238, 214 218, 206 192 Z" />
-
-    
-    <g id="btn-guide" transform="translate(300, 260)">
-      
-      <circle r="24" fill="#E0E4EA" />
-      
-      <path d="M -20 -3 A 20 20 0 0 1 -3 -20" fill="none" stroke="#6CC24A" stroke-width="3.2" stroke-linecap="round" />
-      <path d="M 3 -20 A 20 20 0 0 1 20 -3" fill="none" stroke="#B0B6C1" stroke-width="3.2" stroke-linecap="round" />
-      <path d="M 20 3 A 20 20 0 0 1 3 20" fill="none" stroke="#B0B6C1" stroke-width="3.2" stroke-linecap="round" />
-      <path d="M -3 20 A 20 20 0 0 1 -20 3" fill="none" stroke="#B0B6C1" stroke-width="3.2" stroke-linecap="round" />
-      
-      <circle r="15.5" fill="#BCC2CC" stroke="#D9DDE4" stroke-width="1" />
-      <path d="M -9 -9 Q 0 -1, 9 9 M 9 -9 Q 0 -1, -9 9" fill="none" stroke="#6E7783" stroke-width="2.4" stroke-linecap="round" />
-    </g>
-
-    
-    <g id="btn-back" transform="translate(242, 268)">
-      <rect x="-13" y="-8.5" width="26" height="17" rx="8.5" fill="#DEE2E8" stroke="#B8BEC8" stroke-width="1.5" />
-      <polygon points="-4,0 3,-4 3,4" fill="#646E7A" />
-    </g>
-    <g id="btn-start" transform="translate(358, 268)">
-      <rect x="-13" y="-8.5" width="26" height="17" rx="8.5" fill="#DEE2E8" stroke="#B8BEC8" stroke-width="1.5" />
-      <polygon points="4,0 -3,-4 -3,4" fill="#646E7A" />
-    </g>
-
-    
-    <g id="stick-left" transform="translate(154, 276)">
-      <circle r="41" fill="#D9DDE4" />
-      <circle r="32" fill="#E6EAF0" />
-      <circle r="28" fill="#C0C6D0" />
-      <circle r="21" fill="#D2D6DE" />
-      <g fill="#ABB2BD">
-        <circle cx="-11" cy="-11" r="2.2" />
-        <circle cx="11" cy="-11" r="2.2" />
-        <circle cx="-11" cy="11" r="2.2" />
-        <circle cx="11" cy="11" r="2.2" />
-      </g>
-    </g>
-
-    
-    <g id="dpad" transform="translate(218, 358)">
-      <circle r="40" fill="#DBDFE6" stroke="#E4E8EE" stroke-width="1.5" />
-      <path d="
-        M -11 -31 C -11 -33, -9 -34, 0 -34 C 9 -34, 11 -33, 11 -31
-        L 11 -11 L 31 -11 C 33 -11, 34 -9, 34 0 C 34 9, 33 11, 31 11
-        L 11 11 L 11 31 C 11 33, 9 34, 0 34 C -9 34, -11 33, -11 31
-        L -11 11 L -31 11 C -33 11, -34 9, -34 0 C -34 -9, -33 -11, -31 -11
-        L -11 -11 Z" fill="#121518" />
-      <circle r="5.5" fill="#DBDFE6" />
-    </g>
-
-    
-    <g id="face-buttons" transform="translate(446, 276)" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="19" text-anchor="middle" dominant-baseline="central">
-      
-      <g id="btn-y" transform="translate(0, -35)">
-        <circle r="17.5" fill="#E4E8EE" stroke="#E9EDF2" stroke-width="1.5" />
-        <text y="0.5" fill="#F5B700">Y</text>
-      </g>
-      
-      <g id="btn-b" transform="translate(35, 0)">
-        <circle r="17.5" fill="#E4E8EE" stroke="#E9EDF2" stroke-width="1.5" />
-        <text y="0.5" fill="#E8453C">B</text>
-      </g>
-      
-      <g id="btn-a" transform="translate(0, 35)">
-        <circle r="17.5" fill="#E4E8EE" stroke="#E9EDF2" stroke-width="1.5" />
-        <text y="0.5" fill="#6CC24A">A</text>
-      </g>
-      
-      <g id="btn-x" transform="translate(-35, 0)">
-        <circle r="17.5" fill="#E4E8EE" stroke="#E9EDF2" stroke-width="1.5" />
-        <text y="0.5" fill="#2596FF">X</text>
-      </g>
-    </g>
-
-    
-    <g id="stick-right" transform="translate(382, 358)">
-      <circle r="41" fill="#D9DDE4" />
-      <circle r="32" fill="#E6EAF0" />
-      <circle r="28" fill="#C0C6D0" />
-      <circle r="21" fill="#D2D6DE" />
-      <g fill="#ABB2BD">
-        <circle cx="-11" cy="-11" r="2.2" />
-        <circle cx="11" cy="-11" r="2.2" />
-        <circle cx="-11" cy="11" r="2.2" />
-        <circle cx="11" cy="11" r="2.2" />
-      </g>
-    </g>
-  </g>
-
-  
-  <g id="bottom-arrows">
-    
-    <g id="ind-up">
-      <polygon points="108,556 216,556 246,620 74,620" fill="#CED2DA" stroke="#B0B6C1" stroke-width="5" stroke-linejoin="round" />
-      <path d="M 160 571 L 173 586 L 165 586 L 165 604 L 155 604 L 155 586 L 147 586 Z" fill="#FFFFFF" />
-    </g>
-    
-    <g id="ind-down">
-      <polygon points="384,556 492,556 526,620 354,620" fill="#CED2DA" stroke="#B0B6C1" stroke-width="5" stroke-linejoin="round" />
-      <path d="M 440 604 L 453 589 L 445 589 L 445 571 L 435 571 L 435 589 L 427 589 Z" fill="#FFFFFF" />
-    </g>
-    
-    <g id="ind-left">
-      <polygon points="74,642 222,642 210,706 50,706" fill="#CED2DA" stroke="#B0B6C1" stroke-width="5" stroke-linejoin="round" />
-      <path d="M 122 674 L 137 661 L 137 669 L 156 669 L 156 679 L 137 679 L 137 687 Z" fill="#FFFFFF" />
-    </g>
-    
-    <g id="ind-right">
-      <polygon points="378,642 526,642 550,706 390,706" fill="#CED2DA" stroke="#B0B6C1" stroke-width="5" stroke-linejoin="round" />
-      <path d="M 478 674 L 463 661 L 463 669 L 444 669 L 444 679 L 463 679 L 463 687 Z" fill="#FFFFFF" />
-    </g>
-  </g>
+</g>
 </svg>

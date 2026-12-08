@@ -747,8 +747,8 @@ mod tests {
         let gp = crate::gui::gamepad_mapping::gamepad_color_image(false)
             .expect("手柄 SVG 应能光栅化");
         let gp_ms = t.elapsed().as_millis();
-        // ★R2.22: 手柄 SVG 换成竖版三套 (viewBox 600x720), @2x = 1200x1440
-        assert_eq!(gp.size, [1200, 1440], "手柄纹理尺寸应为 viewBox 的 2 倍");
+        // 三套手柄 SVG 统一横版 viewBox 545x401, @2x = 1090x802 (与原版一致)
+        assert_eq!(gp.size, [1090, 802], "手柄纹理尺寸应为 viewBox 的 2 倍");
 
         /* 预乘不变量: 每个通道 ≤ alpha。用 from_rgba_premultiplied 直通时必然成立,
          * 若误喂未预乘数据 (或改回 unmultiplied 转换出错) 会立刻红。 */

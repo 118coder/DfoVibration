@@ -78,6 +78,9 @@ ico = "0.5.0"
 rfd = { version = "0.16.0", default-features = false }
 scc = "3.4.8"
 smallvec = { version = "1.15.1", features = ["serde"] }
+# ★R2.21 更新自升级: 解压下载的 zip 定位新 exe。zip 为 MIT/Apache 纯 Rust,
+# 其 deflate 后端 flate2 早已在依赖树内, 只增加 central-directory 解析那点代码。
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 # ★v24.50 音频震动: WASAPI 环回采集 (loopback + 按进程环回) + FFT 频谱分析。
 # wasapi/rustfft 均 MIT/Apache 纯 Rust; 红线组件 aubio(GPL)/essentia(AGPL) 禁用 (见调研报告 §5)。
 # ★v24.60: tract-onnx 随 YAMNet/MRX AI 层一并移除 (纯算法引擎, 无模型依赖)。

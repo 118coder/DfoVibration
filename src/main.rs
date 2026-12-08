@@ -93,6 +93,8 @@ fn run_headless_shots(plan: &gui::headless_shots::ShotPlan) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    /* ★R2.21 声明本 exe 版本, 供更新面板"跟随当前版本"识别 (主程序 = 完整版) */
+    update::set_edition(update::Edition::Sorahk);
     setup_panic_hook();
 
     /* 无头截图模式: 在任何钩子/引擎/托盘起线程之前分流。

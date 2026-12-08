@@ -13,6 +13,7 @@
 //!   → GitHub Releases API。前两个面向国内可达性, 最后一个是"只要有 Release 就能用"。
 
 pub mod http;
+pub mod installer;
 pub mod sha256;
 
 use std::cmp::Ordering as CmpOrdering;
@@ -34,6 +35,37 @@ use serde_json::Value;
 /// 次版本位数不设上限 —— `R2.11` / `R2.111` / `R2.1111` / `R2.1112` 都是合法档位,
 /// 而 `R2.2` 永远晚于 `R2.11` 这类两位编号。
 pub const APP_VERSION: &str = "R2.20";
+
+/// ★R2.21 当前构建的产品版本 (与主程序/Lite 两个 bin 对应)。
+/// 运行时由各自入口通过 [`set_edition`] 写入; 默认 Sorahk 以兼容任何忘记调用的路径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edition {
+    /// 完整版 (主程序 Sorahk, 全功能)
+    Sorahk,
+    /// Lite 音频震动版 (只有白名单 + 音频震动两页)
+    Lite,
+}
+
+impl Edition {
+    pub fn key(self) -> &'static str {
+        match self { Edition::Sorahk => "sorahk", Edition::Lite => "lite" }
+    }
+    pub fn label(self) -> &'static str {
+        match self { Edition::Sorahk => "完整版（Sorahk）", Edition::Lite => "Lite 音频震动版" }
+    }
+}
+
+static CURRENT_EDITION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// 入口装配时调用, 声明本 exe 是哪个版本。
+pub fn set_edition(e: Edition) {
+    CURRENT_EDITION.store(match e { Edition::Sorahk => 0, Edition::Lite => 1 }, Ordering::Relaxed);
+}
+
+/// 当前 exe 的版本 (默认 Sorahk)。
+pub fn current_edition() -> Edition {
+    match CURRENT_EDITION.load(Ordering::Relaxed) { 1 => Edition::Lite, _ => Edition::Sorahk }
+}
 
 /// 仓库 (清单源与下载地址都指向它)。
 pub const REPO: &str = "118coder/DfoVibration";
@@ -275,6 +307,8 @@ impl Channel {
 #[derive(Debug, Clone)]
 pub struct Package {
     pub channel: Channel,
+    /// ★R2.21 这个包属于哪个产品版本 (完整版 / Lite)。
+    pub edition: Edition,
     pub label: String,
     pub url: String,
     /// 字节数; 0 = 清单没给 (进度条走"未知总量"形态)
@@ -299,6 +333,30 @@ impl Release {
     pub fn package(&self, ch: Channel) -> Option<&Package> {
         self.packages.iter().find(|p| p.channel == ch)
     }
+
+    /// ★R2.21 按产品版本取包 (完整版 / Lite)。
+    pub fn package_for(&self, ed: Edition) -> Option<&Package> {
+        self.packages.iter().find(|p| p.edition == ed)
+    }
+
+    /// 按"渠道 + 版本"取包; 老清单没有 edition 时退回渠道匹配。
+    pub fn package_ex(&self, ch: Channel, ed: Edition) -> Option<&Package> {
+        self.packages
+            .iter()
+            .find(|p| p.channel == ch && p.edition == ed)
+            .or_else(|| self.package(ch))
+    }
+}
+
+/// ★R2.21 从资产/包文件名判断产品版本。
+/// `DfoVibration-Lite_*` → Lite; 其余 (Sorahk/完全/音频等) → Sorahk 完整版。
+fn classify_edition(name: &str) -> Edition {
+    let n = name.to_lowercase();
+    if n.contains("lite") || n.contains("简版") || n.contains("精简") {
+        Edition::Lite
+    } else {
+        Edition::Sorahk
+    }
 }
 
 /// 按文件名猜渠道 —— GitHub Release 的资产列表里没有渠道字段, 只能看名字。
@@ -309,6 +367,11 @@ fn classify_asset(name: &str) -> Option<Channel> {
     /* 历史包: 明确的无音频/slim 字样 */
     if n.contains("无音频") || n.contains("基础引擎") || n.contains("slim") || n.contains("basic") {
         return Some(Channel::Basic);
+    }
+    /* ★R2.21: Lite 版是有效发行包, 归到 Full 渠道再用 edition 区分
+     * (旧代码不认 "lite" 字样 → 直接丢弃 → Lite 用户只能看到完整版)。 */
+    if n.contains("lite") || n.contains("简版") || n.contains("精简") {
+        return Some(Channel::Full);
     }
     /* ★v24.60: 本项目主 exe (单包) + 旧命名的完全/全内嵌/音频变体 */
     if n.contains("dfovibration-sorahk")
@@ -375,8 +438,19 @@ fn parse_own_manifest(v: &Value) -> Result<Release> {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| ch.default_label().to_string());
+            /* ★R2.21 清单可显式给 edition=lite/sorahk; 没给就从 name/url 猜 */
+            let edition = item
+                .get("edition")
+                .and_then(Value::as_str)
+                .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "lite" => Some(Edition::Lite),
+                    "sorahk" | "full" => Some(Edition::Sorahk),
+                    _ => None,
+                })
+                .unwrap_or_else(|| classify_edition(&format!("{label} {}", url.trim())));
             packages.push(Package {
                 channel: ch,
+                edition,
                 label,
                 url: url.trim().to_string(),
                 size: item.get("size").and_then(Value::as_u64).unwrap_or(0),
@@ -425,11 +499,15 @@ fn parse_github_release(v: &Value) -> Result<Release> {
             let Some(ch) = classify_asset(name) else {
                 continue; /* SHA256SUMS.txt / 模型包之类的附件不算发行包 */
             };
-            if packages.iter().any(|p| p.channel == ch) {
-                continue; /* 同渠道只认第一个 */
+            let edition = classify_edition(name);
+            /* ★R2.21: 去重口径改为 (渠道,版本) —— 完整版与 Lite 同属 Full 渠道,
+             * 旧逻辑"同渠道只认第一个"会把 Lite 包吞掉, 这正是 Lite 用户只能下完整版的根因。 */
+            if packages.iter().any(|p| p.channel == ch && p.edition == edition) {
+                continue;
             }
             packages.push(Package {
                 channel: ch,
+                edition,
                 label: ch.default_label().to_string(),
                 url: url.to_string(),
                 size: asset.get("size").and_then(Value::as_u64).unwrap_or(0),
@@ -439,10 +517,11 @@ fn parse_github_release(v: &Value) -> Result<Release> {
             });
         }
     }
-    /* 固定顺序: 完全版在前 (体积档从大到小), 与界面呈现一致 */
-    packages.sort_by_key(|p| match p.channel {
-        Channel::Full => 0,
-        Channel::Basic => 1,
+    /* ★R2.21 固定顺序: 完整版在前、Lite 在后, 与界面三选项呈现一致 */
+    packages.sort_by_key(|p| {
+        let ed = match p.edition { Edition::Sorahk => 0, Edition::Lite => 1 };
+        let ch = match p.channel { Channel::Full => 0, Channel::Basic => 1 };
+        (ed, ch)
     });
     Ok(Release {
         version,
@@ -467,6 +546,39 @@ pub fn sources(custom: &str) -> Vec<String> {
     ));
     list.push(format!("https://api.github.com/repos/{REPO}/releases/latest"));
     list
+}
+
+#[cfg(test)]
+mod edition_tests {
+    use super::*;
+
+    #[test]
+    fn lite_asset_is_recognized_as_full_channel_lite_edition() {
+        assert_eq!(classify_asset("DfoVibration-Lite_R2.20.zip"), Some(Channel::Full));
+        assert_eq!(classify_edition("DfoVibration-Lite_R2.20.zip"), Edition::Lite);
+        assert_eq!(classify_edition("DfoVibration-Sorahk_R2.20.zip"), Edition::Sorahk);
+    }
+
+    #[test]
+    fn github_release_keeps_both_sorahk_and_lite_packages() {
+        let body = r#"{
+            "tag_name": "R2.21",
+            "assets": [
+                {"name":"DfoVibration-Sorahk_R2.21.zip","browser_download_url":"https://x/sorahk.zip","size":100},
+                {"name":"DfoVibration-Lite_R2.21.zip","browser_download_url":"https://x/lite.zip","size":50},
+                {"name":"SHA256SUMS.txt","browser_download_url":"https://x/sums.txt","size":10}
+            ]
+        }"#;
+        let rel = parse_release(body).unwrap();
+        assert!(rel.package_for(Edition::Sorahk).is_some(), "完整版包丢了");
+        assert!(rel.package_for(Edition::Lite).is_some(), "Lite 包被吞了 (旧 bug)");
+        assert_eq!(rel.packages.len(), 2, "SHA256SUMS.txt 不该算发行包");
+    }
+
+    #[test]
+    fn current_edition_defaults_to_sorahk() {
+        assert_eq!(current_edition(), Edition::Sorahk);
+    }
 }
 
 /* ═════════════════════ 路径与目录 ═════════════════════ */

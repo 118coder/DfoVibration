@@ -755,8 +755,9 @@ fn submit_game_output(
             && !state.should_exit()
             && ((left == 0 && right == 0) || state.vibration_enabled.load(Ordering::Relaxed)),
     );
-    let (_, _, _, audio, game, _) = state.audio_hap.output_arbiter.snapshot();
-    let mixed = audio.max_with(game);
+    /* ★混合模式: 显示电平走与写出同一策略 (纯音频 / 混合 / 纯DLL)。
+     * 关闭时 mixed_level 仍返回 max(audio,game), 与老行为一致。 */
+    let mixed = state.audio_hap.output_arbiter.mixed_level();
     state.vibration_out_l.store(mixed.left as u32, Ordering::Relaxed);
     state.vibration_out_r.store(mixed.right as u32, Ordering::Relaxed);
     outcome

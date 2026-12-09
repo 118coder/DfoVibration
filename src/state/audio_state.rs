@@ -513,6 +513,10 @@ impl AudioHapState {
         self.c_sustain_suppress
             .store(c.c_sustain_suppress_pct.clamp(0, 100), rel);
         self.c_bgm_filter.store(c.c_bgm_filter, rel);
+        /* ★R2.25 混合震动: 把开关 + DLL 接收强度推到唯一输出仲裁状态。
+         * 状态只存在 arbiter 一份, 不在 audio_state 重复镜像, 避免漂移。 */
+        self.output_arbiter
+            .set_hybrid(c.hybrid_enabled, c.dll_blend_pct);
         /* 结束边界: 再次同锁推进 epoch + 清 audio + dispatch；旧批次已无法进入。 */
         let _ = self.output_arbiter.invalidate_audio();
         if !c.enabled {

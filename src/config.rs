@@ -1625,6 +1625,15 @@ pub struct AudioHapticsConfig {
     /// 找不到或设备被禁用则回退默认设备并写日志。仅"全设备环回"路径生效, 进程环回不受影响。
     #[serde(default)]
     pub capture_device_id: String,
+    /// ★R2.25 DFO 混合震动开关: DLL 战斗事件当门控, 音频信号塑形轻重/节奏。
+    /// 仅 DFO 玩家可见可开; 关闭时两路走原 max 合成, 行为与旧版逐字节一致。
+    #[serde(default)]
+    pub hybrid_enabled: bool,
+    /// ★R2.25 DLL 震动接收强度 % (0..=100, 默认 0):
+    /// 0 = 纯音频优先 (完全不吃 DLL 强度, DLL 只做触发门控);
+    /// 100 = 纯 DLL 震动; 中间线性混合。仅 hybrid_enabled 下生效。
+    #[serde(default)]
+    pub dll_blend_pct: u32,
     /// ★AI 智能增强总开关 = A/B 模式 (false=A 经典 / true=B AI 智能)。
     /// 默认关 → 输出与旧版逐字节一致; 所有新字段 serde default, 旧 Config.toml 不改也能开。
     #[serde(default)]
@@ -1698,6 +1707,8 @@ impl Default for AudioHapticsConfig {
             whitelist_mode: default_ah_whitelist_mode(),
             whitelist_include_tree: default_ah_whitelist_tree(),
             capture_device_id: String::new(),
+            hybrid_enabled: false,
+            dll_blend_pct: 0,
             smart_enabled: false,
             smart_strength_pct: default_ah_smart_strength(),
             smart_duration_pct: default_ah_smart_duration(),

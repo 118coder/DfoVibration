@@ -111,6 +111,32 @@ pub fn should_send(
     }
 }
 
+/// ★混合模式纯合成函数 (DLL 门控 + 音频优先 + DLL 接收强度滑杆)。
+///
+/// 规则 (用户拍板):
+/// - **门控**: `game` 两路都为 0 → 输出恒为 0。音频绝不单独触发震动;
+/// - **优先级**: `blend_pct = 0` (默认) 时输出 = 音频 (音频绝对优先, 不吃 DLL 强度);
+///   `blend_pct = 100` 时输出 = DLL (纯 DLL); 中间按百分比线性混合;
+/// - **严格同期**: 不做拖尾 —— 门控只看当前帧 game 是否为零, game 一停立刻归零。
+///
+/// `blend_pct` 会被 clamp 到 0..=100。左右马达独立按同一比例混合。
+pub fn mix_hybrid(audio: Contribution, game: Contribution, blend_pct: u32) -> Contribution {
+    if game.is_zero() {
+        return Contribution::ZERO;
+    }
+    if blend_pct == 0 {
+        return audio;
+    }
+    if blend_pct >= 100 {
+        return game;
+    }
+    let t = blend_pct as f32 / 100.0;
+    Contribution {
+        left: ((audio.left as f32 * (1.0 - t)) + (game.left as f32 * t)).clamp(0.0, 65535.0) as u16,
+        right: ((audio.right as f32 * (1.0 - t)) + (game.right as f32 * t)).clamp(0.0, 65535.0) as u16,
+    }
+}
+
 /// 纯仲裁状态。`OutputArbiter` 用 Mutex 包住它；离线驱动可直接构造。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputState {
@@ -125,6 +151,10 @@ pub struct OutputState {
     pub last_sent: Option<Contribution>,
     /// 最近一次真正写出的时刻（调用方时基, ms）。
     pub last_sent_at_ms: u64,
+    /// ★混合模式开关 (DLL 事件门控 + 音频塑形)。关 = 走原 max 合成, 行为逐字节不变。
+    pub hybrid_enabled: bool,
+    /// ★DLL 震动接收强度 % (0..=100): 0=纯音频优先, 100=纯 DLL。仅 hybrid 下生效。
+    pub dll_blend_pct: u32,
 }
 
 impl Default for OutputState {
@@ -143,7 +173,16 @@ impl OutputState {
             game: Contribution::ZERO,
             last_sent: None,
             last_sent_at_ms: 0,
+            hybrid_enabled: false,
+            dll_blend_pct: 0,
         }
+    }
+
+    /// ★设置混合模式。切换时清「上次发送」确保下一帧按新策略重算并写出。
+    pub fn set_hybrid(&mut self, enabled: bool, dll_blend_pct: u32) {
+        self.hybrid_enabled = enabled;
+        self.dll_blend_pct = dll_blend_pct.clamp(0, 100);
+        self.forget_last_sent();
     }
 
     /// 音频边界: 只失效/清空 audio，**不碰 game、不碰 stopped**。
@@ -210,6 +249,11 @@ impl OutputState {
             return SubmitOutcome::RejectedEpoch;
         }
         self.audio = value;
+        /* ★混合模式: DLL 门控优先于 force —— game 为零时合成帧恒零,
+         * 即使 D 模式每块 force=true 也不许音频把零帧写出去 (规则一)。 */
+        if self.hybrid_enabled && mix_hybrid(self.audio, self.game, self.dll_blend_pct).is_zero() {
+            return SubmitOutcome::Suppressed;
+        }
         self.dispatch(force, now_ms, refresh_ms, sink)
     }
 
@@ -275,7 +319,7 @@ impl OutputState {
     }
 
     /// 把当前贡献合成（逐马达 max）并按 `should_send` 决策后实际写出。
-    fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         force: bool,
         now_ms: u64,
@@ -287,7 +331,13 @@ impl OutputState {
         if self.stopped {
             return SubmitOutcome::Stopped;
         }
-        let frame = self.audio.max_with(self.game);
+        /* ★混合模式: DLL 事件门控 + 音频塑形 + DLL 接收强度滑杆;
+         * 关闭时走原 max 合成 —— 老行为逐字节不变。 */
+        let frame = if self.hybrid_enabled {
+            mix_hybrid(self.audio, self.game, self.dll_blend_pct)
+        } else {
+            self.audio.max_with(self.game)
+        };
         let elapsed = now_ms.saturating_sub(self.last_sent_at_ms);
         if !should_send(self.last_sent, frame, force, elapsed, refresh_ms) {
             return SubmitOutcome::Suppressed;
@@ -531,5 +581,82 @@ mod tests {
         assert_eq!(g.apply(14_999, hot), c(36000, 36000));
         assert_eq!(g.apply(15_000, hot), hot);
         assert_eq!(g.apply(15_100, hot), hot);
+    }
+}
+
+
+#[cfg(test)]
+mod hybrid_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingSink {
+        rows: Mutex<Vec<(Contribution, bool)>>,
+    }
+    impl OutputSink for RecordingSink {
+        fn write(&self, frame: Contribution, force: bool) -> bool {
+            self.rows.lock().unwrap().push((frame, force));
+            true
+        }
+    }
+    impl RecordingSink {
+        fn rows(&self) -> Vec<(Contribution, bool)> {
+            self.rows.lock().unwrap().clone()
+        }
+    }
+    fn c(l: u16, r: u16) -> Contribution {
+        Contribution { left: l, right: r }
+    }
+
+    /// 规则一: DLL 事件(g game)为零 → 音频绝不单独触发, 输出恒零。
+    #[test]
+    fn audio_never_triggers_without_game() {
+        for blend in [0, 25, 50, 100] {
+            assert_eq!(mix_hybrid(c(50000, 40000), Contribution::ZERO, blend), Contribution::ZERO);
+        }
+    }
+
+    /// 规则二: 两端 —— 默认0%=纯音频优先; 100%=纯DLL。
+    #[test]
+    fn blend_endpoints() {
+        let (a, g) = (c(20000, 30000), c(60000, 10000));
+        assert_eq!(mix_hybrid(a, g, 0), a, "0% 应完全用音频");
+        assert_eq!(mix_hybrid(a, g, 100), g, "100% 应完全用DLL");
+    }
+
+    /// 中间比例: 50% 线性混合, 左右独立。
+    #[test]
+    fn blend_middle_is_linear() {
+        let (a, g) = (c(20000, 40000), c(60000, 20000));
+        assert_eq!(mix_hybrid(a, g, 50), c(40000, 30000));
+        assert_eq!(mix_hybrid(a, g, 25), c(30000, 35000));
+    }
+
+    /// blend 越界被钳制。
+    #[test]
+    fn blend_clamps() {
+        let (a, g) = (c(1000, 1000), c(5000, 5000));
+        assert_eq!(mix_hybrid(a, g, 200), g);
+        assert_eq!(mix_hybrid(a, g, 0), a);
+    }
+
+    /// 仲裁状态: hybrid 关闭走 max(老行为); 开启且 game=0 时音频被门控为零。
+    #[test]
+    fn dispatch_hybrid_gates_audio() {
+        let sink = RecordingSink::default();
+        let mut s = OutputState::new();
+        let ae = s.begin_audio_epoch();
+        let ge = s.begin_game_epoch();
+        // 关 hybrid: 音频单独可写 (老行为)
+        assert_eq!(s.submit_audio(ae, c(30000, 30000), true, 0, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        // 开 hybrid, game 仍为零: 音频提交被合成成零 → should_send 首次零不写
+        s.set_hybrid(true, 0);
+        let n = sink.rows().len();
+        assert_eq!(s.submit_audio(ae, c(30000, 30000), true, 1, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Suppressed);
+        assert_eq!(sink.rows().len(), n, "混合模式 game=0 时音频不得写出");
+        // game 有事件: 0% 用音频强度写出
+        assert_eq!(s.submit_game(ge, c(1000, 1000), true, false, 2, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(sink.rows().last().unwrap().0, c(30000, 30000), "0% 应输出音频强度");
     }
 }

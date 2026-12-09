@@ -65,7 +65,9 @@ pub struct GamepadSlot {
 
 /// 所有可配置手柄槽位。
 ///
-/// 坐标按 `resources/gamepad.svg` (无文字版, viewBox "22 135 545 401") 精确标定:
+/// 本表 pos 即实际显示坐标 (三套手柄共用横版底图, 坐标完全一致);
+/// layout.rs 只按手柄切换图形与标签, 不改坐标。槽位 id / kind / default_trigger 保持不变。
+/// 坐标按 `resources/gamepad.svg` (viewBox "22 135 545 401") 标定:
 /// - 扳机/肩键热点骑跨机身顶部肩线 (前视图惯例);
 /// - 摇杆/十字键/面键/系统键热点位于机身对应按钮中心。
 /// 注意: XInput 层不支持 Guide (Xbox 徽标) 键, 故不提供该槽位。

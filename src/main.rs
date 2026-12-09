@@ -20,6 +20,9 @@ mod hid_layout;
 /* ★v24.19b 手柄隐藏暂时下线 —— 与 lib.rs 同步 (实现已移至 docs/frozen/hidhide.rs)。 */
 // mod hidhide;
 mod i18n;
+/// ★R2.22 原生手柄震动 (与 lib.rs 同步声明; bin 各自编译一份模块树)
+mod native_haptics;
+mod pad_identity;
 mod input_manager;
 mod input_ownership;
 mod job_presets;
@@ -93,6 +96,8 @@ fn run_headless_shots(plan: &gui::headless_shots::ShotPlan) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    /* ★R2.21 声明本 exe 版本, 供更新面板"跟随当前版本"识别 (主程序 = 完整版) */
+    update::set_edition(update::Edition::Sorahk);
     setup_panic_hook();
 
     /* 无头截图模式: 在任何钩子/引擎/托盘起线程之前分流。
@@ -121,6 +126,10 @@ fn main() -> Result<()> {
 
     // 旧配置只补模式记忆和稳定身份；精确数值及自定义名称保持原样。
     config.audio_haptics.capture_active_mode();
+
+    /* ★R2.22: 应用原生手柄震动开关 (PS5/NS)。默认开、蓝牙关。 */
+    native_haptics::set_enabled(config.native_haptics.enabled);
+    native_haptics::set_bluetooth(config.native_haptics.bluetooth);
 
     /* ★R2.14: 「仅用连发」(dfo_player=false) → 震动关闭并落盘 (原 SorahkGui::new 的启动修正
      * 移到装配处、AppState 构造前 —— 保证运行态镜像的就是修正后的配置)。 */

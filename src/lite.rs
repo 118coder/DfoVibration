@@ -84,6 +84,10 @@ pub fn run() -> anyhow::Result<()> {
 
     // 旧配置只补模式记忆和稳定身份；显示别名由界面处理。
     config.audio_haptics.capture_active_mode();
+
+    /* ★R2.22: 应用原生手柄震动开关 (PS5/NS)。默认开、蓝牙关。 */
+    crate::native_haptics::set_enabled(config.native_haptics.enabled);
+    crate::native_haptics::set_bluetooth(config.native_haptics.bluetooth);
     if !existing_config {
         config.save_config_only("Config.toml")?;
     }

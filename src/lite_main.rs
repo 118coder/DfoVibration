@@ -16,5 +16,7 @@
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> anyhow::Result<()> {
+    /* ★R2.21 声明本 exe 版本, 供更新面板"跟随当前版本"识别 */
+    sorahk::update::set_edition(sorahk::update::Edition::Lite);
     sorahk::lite::run()
 }

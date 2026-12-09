@@ -150,6 +150,28 @@ impl BackendService {
         }
     }
 
+    /// ★R2.25 DFO 混合震动开关 + DLL 接收强度 % 的唯一写入口。
+    /// 同一把配置锁内改双字段并 apply_config（推到输出仲裁），随后落盘。
+    pub fn set_hybrid_mode(&self, enabled: bool, dll_blend_pct: u32) {
+        let changed = self.cfg.update_config(&self.app, Commit::Memory, |c| {
+            let a = &mut c.audio_haptics;
+            let pct = dll_blend_pct.clamp(0, 100);
+            let changed = a.hybrid_enabled != enabled || a.dll_blend_pct != pct;
+            a.hybrid_enabled = enabled;
+            a.dll_blend_pct = pct;
+            if changed {
+                self.app.audio_hap.apply_config(a);
+            }
+            changed
+        }).unwrap_or(false);
+        if changed {
+            self.cfg.mark_cfg_dirty();
+            if let Err(e) = self.cfg.save_config_only_now() {
+                crate::vibration::vib_error(&format!("[AUDIO] 混合震动设置保存失败: {e}"));
+            }
+        }
+    }
+
     /// 应用校准建议 (旧 audio_page.rs:412-417 语义：写 mask_threshold + 落盘)。
     pub fn audio_apply_calib(&self) -> anyhow::Result<u32> {
         let value = self.cfg.update_config(&self.app, Commit::Memory, |c| {

@@ -161,6 +161,63 @@ impl SorahkGui {
         dirty
     }
 
+    /// ★R2.25 DFO 混合震动卡片: 仅 DFO 玩家可见 (config.dfo_player)。
+    ///
+    /// 玩法: DLL 战斗事件当门控 (没有 DLL 事件就不震), 音频信号塑造轻重/节奏;
+    /// 同一时刻两者都震时按「DLL 震动接收强度」混合 —— 默认 0% 纯音频优先,
+    /// 100% 纯 DLL。严格同期: DLL 事件一停, 音频也立刻停, 不拖尾。
+    pub(super) fn audio_hybrid_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        th: &Theme,
+        audio: &crate::config::AudioHapticsConfig,
+    ) -> bool {
+        let dfo = self.backend.with_config(|c| c.dfo_player);
+        if !dfo {
+            return false; // 非 DFO 玩家: 整张卡片不出现
+        }
+        let mut dirty = false;
+        th.card_with_actions(
+            ui,
+            Some("混合震动 · DFO"),
+            |ui| {
+                th.badge(
+                    ui,
+                    if audio.hybrid_enabled { "已开启" } else { "已关闭" },
+                    if audio.hybrid_enabled { th.good } else { th.hint },
+                    if audio.hybrid_enabled { th.good_soft } else { th.faint },
+                );
+            },
+            |ui| {
+                ui.label(th.hint_text(
+                    "DLL 战斗事件负责「什么时候震」, 音频信号负责「震多重、什么节奏」。\n\
+                     没有 DLL 事件时绝不震动 —— 背景音乐再响也不会误触发。",
+                ));
+                ui.add_space(SP_XS);
+                dirty |= audio_check!(
+                    self, ui, th, audio, hybrid_enabled,
+                    "启用混合震动",
+                    "开: 音频震动必须等 DLL 事件才出声; 关: 两路各自独立 (老行为)",
+                    "混合模式专给 DFO 玩家: 用音频的细腻轻重补充 DLL 事件的震动层次。关闭后 A/B/C/D 模式与震动逻辑完全回到老样子。"
+                );
+                if audio.hybrid_enabled {
+                    ui.add_space(SP_XS);
+                    dirty |= audio_slider!(
+                        self, ui, th, audio, dll_blend_pct, 0..=100u32, 1.0, "%",
+                        ic::SLIDERS, "DLL 震动接收强度",
+                        "滑块 = DLL 权重：0 纯音频 / 100 纯 DLL · 中间按比例混合",
+                        "滑块决定 DLL 占多少权重: 0% = 纯音频(全职业/通用预设不参与混合), DLL 只负责扣扳机; 往右拉 DLL 权重逐步进来、音频方案仍主导; 100% = 音频方案被吃掉, 全程以 DLL 震动反馈为主。三档都只在 DLL 事件触发时才震。"
+                    );
+                    ui.add_space(SP_XS);
+                    ui.label(th.hint_text(
+                        "提示: 0% 与中间档沿用上方选中的 A/B/C/D 音频模式来解析声音; 100% 纯 DLL 档不吃音频模式 —— 想换手感就切上面的模式。",
+                    ));
+                }
+            },
+        );
+        dirty
+    }
+
     /// ★R2.16b 模式专属参数（收进「更多设置」）: 按当前模式只显示用得上的滑杆。
     ///
     /// - A 经典 = 没有专属参数, 只给一句人话, 不再白占版面
@@ -309,6 +366,11 @@ impl SorahkGui {
         if self.audio_smart_card(ui, &th, &audio, &tele, enabled) {
             ctx.request_repaint();
             return; // 本帧其余控件不能再用切换前的配置快照写回。
+        }
+        // ★R2.25 混合震动卡片 (仅 DFO 玩家): 紧跟震动模式下方
+        if self.audio_hybrid_card(ui, &th, &audio) {
+            ctx.request_repaint();
+            return; // 配置已写, 本帧后续控件用的旧快照失效
         }
         // 校准建议条 (有建议才出现, 属于"下一步该干什么", 留首屏)
         self.audio_calib_strip(ui, &th, calib);
@@ -1067,6 +1129,60 @@ impl SorahkGui {
                     )
                     .id_salt("audio_wl_advanced")
                     .show(ui, |ui| {
+                        ui.add_space(SP_XS);
+                        /* ★R2.21 采集输出设备: 默认 = 系统当前默认输出设备;
+                         * 手动选中某台后, 全设备环回固定抓那台, 不受系统默认设备切换影响。 */
+                        let devices = crate::audio_haptics::list_render_devices();
+                        let cur = audio.capture_device_id.as_str();
+                        let mut dev_sel = if cur.is_empty() {
+                            0usize
+                        } else {
+                            devices
+                                .iter()
+                                .position(|(id, _)| id == cur)
+                                .map(|i| i + 1)
+                                .unwrap_or(0)
+                        };
+                        let before_sel = dev_sel;
+                        let default_label = "系统默认输出设备（跟随系统切换）";
+                        let selected_text = if dev_sel == 0 {
+                            default_label.to_string()
+                        } else {
+                            devices
+                                .get(dev_sel - 1)
+                                .map(|(_, n)| n.clone())
+                                .unwrap_or_else(|| default_label.to_string())
+                        };
+                        egui::ComboBox::from_id_salt("audio_capture_device")
+                            .selected_text(selected_text)
+                            .width(240.0)
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(dev_sel == 0, default_label).clicked() {
+                                    dev_sel = 0;
+                                }
+                                for (i, (_, name)) in devices.iter().enumerate() {
+                                    if ui.selectable_label(dev_sel == i + 1, name).clicked() {
+                                        dev_sel = i + 1;
+                                    }
+                                }
+                            });
+                        ui.label(
+                            egui::RichText::new(
+                                "默认跟随系统默认输出设备；抓不到声音时在这里手动指定那台设备（仅全设备环回生效）",
+                            )
+                            .size(11.0)
+                            .color(th.text_weak),
+                        );
+                        if dev_sel != before_sel {
+                            let id = if dev_sel == 0 {
+                                String::new()
+                            } else {
+                                devices[dev_sel - 1].0.clone()
+                            };
+                            self.backend
+                                .update_audio_config(|a| a.capture_device_id = id);
+                            dirty = true;
+                        }
                         ui.add_space(SP_XS);
                         let mut process_mode = audio.whitelist_mode.eq_ignore_ascii_case("process");
                         if ui

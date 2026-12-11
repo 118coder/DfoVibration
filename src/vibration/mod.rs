@@ -707,8 +707,8 @@ pub fn run(state: Arc<AppState>) {
                  * 音频电平供音频反馈混合模式驱动扳机马达 (音量越大越强)。 */
                 let grip_l = state.vibration_out_l.load(Ordering::Relaxed) as u16;
                 let grip_r = state.vibration_out_r.load(Ordering::Relaxed) as u16;
-                let audio_level = state.audio_hap.output();
-                trigger_output.write(&state, grip_l, grip_r, audio_level);
+                let (audio_l, audio_r) = state.audio_hap.output();
+                trigger_output.write(&state, grip_l, grip_r, [audio_l, audio_r]);
 
                 // ★D 原版 Xbox 的纯音频出口按 8ms 刷新；游戏事件引擎保留原 15ms 步长。
                 if audio_on

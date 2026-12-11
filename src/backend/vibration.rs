@@ -52,7 +52,7 @@ impl BackendService {
                 .and_then(|entry| entry.settings)
                 .ok_or_else(|| anyhow::anyhow!("这个配置槽为空"))?;
             config.trigger_rumble = settings;
-            Ok(settings)
+            Ok::<crate::config::TriggerRumbleConfig, anyhow::Error>(settings)
         })??;
         self.app.apply_trigger_rumble(&settings);
         Ok(())

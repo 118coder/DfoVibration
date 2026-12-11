@@ -297,7 +297,7 @@ impl AppState {
                 )
             } else if use_audio_filter || self.whitelist_enabled.load(Ordering::Relaxed) {
                 (
-                    (*util::read_guard(&self.process_whitelist)).clone(),
+                    (**util::read_guard(&self.process_whitelist)).clone(),
                     simple,
                 )
             } else {

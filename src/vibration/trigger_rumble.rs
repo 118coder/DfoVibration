@@ -162,49 +162,6 @@ impl TriggerOutput {
         }
     }
 
-    /// 计算四马达电平 `[握把L, 握把R, LT, RT]`。
-    /// 音频反馈混合: 扳机按下 (position 超行程起点) 时，用 `mix_trigger_level` 把
-    /// 音频动态信号按权重并入扳机马达；`mute_grip` 开启时同步把握把电平清零。
-    fn trigger_levels(
-        &mut self,
-        now: Instant,
-        grip: [u16; 2],
-        positions: [f64; 2],
-        configs: [TriggerMotorConfig; 2],
-        audio: [u16; 2],
-        mix_on: bool,
-        mix_w: u32,
-        mute_grip: bool,
-    ) -> [u16; 4] {
-        let mut levels = [0u16; 4];
-        let pressed = [
-            positions[0] > REST_THRESHOLD && configs[0].travel_start as f64 / 100.0 <= positions[0],
-            positions[1] > REST_THRESHOLD && configs[1].travel_start as f64 / 100.0 <= positions[1],
-        ];
-        for side in 0..2 {
-            let travel = self.motors[side].level(now, positions[side], configs[side]);
-            let level = if mix_on && pressed[side] {
-                mix_trigger_level(travel, audio[side], mix_w)
-            } else {
-                travel
-            };
-            levels[2 + side] = level;
-        }
-        // ★按下瞬间屏蔽握把音频震动: 任一侧扳机按下时握把让位给扳机。
-        let any_pressed = pressed[0] || pressed[1];
-        if mute_grip && mix_on && any_pressed {
-            levels[0] = 0;
-            levels[1] = 0;
-            // 预留: 力反馈扳机阻力曲线在此下发。
-            apply_force_feedback_resistance(0, positions[0], audio[0]);
-            apply_force_feedback_resistance(1, positions[1], audio[1]);
-        } else {
-            levels[0] = grip[0];
-            levels[1] = grip[1];
-        }
-        levels
-    }
-
     fn write_xbox(
         &mut self,
         [left, right]: [u16; 2],
@@ -227,7 +184,8 @@ impl TriggerOutput {
         }
         if let Some(pad) = &mut self.direct {
             if let Some(positions) = pad.trigger_positions() {
-                let levels = self.trigger_levels(
+                let levels = trigger_levels(
+                    &mut self.motors,
                     now, [left, right], positions, [lt, rt], audio, mix_on, mix_w, mute_grip,
                 );
                 if pad.write(levels).is_ok() {
@@ -276,7 +234,8 @@ impl TriggerOutput {
             self.detach_wgi();
             return TriggerConnection::None;
         };
-        let levels = self.trigger_levels(
+        let levels = trigger_levels(
+            &mut self.motors,
             now,
             [left, right],
             [reading.LeftTrigger, reading.RightTrigger],
@@ -322,6 +281,50 @@ impl Drop for TriggerOutput {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// 计算四马达电平 `[握把L, 握把R, LT, RT]` (独立函数, 只借 motors,
+/// 避免与 `self.direct` 的借用冲突)。
+/// 音频反馈混合: 扳机按下 (position 超行程起点) 时，用 `mix_trigger_level` 把
+/// 音频动态信号按权重并入扳机马达；`mute_grip` 开启时同步把握把电平清零。
+fn trigger_levels(
+    motors: &mut [TriggerMotor; 2],
+    now: Instant,
+    grip: [u16; 2],
+    positions: [f64; 2],
+    configs: [TriggerMotorConfig; 2],
+    audio: [u16; 2],
+    mix_on: bool,
+    mix_w: u32,
+    mute_grip: bool,
+) -> [u16; 4] {
+    let mut levels = [0u16; 4];
+    let pressed = [
+        positions[0] > REST_THRESHOLD && configs[0].travel_start as f64 / 100.0 <= positions[0],
+        positions[1] > REST_THRESHOLD && configs[1].travel_start as f64 / 100.0 <= positions[1],
+    ];
+    for side in 0..2 {
+        let travel = motors[side].level(now, positions[side], configs[side]);
+        let level = if mix_on && pressed[side] {
+            mix_trigger_level(travel, audio[side], mix_w)
+        } else {
+            travel
+        };
+        levels[2 + side] = level;
+    }
+    // ★按下瞬间屏蔽握把音频震动: 任一侧扳机按下时握把让位给扳机。
+    let any_pressed = pressed[0] || pressed[1];
+    if mute_grip && mix_on && any_pressed {
+        levels[0] = 0;
+        levels[1] = 0;
+        // 预留: 力反馈扳机阻力曲线在此下发。
+        apply_force_feedback_resistance(0, positions[0], audio[0]);
+        apply_force_feedback_resistance(1, positions[1], audio[1]);
+    } else {
+        levels[0] = grip[0];
+        levels[1] = grip[1];
+    }
+    levels
 }
 
 fn is_xbox(pad: &Gamepad) -> bool {

@@ -451,4 +451,46 @@ mod tests {
         assert_eq!(motor.level(now, 1.0, config), level(15));
         assert_eq!(motor.level(now, 1.0, config), 0);
     }
+
+    // ── 音频反馈混合模式 ───────────────────────────────────────────────
+
+    #[test]
+    fn audio_mix_weight_endpoints_and_linear_middle() {
+        // 0% = 纯行程, 100% = 纯音频, 50% = 线性中点。音量越大音频项越强。
+        assert_eq!(mix_trigger_level(10_000, 40_000, 0), 10_000);
+        assert_eq!(mix_trigger_level(10_000, 40_000, 100), 40_000);
+        assert_eq!(mix_trigger_level(10_000, 40_000, 50), 25_000);
+        // 音量 0 时混合结果趋向行程值, 不会凭空震动。
+        assert_eq!(mix_trigger_level(12_000, 0, 50), 6_000);
+    }
+
+    #[test]
+    fn audio_mix_travel_levels_with_mute_grip() {
+        let now = Instant::now();
+        let mut motors: [TriggerMotor; 2] = Default::default();
+        let config = example_range(); // 行程 10%~100%, 强度 5%~15%
+        // 两侧都按下到 50%, 音频左大右小, 权重 100% (纯音频), 开启屏蔽握把。
+        let levels = trigger_levels(
+            &mut motors,
+            now,
+            [30_000, 30_000],       // 握把电平
+            [0.5, 0.5],             // 扳机行程
+            [config, config],
+            [50_000, 10_000],       // 音频电平: 左大右小
+            true, 100, true,        // 混合开/纯音频/屏蔽握把
+        );
+        assert_eq!(levels[0], 0, "按下瞬间握把音频被屏蔽");
+        assert_eq!(levels[1], 0, "按下瞬间握把音频被屏蔽");
+        assert_eq!(levels[2], 50_000, "LT 跟音频音量");
+        assert_eq!(levels[3], 10_000, "RT 跟音频音量");
+
+        // 松开扳机: 握把恢复, 扳机走行程强度 (权重 100% 但音频仍在 → 会跟音频,
+        // 这是设计; 校验握把恢复即可)。
+        let released = trigger_levels(
+            &mut motors, now, [30_000, 30_000], [0.0, 0.0], [config, config],
+            [50_000, 10_000], true, 100, true,
+        );
+        assert_eq!(released[0], 30_000, "松开后握把恢复");
+        assert_eq!(released[1], 30_000, "松开后握把恢复");
+    }
 }

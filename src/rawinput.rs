@@ -1141,6 +1141,20 @@ impl RawInputHandler {
             };
 
             if unlikely(!has_baseline) {
+                /* ★修复: 激活弹窗一旦弹出, 该设备每一帧都必须先喂给弹窗。
+                 * 原顺序把"官方 Xbox PID / 全局 XInput 已连接"放在 is_device_activating
+                 * 之前, 而弹窗恰恰是在 XInput 握手完成前弹出的 —— 握手一完成,
+                 * any_connected_static() 翻 true, 数据就被这两条分支吞掉, 弹窗永久卡在
+                 * "请按下一个按键"。这个全局标记是"系统里有没有任意一只 XInput 手柄",
+                 * 并不是"这只手柄已被认领", 插别的手柄也会误伤。 */
+                if likely(self.state.is_device_activating(handle_key)) {
+                    // Send HID data to activation dialog
+                    let pooled_data =
+                        HID_DATA_POOL.with(|pool| (*pool.get()).copy_to_vec(data_slice));
+                    self.state.send_hid_activation_data(handle_key, pooled_data);
+                    return false;
+                }
+
                 /* 官方 Xbox 手柄(VID 045E + 官方 PID 清单): RawInput 完全忽略,
                  * 由 XInput 独占处理(先连后开也稳定, 无激活弹窗)。
                  * 注意: 只按官方 PID 清单判定——不少国产手柄会冒用 045E VID,
@@ -1159,7 +1173,8 @@ impl RawInputHandler {
                 /* 若 XInput 当前已连接手柄: 该 RawInput 设备通常就是同一只手柄的 HID 接口
                  * (物理 VID:PID 与 XInput 身份 045E:xxxx 不一致, 无法直接比对所有权)。
                  * 跳过激活弹窗, 交由 XInput 独占处理 —— 避免国产 X360 兼容手柄
-                 * 在\"明明 Xbox 模式可用\"时弹出永远无法成功激活的对话框。 */
+                 * 在\"明明 Xbox 模式可用\"时弹出永远无法成功激活的对话框。
+                 * 注意: 该判断放在 is_device_activating 之后, 只影响"弹窗尚未弹出"的场景。 */
                 if crate::xinput::any_connected_static() {
                     let _ = self.device_states.insert_sync(
                         handle_key,
@@ -1167,18 +1182,10 @@ impl RawInputHandler {
                     );
                     return false;
                 }
-                // Device not activated - handle activation regardless of paused state
-                if likely(self.state.is_device_activating(handle_key)) {
-                    // Send HID data to activation dialog
-                    let pooled_data =
-                        HID_DATA_POOL.with(|pool| (*pool.get()).copy_to_vec(data_slice));
-                    self.state.send_hid_activation_data(handle_key, pooled_data);
-                    return false;
-                } else {
-                    // Request activation for first time
-                    self.request_device_activation(handle_key, &device_info);
-                    return false;
-                }
+
+                // Request activation for first time
+                self.request_device_activation(handle_key, &device_info);
+                return false;
             }
 
             // Detect button changes using baseline comparison

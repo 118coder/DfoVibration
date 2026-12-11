@@ -1,6 +1,8 @@
 use crate::config::{TriggerCurve, TriggerCurvePoint, TriggerMotorConfig, TriggerRumbleMode};
 use crate::ui_api::TriggerConnection;
+use egui_phosphor::variants::regular as ic;
 
+use super::audio_page::slider_row;
 use super::theme::{SP_L, SP_M, SP_S, SP_XS, Theme};
 use super::{SorahkGui, egui, widgets};
 
@@ -37,9 +39,70 @@ impl SorahkGui {
         if left_changed || right_changed {
             self.backend.update_trigger_rumble(config);
         }
+
+        ui.add_space(SP_M);
+        self.audio_feedback_mix_card(ui, &th);
+
         if enabled {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
+    }
+
+    /// ★音频反馈混合模式卡片 (扳机页专属): 开关 + 音频占比权重 + 按下屏蔽握把。
+    /// 配置存在 AudioHapticsConfig, 但语义完全属于扳机, 故放在扳机页而非音频页。
+    fn audio_feedback_mix_card(&mut self, ui: &mut egui::Ui, th: &Theme) {
+        let audio = self.backend.with_config(|c| c.audio_haptics.clone());
+        th.card_with_actions(
+            ui,
+            Some("音频反馈混合"),
+            |ui| {
+                th.badge(
+                    ui,
+                    if audio.trigger_audio_mix_enabled { "已开启" } else { "已关闭" },
+                    if audio.trigger_audio_mix_enabled { th.good } else { th.hint },
+                    if audio.trigger_audio_mix_enabled { th.good_soft } else { th.faint },
+                );
+            },
+            |ui| {
+                ui.label(th.hint_text(
+                    "扳机按下的瞬间，把游戏声音的动态信号搬到扳机马达上——音量越大震得越强，\n\
+                     节奏和游戏完全同步。",
+                ));
+                ui.add_space(SP_XS);
+
+                let mut mix_on = audio.trigger_audio_mix_enabled;
+                if widgets::check_row(
+                    ui, th, &mut mix_on,
+                    "启用音频反馈混合",
+                    "开: 扳机按下期间按权重混入音频信号; 关: 扳机只走行程曲线 (老行为)",
+                    "和 DFO 混合震动一样按权重决定谁优先。关掉后扳机震动与音频震动各自独立，行为与旧版一致。",
+                ) {
+                    self.backend.update_audio_config(|a| a.trigger_audio_mix_enabled = mix_on);
+                }
+                if audio.trigger_audio_mix_enabled {
+                    ui.add_space(SP_XS);
+                    let mut weight = audio.trigger_audio_weight_pct;
+                    if slider_row(
+                        ui, th, ic::SLIDERS, "音频占比",
+                        "滑杆 = 音频权重：0 纯行程 / 100 纯音频 · 中间按比例混合",
+                        "0% = 扳机只按物理行程震(静态)；100% = 扳机按下后强度完全跟音量走(动态)；中间 = 行程×(1-w)+音频×w。音量越大，扳机震动越强。",
+                        &mut weight, 0..=100u32, 1.0, "%",
+                    ) {
+                        self.backend.update_audio_config(|a| a.trigger_audio_weight_pct = weight);
+                    }
+                    ui.add_space(SP_XS);
+                    let mut mute = audio.trigger_mute_grip_on_press;
+                    if widgets::check_row(
+                        ui, th, &mut mute,
+                        "按下瞬间屏蔽音频震动",
+                        "开: 扳机按下期间握把音频震动让位给扳机; 关: 两路互不干扰",
+                        "避免同一路音频信号既驱动握把又驱动扳机造成叠加过吵。松开扳机后握把音频震动自动恢复。",
+                    ) {
+                        self.backend.update_audio_config(|a| a.trigger_mute_grip_on_press = mute);
+                    }
+                }
+            },
+        );
     }
 }
 

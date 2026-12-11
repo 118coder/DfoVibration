@@ -218,60 +218,6 @@ impl SorahkGui {
         dirty
     }
 
-    /// ★扳机震动 · 音频反馈混合模式卡片。
-    /// 开关 + 音频占比权重滑杆 + 独立的"按下瞬间屏蔽握把音频震动"开关。
-    /// 权限/门控: 只有开了扳机震动 (LT/RT 任一有反馈) 才有意义; 未开时仍显示但提示。
-    pub(super) fn audio_trigger_feedback_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        th: &Theme,
-        audio: &crate::config::AudioHapticsConfig,
-    ) -> bool {
-        let mut dirty = false;
-        th.card_with_actions(
-            ui,
-            Some("音频反馈混合 · 扳机"),
-            |ui| {
-                th.badge(
-                    ui,
-                    if audio.trigger_audio_mix_enabled { "已开启" } else { "已关闭" },
-                    if audio.trigger_audio_mix_enabled { th.good } else { th.hint },
-                    if audio.trigger_audio_mix_enabled { th.good_soft } else { th.faint },
-                );
-            },
-            |ui| {
-                ui.label(th.hint_text(
-                    "扳机按下的瞬间，把游戏声音的动态信号搬到扳机马达上——音量越大震得越强，\n\
-                     节奏和游戏完全同步。需先在「扳机震动」页打开 LT/RT 才生效。",
-                ));
-                ui.add_space(SP_XS);
-                dirty |= audio_check!(
-                    self, ui, th, audio, trigger_audio_mix_enabled,
-                    "启用音频反馈混合",
-                    "开: 扳机按下期间按权重混入音频信号; 关: 扳机只走行程曲线 (老行为)",
-                    "和 DFO 混合震动一样按权重决定谁优先。关掉后扳机震动与音频震动各自独立，行为与旧版一致。"
-                );
-                if audio.trigger_audio_mix_enabled {
-                    ui.add_space(SP_XS);
-                    dirty |= audio_slider!(
-                        self, ui, th, audio, trigger_audio_weight_pct, 0..=100u32, 1.0, "%",
-                        ic::SLIDERS, "音频占比",
-                        "滑杆 = 音频权重：0 纯行程 / 100 纯音频 · 中间按比例混合",
-                        "0% = 扳机只按物理行程震(静态)；100% = 扳机按下后强度完全跟音量走(动态)；中间 = 行程×(1-w)+音频×w。音量越大，扳机震动越强。"
-                    );
-                    ui.add_space(SP_XS);
-                    dirty |= audio_check!(
-                        self, ui, th, audio, trigger_mute_grip_on_press,
-                        "按下瞬间屏蔽音频震动",
-                        "开: 扳机按下期间握把音频震动让位给扳机; 关: 两路互不干扰",
-                        "避免同一路音频信号既驱动握把又驱动扳机造成叠加过吵。松开扳机后握把音频震动自动恢复。"
-                    );
-                }
-            },
-        );
-        dirty
-    }
-
     /// ★R2.16b 模式专属参数（收进「更多设置」）: 按当前模式只显示用得上的滑杆。
     ///
     /// - A 经典 = 没有专属参数, 只给一句人话, 不再白占版面
@@ -425,11 +371,6 @@ impl SorahkGui {
         if self.audio_hybrid_card(ui, &th, &audio) {
             ctx.request_repaint();
             return; // 配置已写, 本帧后续控件用的旧快照失效
-        }
-        // ★扳机震动 · 音频反馈混合模式卡片 (紧随混合震动)
-        if self.audio_trigger_feedback_card(ui, &th, &audio) {
-            ctx.request_repaint();
-            return;
         }
         // 校准建议条 (有建议才出现, 属于"下一步该干什么", 留首屏)
         self.audio_calib_strip(ui, &th, calib);

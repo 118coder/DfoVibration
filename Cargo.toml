@@ -53,7 +53,11 @@ windows = { version = "0.62.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_Devices_HumanInterfaceDevice",
-    # "Win32_Devices_DeviceAndDriverInstallation",  # ★v24.19b HidHide 下线, 专用 feature 一并注释
+    # ★扳机震动: USB 直写枚举设备接口 + 属性读取 (HidHide 下线时只注释了它, 现在扳机功能重新启用)
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Gaming_Input",
+    "Win32_System_WinRT",
     # "Win32_Storage_FileSystem",  # ★v24.19b HidHide 下线, 专用 feature 一并注释
     # "Win32_System_IO",  # ★v24.19b HidHide 下线, 专用 feature 一并注释
     "Data_Xml_Dom",

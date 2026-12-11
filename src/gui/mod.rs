@@ -20,6 +20,8 @@ mod main_window;
 mod minimal;
 mod turbo_page;
 mod vibration_page;
+mod trigger_rumble_page;
+mod trigger_preset_dialog;
 mod whitelist_page;
 mod mouse_direction_dialog;
 mod mouse_scroll_dialog;

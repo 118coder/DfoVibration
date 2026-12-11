@@ -1024,6 +1024,14 @@ impl SorahkGui {
                                 ui.add_space(12.0);
                             });
                     }
+                    Page::TriggerRumble => {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                self.render_trigger_rumble_page(ui);
+                                ui.add_space(12.0);
+                            });
+                    }
                 }
             });
     }

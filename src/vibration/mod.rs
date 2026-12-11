@@ -35,6 +35,9 @@ pub mod output;
 mod s1;
 mod s4;
 pub(crate) mod params;
+/* ★扳机震动: Xbox LT/RT 独立曲线 + USB/蓝牙直写 + 音频反馈混合 */
+mod direct_xbox;
+mod trigger_rumble;
 use params::*;
 
 /* 共享基础设施对 crate 内其它模块的公开面 (保持迁移前的调用点不变) */
@@ -278,6 +281,8 @@ pub fn run(state: Arc<AppState>) {
             /* 路线诊断: 切换时记一行, 便于日志判读是哪条引擎在跑 */
             let mut last_route: Option<bool> = Some(legacy);
             let mut d_output_deadline: Option<std::time::Instant> = None;
+            /* ★扳机震动输出 (Xbox LT/RT 曲线 + 音频反馈混合), 独立于游戏引擎路线 */
+            let mut trigger_output = trigger_rumble::TriggerOutput::default();
 
             loop {
                 if state.should_exit.load(Ordering::Relaxed) {
@@ -288,6 +293,7 @@ pub fn run(state: Arc<AppState>) {
                     /* 永久停止: 双 epoch 前移 + 经注入 sink 强写零；之后拒绝任何非零。 */
                     state.audio_hap.output_arbiter.stop();
                     state.audio_hap.set_idle(crate::state::AUDIO_STATUS_OFF);
+                    trigger_output.stop();
                     state.vibration_out_l.store(0, Ordering::Relaxed);
                     state.vibration_out_r.store(0, Ordering::Relaxed);
                     break;
@@ -696,6 +702,13 @@ pub fn run(state: Arc<AppState>) {
                     submit_game_output(&state, game_epoch, game_token, 0, 0, false);
                     engine.clear_output();
                 }
+
+                /* ★扳机震动: 所有游戏/音频分支合流后统一写入。握把电平取仲裁后的显示值,
+                 * 音频电平供音频反馈混合模式驱动扳机马达 (音量越大越强)。 */
+                let grip_l = state.vibration_out_l.load(Ordering::Relaxed) as u16;
+                let grip_r = state.vibration_out_r.load(Ordering::Relaxed) as u16;
+                let audio_level = state.audio_hap.output();
+                trigger_output.write(&state, grip_l, grip_r, audio_level);
 
                 // ★D 原版 Xbox 的纯音频出口按 8ms 刷新；游戏事件引擎保留原 15ms 步长。
                 if audio_on

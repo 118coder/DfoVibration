@@ -31,6 +31,11 @@ impl SorahkGui {
         };
         super::trigger_preset_dialog::preset_bar(ui, &th, &self.backend, status);
         ui.add_space(SP_M);
+        // ★音频反馈混合卡片紧跟「扳机配置」下方: 它属于扳机功能, 与预设/开关同屏,
+        // 避免用户滚到页面底部才看到。
+        self.audio_feedback_mix_card(ui, &th);
+        ui.add_space(SP_M);
+
         let mut config = self.backend.with_config(|c| c.trigger_rumble);
 
         let left_changed = motor_card(ui, &th, "左扳机 LT", &mut config.left);
@@ -39,9 +44,6 @@ impl SorahkGui {
         if left_changed || right_changed {
             self.backend.update_trigger_rumble(config);
         }
-
-        ui.add_space(SP_M);
-        self.audio_feedback_mix_card(ui, &th);
 
         if enabled {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));

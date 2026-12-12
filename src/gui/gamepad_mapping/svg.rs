@@ -19,8 +19,9 @@ pub(crate) fn gamepad_color_image_for(
     dark: bool,
 ) -> Option<egui::ColorImage> {
     let svg_data: &[u8] = match (layout, dark) {
-        (super::layout::PadLayout::Xbox, true) => include_bytes!("../../../resources/gamepad-xbox360.svg"),
-        (super::layout::PadLayout::Xbox, false) => include_bytes!("../../../resources/gamepad-xbox360-light.svg"),
+        // ★回归发版样式: Xbox 用原版 gamepad*.svg (黑底彩字面键/宽机身), 不再用 12-09 迭代的空壳版
+        (super::layout::PadLayout::Xbox, true) => include_bytes!("../../../resources/gamepad.svg"),
+        (super::layout::PadLayout::Xbox, false) => include_bytes!("../../../resources/gamepad-light.svg"),
         (super::layout::PadLayout::DualSense, true) => include_bytes!("../../../resources/gamepad-ps5.svg"),
         (super::layout::PadLayout::DualSense, false) => include_bytes!("../../../resources/gamepad-ps5-light.svg"),
         (super::layout::PadLayout::SwitchPro, true) => include_bytes!("../../../resources/gamepad-ns.svg"),

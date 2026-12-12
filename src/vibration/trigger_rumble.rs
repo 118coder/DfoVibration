@@ -6,7 +6,8 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 
 use super::direct_xbox::DirectXbox;
 use super::core::{invalidate_xinput_write_cache, send_vibration, send_vibration_force_zero};
-use crate::config::{TriggerCurve, TriggerMotorConfig, TriggerRumbleMode};
+use super::force_trigger::{FORCE_FEEDBACK_ENABLED, force_levels, scan_betop};
+use crate::config::{ForceFeedbackTriggerConfig, TriggerCurve, TriggerMotorConfig, TriggerRumbleMode};
 use crate::state::AppState;
 use crate::ui_api::TriggerConnection;
 
@@ -124,6 +125,12 @@ pub(super) struct TriggerOutput {
     last_write: Option<Instant>,
     next_scan: Option<Instant>,
     apartment: Option<WinRt>,
+    /// ★北通识别: HID 扫描节流 (扳机震动或力反馈任一启用时才扫描)
+    betop_scan_at: Option<Instant>,
+    betop_detected: bool,
+    /// 识别到支持原生扳机震动的北通型号 (KP20/40/50/盘古等)
+    betop_linear_detected: bool,
+    force_detected: bool,
 }
 
 impl TriggerOutput {
@@ -148,9 +155,46 @@ impl TriggerOutput {
         let mix_w = state.trigger_audio_weight_pct.load(Relaxed).min(100);
         let mute_grip = state.trigger_mute_grip_on_press.load(Relaxed);
 
+        // ★北通识别: 扳机震动启用 (allowed) 或力反馈总开关打开时才做 HID 扫描
+        // (节流 500ms), 两者都关时零开销。一次扫描同时识别:
+        //   - 任意北通手柄 (any) → 扳机震动页走北通原生扳机震动逻辑;
+        //   - 北通70 力反馈型号 (force_trigger) → 力反馈扳机页。
+        let mut force = *crate::util::read_guard(&state.force_feedback_config);
+        // ★功能总闸: 未启用时强制关掉力反馈开关, 旧配置残留也不会输出。
+        if !FORCE_FEEDBACK_ENABLED {
+            force.enabled = false;
+        }
+        let now = Instant::now();
+        let need_scan = allowed || force.enabled;
+        if need_scan {
+            if self.betop_scan_at.is_none_or(|end| now >= end) {
+                self.betop_scan_at = Some(now + DEVICE_SCAN_INTERVAL);
+                let scan = scan_betop();
+                self.betop_detected = scan.any;
+                self.betop_linear_detected = scan.linear_trigger;
+                self.force_detected = scan.force_trigger;
+            }
+        } else {
+            self.betop_detected = false;
+            self.betop_linear_detected = false;
+            self.force_detected = false;
+            self.betop_scan_at = None;
+        }
+        state.force_trigger_detected.store(self.force_detected, Relaxed);
+        state.betop_detected.store(self.betop_detected, Relaxed);
+        state.betop_linear_detected.store(self.betop_linear_detected, Relaxed);
+
         let grip = [left, right];
-        let connection = if allowed {
-            self.write_xbox(grip, configs, audio, mix_on, mix_w, mute_grip, Instant::now())
+        // 力反馈扳机只要总开关开 + 识别到力反馈型号, 就算"允许输出" —— 不必依赖
+        // Xbox 扳机震动曲线开关 (它是独立功能, 有自己的原生/音频两路)。
+        let force_active = force.enabled && self.force_detected;
+        // 扳机震动: Xbox 曲线开关开 + 白名单通过即允许; 北通手柄由 write_xbox 内部
+        // 通过 betop_detected 纳入候选 (走原生扳机震动行程逻辑)。
+        let connection = if allowed || force_active {
+            self.write_xbox(
+                grip, configs, audio, mix_on, mix_w, mute_grip, force, force_active,
+                self.betop_detected, now,
+            )
         } else {
             self.stop();
             TriggerConnection::None
@@ -170,6 +214,9 @@ impl TriggerOutput {
         mix_on: bool,
         mix_w: u32,
         mute_grip: bool,
+        force: ForceFeedbackTriggerConfig,
+        force_active: bool,
+        betop_detected: bool,
         now: Instant,
     ) -> TriggerConnection {
         if self.direct.is_none() && self.next_direct_scan.is_none_or(|end| now >= end) {
@@ -187,6 +234,7 @@ impl TriggerOutput {
                 let levels = trigger_levels(
                     &mut self.motors,
                     now, [left, right], positions, [lt, rt], audio, mix_on, mix_w, mute_grip,
+                    force, force_active,
                 );
                 if pad.write(levels).is_ok() {
                     return pad.connection;
@@ -212,7 +260,10 @@ impl TriggerOutput {
                     if self.pad.as_ref() == Some(&pad) {
                         return Some(pad);
                     }
-                    if first.is_none() && is_xbox(&pad) {
+                    // ★北通手柄在 XInput 下露出为普通手柄。识别到北通 (扳机震动)
+                    // 或力反馈激活时一并纳入候选, 走原生扳机震动行程逻辑;
+                    // 两条都没开时只认微软 VID (保持旧行为)。
+                    if first.is_none() && (is_xbox(&pad) || betop_detected || force_active) {
                         first = Some(pad);
                     }
                 }
@@ -244,6 +295,8 @@ impl TriggerOutput {
             mix_on,
             mix_w,
             mute_grip,
+            force,
+            force_active,
         );
         let refresh = levels != [0; 4]
             && self.last_write.is_some_and(|time| now.duration_since(time) >= MOTOR_REFRESH_INTERVAL);
@@ -297,6 +350,8 @@ fn trigger_levels(
     mix_on: bool,
     mix_w: u32,
     mute_grip: bool,
+    force: ForceFeedbackTriggerConfig,
+    force_active: bool,
 ) -> [u16; 4] {
     let mut levels = [0u16; 4];
     let pressed = [
@@ -323,6 +378,15 @@ fn trigger_levels(
     } else {
         levels[0] = grip[0];
         levels[1] = grip[1];
+    }
+
+    // ★力反馈扳机: 识别到北通70 手柄且总开关打开时, 扳机通道改由力反馈逻辑
+    // 驱动 (原生行程 / 音频混合), 握把通道保持上方游戏/音频结果不变。
+    // 关闭时整段跳过, 输出与旧版逐字节一致。
+    if force_active {
+        let [lt, rt] = force_levels(positions, audio, force);
+        levels[2] = lt;
+        levels[3] = rt;
     }
     levels
 }
@@ -478,6 +542,7 @@ mod tests {
             [config, config],
             [50_000, 10_000],       // 音频电平: 左大右小
             true, 100, true,        // 混合开/纯音频/屏蔽握把
+            ForceFeedbackTriggerConfig::default(), false, // 力反馈扳机关
         );
         assert_eq!(levels[0], 0, "按下瞬间握把音频被屏蔽");
         assert_eq!(levels[1], 0, "按下瞬间握把音频被屏蔽");
@@ -489,8 +554,33 @@ mod tests {
         let released = trigger_levels(
             &mut motors, now, [30_000, 30_000], [0.0, 0.0], [config, config],
             [50_000, 10_000], true, 100, true,
+            ForceFeedbackTriggerConfig::default(), false,
         );
         assert_eq!(released[0], 30_000, "松开后握把恢复");
         assert_eq!(released[1], 30_000, "松开后握把恢复");
+    }
+
+    #[test]
+    fn force_trigger_overrides_trigger_channels_but_leaves_grip_untouched() {
+        let now = Instant::now();
+        let mut motors: [TriggerMotor; 2] = Default::default();
+        let config = example_range();
+        let force = ForceFeedbackTriggerConfig {
+            enabled: true,
+            native_enabled: true,
+            audio_enabled: false,
+            audio_weight_pct: 50,
+            left_strength_pct: 50,
+            right_strength_pct: 50,
+        };
+        // 力反馈激活: 行程 100% × 强度 50% = 32768, 握把保持游戏电平。
+        let levels = trigger_levels(
+            &mut motors, now, [12_000, 9_000], [1.0, 0.5], [config, config],
+            [0, 0], false, 0, false, force, true,
+        );
+        assert_eq!(levels[0], 12_000, "握把 L 不被力反馈改动");
+        assert_eq!(levels[1], 9_000, "握把 R 不被力反馈改动");
+        assert_eq!(levels[2], 32_768, "LT = 行程满 × 50% 强度");
+        assert_eq!(levels[3], 16_384, "RT = 行程 50% × 50% 强度");
     }
 }

@@ -68,6 +68,32 @@ impl BackendService {
         )
     }
 
+    // ── 力反馈扳机 (北通70 系列: 原生行程 / 音频驱动) ─────────────────
+
+    pub(crate) fn update_force_feedback(
+        &self,
+        config: crate::config::ForceFeedbackTriggerConfig,
+    ) {
+        self.update_config_debounced(|c| {
+            c.force_feedback_trigger = config;
+        });
+        self.app.apply_force_feedback(&config);
+    }
+
+    pub(crate) fn force_trigger_detected(&self) -> bool {
+        self.app.force_trigger_detected.load(Relaxed)
+    }
+
+    /// 是否识别到任意北通系列手柄 (供扳机震动页显示状态)
+    pub(crate) fn betop_detected(&self) -> bool {
+        self.app.betop_detected.load(Relaxed)
+    }
+
+    /// 是否识别到支持原生扳机震动的北通型号 (KP20/40/50/盘古等)
+    pub(crate) fn betop_linear_detected(&self) -> bool {
+        self.app.betop_linear_detected.load(Relaxed)
+    }
+
     // ── 60 槽参数 (滑杆热路径：改 config → 镜像 → 去抖落盘) ─────────────
 
     /// 设置单个震动参数槽 (params.rs 常量定槽位；0-18 具名字段，19-59 advanced)。

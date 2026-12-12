@@ -51,6 +51,7 @@ pub fn get_vendor_name(vid: u16) -> Option<&'static str> {
         0x1430 => Some("RedOctane"),
         0x12BA => Some("Licensed by Sony"),
         0x11C0 => Some("Betop"),
+        0x20BC => Some("Betop"),
         0x0B38 => Some("Gear Head"),
         0x146B => Some("BigBen"),
         0x1A34 => Some("ACRUX"),
@@ -285,6 +286,30 @@ pub fn get_device_model(vid: u16, pid: u16) -> Option<&'static str> {
         (0x0E6F, 0x0164) => Some("PDP Battlefield 1 Wired Controller"),
         (0x0E6F, 0x0165) => Some("PDP Titanfall 2 Wired Controller"),
         (0x0E6F, 0x02A4) => Some("PDP Wired Controller"),
+
+        // 北通 鲲鹏20/40/50、盘古（原生扳机震动 / 线性震动）
+        (0x20BC, 0x5126) | (0x20BC, 0x5128) => Some("Betop KP20 智控"),
+        (0x20BC, 0x5158) | (0x20BC, 0x5159) => Some("Betop KP20 绝尘白"),
+        (0x20BC, 0x516F) | (0x20BC, 0x5170) => Some("Betop KP20 战双联名"),
+        (0x20BC, 0x5190) | (0x20BC, 0x5191) => Some("Betop KP20 精英·丁未"),
+        (0x20BC, 0x5125) | (0x20BC, 0x5127) => Some("Betop KP40 智控"),
+        (0x20BC, 0x5194) | (0x20BC, 0x5195) => Some("Betop KP40 精英版"),
+        (0x20BC, 0x5155) | (0x20BC, 0x5154) => Some("Betop KP40 明末联动"),
+        (0x20BC, 0x5169) | (0x20BC, 0x516A) => Some("Betop KP40 电掣黑/风驰白"),
+        (0x20BC, 0x5134) | (0x20BC, 0x5133) => Some("Betop KP50 云翼白"),
+        (0x20BC, 0x5149) | (0x20BC, 0x514A) => Some("Betop KP50 星穹紫"),
+        (0x20BC, 0x5150) | (0x20BC, 0x5151) => Some("Betop KP50 解限机联名"),
+        (0x20BC, 0x5161) | (0x20BC, 0x5162) | (0x20BC, 0x5177) | (0x20BC, 0x5197) | (0x20BC, 0x5196) | (0x20BC, 0x519A) => Some("Betop 盘古 智控"),
+
+        // 北通70 系列力反馈扳机手柄
+        (0x20BC, 0x512F) | (0x20BC, 0x5130) => Some("Betop KP70 旗舰 (力反馈扳机)"),
+        (0x20BC, 0x515F) | (0x20BC, 0x5160) => Some("Betop KP70 智控旗舰 (力反馈扳机)"),
+        (0x20BC, 0x516D) | (0x20BC, 0x516E) => Some("Betop KP70 午马限定 (力反馈扳机)"),
+        (0x20BC, 0x5173) | (0x20BC, 0x5174) => Some("Betop KP70 6D 升级 (力反馈扳机)"),
+        (0x20BC, 0x518A) | (0x20BC, 0x518B) => Some("Betop KP70 异环·薄荷 (力反馈扳机)"),
+        (0x20BC, 0x518C) | (0x20BC, 0x518D) => Some("Betop KP70 异环·安魂曲 (力反馈扳机)"),
+        (0x20BC, 0x519B) | (0x20BC, 0x519C) => Some("Betop KP70 异环·娜娜莉 (力反馈扳机)"),
+        (0x20BC, 0x519D) | (0x20BC, 0x519E) => Some("Betop KP70 异环·小吱 (力反馈扳机)"),
 
         // Steam/Valve Controllers
         (0x28DE, 0x1102) => Some("Steam Controller"),

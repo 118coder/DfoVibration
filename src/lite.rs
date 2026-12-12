@@ -58,6 +58,10 @@ impl eframe::App for LiteApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // 落盘 + 通知运行线程收尾（与完整版同一语义）
         self.gui.backend.quit();
+        /* ★修复"退出后后台残留": 与完整版一致, 落盘后强制终止进程,
+         * 确保所有后台线程随进程一并结束, 不留下驻留内存。 */
+        #[cfg(not(test))]
+        std::process::exit(0);
     }
 }
 

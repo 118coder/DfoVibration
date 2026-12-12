@@ -32,6 +32,13 @@ impl eframe::App for SorahkGui {
          * (点 x 只是收进托盘, 不会走到这里)
          * ★R2.14: 落盘+退出统一走 backend (backend.quit = flush_all + exit)。 */
         self.backend.quit();
+        /* ★修复"退出后后台残留": eframe 的 on_exit 只是收尾回调, 主循环返回后
+         * main() 自然结束。但 ui-keepalive 是 loop{} 无退出条件的游离线程, 它会
+         * 一直持有渲染上下文并每 500ms 唤醒, 让进程无法被系统干净回收。
+         * 这里在落盘完成后强制终止进程, 确保所有后台线程随进程一并结束。 */
+        crate::util::UI_KEEPALIVE_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        std::process::exit(0);
     }
 }
 
@@ -553,6 +560,12 @@ impl SorahkGui {
                     self.show_close_dialog = false;
                     /* ★R2.14: 退出 = backend 落盘 + 通知运行线程收尾 */
                     self.backend.quit();
+                    /* ★修复"退出后后台残留": 确认退出后立即终止进程, 不依赖
+                     * ViewportCommand::Close → on_exit 的多帧传播 (任一环卡住
+                     * 都会留下驻留进程)。落盘已在 quit() 内同步完成。 */
+                    crate::util::UI_KEEPALIVE_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(not(test))]
+                    std::process::exit(0);
                 }
 
                 ui.add_space(12.0);

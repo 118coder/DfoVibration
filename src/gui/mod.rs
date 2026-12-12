@@ -739,6 +739,10 @@ impl SorahkGui {
                 std::thread::Builder::new()
                     .name("ui-keepalive".into())
                     .spawn(move || loop {
+                        // ★修复: 退出信号一旦置位就结束保活循环, 不再无限唤醒渲染。
+                        if crate::util::UI_KEEPALIVE_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
                         keepalive_ctx.request_repaint();
                         std::thread::sleep(std::time::Duration::from_millis(500));
                     })

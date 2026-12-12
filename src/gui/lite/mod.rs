@@ -62,16 +62,25 @@ pub enum LitePage {
     Whitelist,
     /// 设置 (外观与语言 / 设备管理 / 检查更新 / 关于)
     Settings,
+    /// 扳机震动 (Xbox LT/RT 曲线 + 音频反馈混合) — 与主版同一套渲染。
+    /// 放最后: 保持前三项判别值不变 (id_salt 用 `page as u8`, 避免截图基线漂移)。
+    TriggerRumble,
 }
 
 impl LitePage {
-    pub const ALL: [LitePage; 3] = [LitePage::Audio, LitePage::Whitelist, LitePage::Settings];
+    pub const ALL: [LitePage; 4] = [
+        LitePage::Audio,
+        LitePage::Whitelist,
+        LitePage::Settings,
+        LitePage::TriggerRumble,
+    ];
 
     fn tab(self) -> &'static str {
         match self {
             LitePage::Audio => "音频震动",
             LitePage::Whitelist => "白名单",
             LitePage::Settings => "设置",
+            LitePage::TriggerRumble => "扳机震动",
         }
     }
 }
@@ -228,6 +237,10 @@ impl SorahkGui {
                     .show(ui, |ui| match page {
                         LitePage::Audio => {
                             self.lite_audio_page(ui, &th, &audio, &tele, status, st);
+                        }
+                        LitePage::TriggerRumble => {
+                            // 与主版完全同源: 同一套扳机曲线 + 音频反馈混合渲染。
+                            self.render_trigger_rumble_page(ui);
                         }
                         LitePage::Whitelist => {
                             self.lite_whitelist_page(ui, &th, st);

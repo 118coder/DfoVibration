@@ -187,6 +187,27 @@ pub struct CountsSnap {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// 后端攒着、UI 每帧 `poll_events()` 取走的一次性事件。
+/// ★扳机震动 · 当前 Xbox 手柄的输出连接方式 (供扳机页状态显示)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TriggerConnection {
+    #[default]
+    None,
+    Bluetooth,
+    Usb,
+    Windows,
+}
+
+impl TriggerConnection {
+    pub(crate) fn from_raw(value: u8) -> Self {
+        match value {
+            1 => Self::Bluetooth,
+            2 => Self::Usb,
+            3 => Self::Windows,
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum UiEvent {
     /// 托盘双击/菜单 → 显示主窗口

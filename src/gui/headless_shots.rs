@@ -315,11 +315,12 @@ fn page_slug(page: Page) -> &'static str {
         Page::Vibration => "vibration",
         Page::JobPresets => "jobs",
         Page::AudioHaptics => "audio_haptics",
+        Page::TriggerRumble => "trigger_rumble",
     }
 }
 
 fn is_long_page(page: Page) -> bool {
-    matches!(page, Page::Vibration | Page::JobPresets | Page::AudioHaptics)
+    matches!(page, Page::Vibration | Page::JobPresets | Page::AudioHaptics | Page::TriggerRumble)
 }
 
 /// 让页面内的滚动区域滚一段, 返回**是否真的滚动了**。

@@ -1668,6 +1668,20 @@ pub struct AudioHapticsConfig {
     /// 只保存各模式手感；当前顶层参数始终是活跃模式的权威投影。
     #[serde(default)]
     pub mode_snapshots: AudioModeSnapshots,
+
+    /// ★扳机震动 · 音频反馈混合模式总开关 (默认关, 旧配置零感知)。
+    /// 开: 扳机按下期间把音频动态信号按权重搬到扳机马达, 让扳机跟游戏音量节奏震。
+    #[serde(default)]
+    pub trigger_audio_mix_enabled: bool,
+    /// ★音频占扳机马达的比重 % (0..=100, 默认 0):
+    /// 0 = 纯行程曲线 (fork 原样, 静态)；100 = 扳机按下后强度完全跟音频音量走 (动态)；
+    /// 中间 = 行程信号*(1-w) + 音频信号*w。仅 trigger_audio_mix_enabled 下生效。
+    #[serde(default)]
+    pub trigger_audio_weight_pct: u32,
+    /// ★按下瞬间屏蔽握把马达的音频震动 (默认关)：
+    /// 开 = 扳机按下期间握把音频震动让位给扳机; 关 = 两路互不干扰。
+    #[serde(default)]
+    pub trigger_mute_grip_on_press: bool,
 }
 
 impl Default for AudioHapticsConfig {
@@ -1719,7 +1733,101 @@ impl Default for AudioHapticsConfig {
             d_profile_id: None,
             d_profile_revision: 0,
             mode_snapshots: AudioModeSnapshots::default(),
+            trigger_audio_mix_enabled: false,
+            trigger_audio_weight_pct: 0,
+            trigger_mute_grip_on_press: false,
         }
+    }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * ★扳机震动 + 音频反馈混合模式 (独立模块移植自 baiz13166/DfoVibration-Xbox-Trigger)
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+mod trigger_curve;
+
+pub use trigger_curve::TriggerCurvePoint;
+pub(crate) use trigger_curve::TriggerCurve;
+
+pub const TRIGGER_PRESET_SLOTS: usize = 5;
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TriggerRumblePreset {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<TriggerRumbleConfig>,
+}
+
+/// Xbox LT / RT 各自独立的开关与响应曲线。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TriggerRumbleConfig {
+    pub left: TriggerMotorConfig,
+    pub right: TriggerMotorConfig,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerRumbleMode {
+    #[default]
+    Hold,
+    Pulse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TriggerMotorConfig {
+    pub enabled: bool,
+    pub min_strength: u32,
+    #[serde(rename = "strength")]
+    pub max_strength: u32,
+    pub travel_start: u32,
+    pub travel_end: u32,
+    pub mode: TriggerRumbleMode,
+    pub pulse_ms: u32,
+    pub release_ms: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve_points: Option<[TriggerCurvePoint; 3]>,
+}
+
+impl Default for TriggerMotorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_strength: 0,
+            max_strength: 40,
+            travel_start: 0,
+            travel_end: 100,
+            mode: TriggerRumbleMode::Hold,
+            pulse_ms: 120,
+            release_ms: 0,
+            curve_points: None,
+        }
+    }
+}
+
+impl TriggerMotorConfig {
+    pub(crate) fn points(self) -> [TriggerCurvePoint; 3] {
+        if let Some(points) = self.curve_points {
+            return points.map(TriggerCurvePoint::bounded);
+        }
+        let end = self.travel_end.min(100);
+        let start = self.travel_start.min(end);
+        let max = self.max_strength.min(100);
+        let min = self.min_strength.min(max);
+        [
+            TriggerCurvePoint { travel_pct: f64::from(start), strength_pct: f64::from(min) },
+            TriggerCurvePoint {
+                travel_pct: f64::from(start + end) / 2.0,
+                strength_pct: f64::from(min + max) / 2.0,
+            },
+            TriggerCurvePoint { travel_pct: f64::from(end), strength_pct: f64::from(max) },
+        ]
+    }
+
+    pub(crate) fn has_feedback(self) -> bool {
+        self.enabled && self.points().iter().any(|point| point.strength_pct > 0.0)
     }
 }
 
@@ -1890,6 +1998,11 @@ pub struct AppConfig {    /// Display tray icon
     /// ★v24.50 音频震动模式 (独立可选, 默认关; 见 [`AudioHapticsConfig`])
     #[serde(default)]
     pub audio_haptics: AudioHapticsConfig,
+    /// ★扳机震动 (Xbox LT/RT 独立曲线) 与五组预设
+    #[serde(default)]
+    pub trigger_rumble: TriggerRumbleConfig,
+    #[serde(default)]
+    pub trigger_rumble_presets: [TriggerRumblePreset; TRIGGER_PRESET_SLOTS],
     /// ★v24.55 检查更新 (默认开自动检查; 见 [`UpdateConfig`])
     #[serde(default)]
     pub update: UpdateConfig,
@@ -2241,6 +2354,8 @@ impl Default for AppConfig {
             combo_key_gap_ms: 40,
             chord_exclusive_keys: Vec::new(),
             audio_haptics: AudioHapticsConfig::default(),
+            trigger_rumble: TriggerRumbleConfig::default(),
+            trigger_rumble_presets: Default::default(),
             update: UpdateConfig::default(),
             native_haptics: NativeHapticsConfig::default(),
             vib_edition_asked: false,

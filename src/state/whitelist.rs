@@ -282,4 +282,36 @@ impl AppState {
             .iter()
             .any(|p| Self::whitelist_entry_matches_in(simple, p, Some(&path)))
     }
+
+    /// ★扳机震动白名单门控: 沿用音频白名单 (若开启), 否则用全局进程白名单。
+    /// 名单为空 = 不过滤 (fail-open, 与音频侧一致)。
+    pub(crate) fn trigger_rumble_allowed(&self) -> bool {
+        let audio = &self.audio_hap;
+        let use_audio_filter = audio.whitelist_enabled.load(Ordering::Relaxed);
+        let simple = self.whitelist_simple_mode.load(Ordering::Relaxed);
+        let (entries, use_simple): (Vec<String>, bool) =
+            if use_audio_filter && !audio.whitelist_source_macro.load(Ordering::Relaxed) {
+                (
+                    audio.whitelist_processes.lock().map(|v| v.clone()).unwrap_or_default(),
+                    simple,
+                )
+            } else if use_audio_filter || self.whitelist_enabled.load(Ordering::Relaxed) {
+                (
+                    (**util::read_guard(&self.process_whitelist)).clone(),
+                    simple,
+                )
+            } else {
+                return true;
+            };
+
+        entries.is_empty()
+            || self.foreground_probe_cached().is_some_and(|info| {
+                let target = info.path.or(info.name);
+                target.is_some_and(|path| {
+                    entries
+                        .iter()
+                        .any(|p| Self::whitelist_entry_matches_in(use_simple, p, Some(&path)))
+                })
+            })
+    }
 }

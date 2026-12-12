@@ -249,6 +249,12 @@ pub fn restart_thread(name: &str) -> bool {
     true
 }
 
+/// ★修复(退出驻留): GUI 保活线程的退出信号。
+/// 窗口真正关闭时置 true，让 `ui-keepalive` 线程结束循环；进程启动时重置为
+/// false，避免测试/重入场景残留上一次的退出状态。
+pub static UI_KEEPALIVE_STOP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// 受监督线程: panic 被捕获(日志由 main 里的全局 panic hook 统一记录),
 /// 线程安全退出; 若闭包以 panic 结束则自动重启(最多 MAX 次), 进程永不死。
 ///

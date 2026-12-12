@@ -57,8 +57,9 @@ impl PadLayout {
     /// 图形资源名 (含主题后缀).
     pub fn svg_name(self, dark: bool) -> &'static str {
         match (self, dark) {
-            (PadLayout::Xbox, true) => "gamepad-xbox360.svg",
-            (PadLayout::Xbox, false) => "gamepad-xbox360-light.svg",
+            // ★回归发版样式: 与 svg.rs 一致, Xbox 用原版 gamepad*.svg
+            (PadLayout::Xbox, true) => "gamepad.svg",
+            (PadLayout::Xbox, false) => "gamepad-light.svg",
             (PadLayout::DualSense, true) => "gamepad-ps5.svg",
             (PadLayout::DualSense, false) => "gamepad-ps5-light.svg",
             (PadLayout::SwitchPro, true) => "gamepad-ns.svg",
@@ -95,18 +96,12 @@ pub fn slots_for(layout: PadLayout) -> Vec<GamepadSlot> {
 
 /// 各手柄按钮中心 (归一化, viewBox 22 135 545 401)。来自 SVG 内部按钮实测坐标。
 /// id 0..3 为扳机/肩键 (上方筐筐已删, 沿用原表肩线位置); id 22/23 摇杆按下 = 摇杆中心。
+/// ★回归发版样式: Xbox 底图换回原版 gamepad*.svg, 坐标同步用回 `model::SLOTS`
+/// (那套坐标本就是按 gamepad.svg 标定的), 不能用 12-09 迭代版 SVG 的实测坐标, 否则热点圈错位。
 fn position_for(layout: PadLayout, id: usize, default: (f32, f32)) -> (f32, f32) {
     // (nx, ny) 由 (x-22)/545, (y-135)/401 得出
     let xy = match layout {
-        PadLayout::Xbox => match id {
-            4 => (0.3596, 0.4688), 5 => (0.3596, 0.6434), 6 => (0.2954, 0.5561), 7 => (0.4239, 0.5561),
-            8 => (0.2422, 0.2643), 9 => (0.2422, 0.4389), 10 => (0.1780, 0.3516), 11 => (0.3064, 0.3516),
-            12 => (0.6606, 0.4688), 13 => (0.6606, 0.6434), 14 => (0.5963, 0.5561), 15 => (0.7248, 0.5561),
-            16 => (0.7138, 0.3516), 17 => (0.7780, 0.2643), 18 => (0.8422, 0.3516), 19 => (0.7780, 0.4389),
-            20 => (0.4037, 0.3317), 21 => (0.6165, 0.3317),
-            22 => (0.2422, 0.3516), 23 => (0.6606, 0.5561),
-            _ => default,
-        },
+        PadLayout::Xbox => default,
         PadLayout::DualSense => match id {
             4 => (0.2092, 0.2818), 5 => (0.2092, 0.4713), 6 => (0.1394, 0.3766), 7 => (0.2789, 0.3766),
             8 => (0.3596, 0.4564), 9 => (0.3596, 0.6459), 10 => (0.2899, 0.5511), 11 => (0.4294, 0.5511),

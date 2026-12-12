@@ -16,6 +16,58 @@ use crate::ui_api::Commit;
 use crate::vibration::params::{config_from_params, params_from_config};
 
 impl BackendService {
+    // ── 扳机震动 (Xbox LT/RT 曲线 + 五组预设 + 音频反馈混合) ──────────
+
+    pub(crate) fn update_trigger_rumble(&self, config: crate::config::TriggerRumbleConfig) {
+        self.update_config_debounced(|c| {
+            c.trigger_rumble = config;
+        });
+        self.app.apply_trigger_rumble(&config);
+    }
+
+    pub(crate) fn save_trigger_preset(&self, slot: usize, name: &str) -> anyhow::Result<()> {
+        self.update_config(Commit::Save, |config| {
+            let entry = config
+                .trigger_rumble_presets
+                .get_mut(slot)
+                .ok_or_else(|| anyhow::anyhow!("配置槽不存在"))?;
+            let name = name.trim();
+            anyhow::ensure!(
+                !name.is_empty() && name.chars().count() <= 32,
+                "请输入 1–32 个字符的配置名称"
+            );
+            *entry = crate::config::TriggerRumblePreset {
+                name: name.to_owned(),
+                settings: Some(config.trigger_rumble),
+            };
+            Ok(())
+        })?
+    }
+
+    pub(crate) fn load_trigger_preset(&self, slot: usize) -> anyhow::Result<()> {
+        let settings = self.update_config(Commit::Save, |config| {
+            let settings = config
+                .trigger_rumble_presets
+                .get(slot)
+                .and_then(|entry| entry.settings)
+                .ok_or_else(|| anyhow::anyhow!("这个配置槽为空"))?;
+            config.trigger_rumble = settings;
+            Ok::<crate::config::TriggerRumbleConfig, anyhow::Error>(settings)
+        })??;
+        self.app.apply_trigger_rumble(&settings);
+        Ok(())
+    }
+
+    pub(crate) fn trigger_rumble_waiting_game(&self) -> bool {
+        self.app.trigger_rumble_waiting_game.load(Relaxed)
+    }
+
+    pub(crate) fn trigger_rumble_connection(&self) -> crate::ui_api::TriggerConnection {
+        crate::ui_api::TriggerConnection::from_raw(
+            self.app.trigger_rumble_connection.load(Relaxed),
+        )
+    }
+
     // ── 60 槽参数 (滑杆热路径：改 config → 镜像 → 去抖落盘) ─────────────
 
     /// 设置单个震动参数槽 (params.rs 常量定槽位；0-18 具名字段，19-59 advanced)。

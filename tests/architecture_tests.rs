@@ -216,6 +216,7 @@ const EXPECTED_APP_KEYS: &[&str] = &[
     "input_timeout", "interval", "language", "mappings", "minimal_mode",
     "minimal_vib_preset_job", "native_haptics", "presets", "process_whitelist",
     "rawinput_capture_mode", "show_notifications", "show_tray_icon",
+    "trigger_rumble", "trigger_rumble_presets",
     "switch_key", "universal_macros", "update", "vib_edition_asked", "vib_legacy_client",
     "whitelist_enabled", "whitelist_simple_mode", "worker_count",
     "xinput_capture_mode",

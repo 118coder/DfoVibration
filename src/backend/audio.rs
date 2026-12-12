@@ -126,6 +126,8 @@ impl BackendService {
             c.audio_haptics.capture_active_mode();
             // 与配置写入共用同一个锁，不能发布被另一 writer 超越的旧快照。
             self.app.audio_hap.apply_config(&c.audio_haptics);
+            // ★音频反馈混合模式: 同步扳机输出线程读的三个原子量
+            self.app.sync_trigger_audio_mix(&c.audio_haptics);
             ret
         })
     }

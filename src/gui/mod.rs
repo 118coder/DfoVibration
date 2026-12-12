@@ -20,6 +20,8 @@ mod main_window;
 mod minimal;
 mod turbo_page;
 mod vibration_page;
+mod trigger_rumble_page;
+mod trigger_preset_dialog;
 mod whitelist_page;
 mod mouse_direction_dialog;
 mod mouse_scroll_dialog;
@@ -737,6 +739,10 @@ impl SorahkGui {
                 std::thread::Builder::new()
                     .name("ui-keepalive".into())
                     .spawn(move || loop {
+                        // ★修复: 退出信号一旦置位就结束保活循环, 不再无限唤醒渲染。
+                        if crate::util::UI_KEEPALIVE_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
                         keepalive_ctx.request_repaint();
                         std::thread::sleep(std::time::Duration::from_millis(500));
                     })

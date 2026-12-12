@@ -4,7 +4,7 @@ use crate::gui::device_info::{get_device_model, get_hid_device_type, get_vendor_
 use crate::i18n::CachedTranslations;
 use crate::gui::theme::Theme;
 use eframe::egui;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// State for HID device activation process
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +28,8 @@ pub struct HidActivationDialog {
     pub released_data: Option<Vec<u8>>,
     success_time: Option<Instant>,
     animation_progress: f32,
+    /// 弹窗创建时刻, 用于无有效输入时的超时兜底
+    started_at: Instant,
 }
 
 impl HidActivationDialog {
@@ -52,6 +54,7 @@ impl HidActivationDialog {
             released_data: None,
             success_time: None,
             animation_progress: 0.0,
+            started_at: Instant::now(),
         }
     }
 
@@ -68,6 +71,20 @@ impl HidActivationDialog {
         translations: &CachedTranslations,
     ) -> bool {
         let t = translations;
+
+        /* ★修复: 数据通道异常(设备被 XInput 独占 / handle 不匹配 / 无报文)时,
+         * 弹窗会永远停在"请按下一个按键", 用户只能点取消。10 秒无有效输入
+         * 直接转失败态, 给出明确出口和排查提示。 */
+        if matches!(
+            self.state,
+            ActivationState::WaitingForPress | ActivationState::WaitingForRelease
+        ) && self.started_at.elapsed() >= Duration::from_secs(10)
+        {
+            self.state = ActivationState::Failed(
+                "等待按键超时：手柄可能已被 XInput 独占或报文未送达，请切换 DInput 模式或重新插拔后重试"
+                    .into(),
+            );
+        }
 
         // 现代化主题: 暗色 #11131C/#1C1F2D, 亮色 #FFFFFF/#EEEFF6, 强调紫 #7C8CF8/#6C5CE7
         let (
@@ -336,8 +353,19 @@ impl HidActivationDialog {
                                 self.state = ActivationState::WaitingForPress;
                                 self.pressed_data = None;
                                 self.released_data = None;
+                                self.started_at = Instant::now();
                             }
                         }
+                    }
+
+                    /* ★修复: Esc 也能取消, 避免数据通道异常时只能点鼠标"取消"。 */
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        && matches!(
+                            self.state,
+                            ActivationState::WaitingForPress | ActivationState::WaitingForRelease
+                        )
+                    {
+                        should_close = true;
                     }
 
                     ui.add_space(30.0);
@@ -416,15 +444,65 @@ impl HidActivationDialog {
     }
 }
 
-/// 计算两帧数据在比较区(跳过协议头与模拟轴)内的差分位数。
-/// 与"置位数多少"无关 —— 兼容高电平有效(按下=1)与低电平有效(按下=0)两种手柄布局。
+/// 计算两帧报文的全字节差分位数。
+/// ★修复: 原实现写死 SKIP_BYTES=5(注释称"跳过协议头与模拟轴"), 但标准 Xbox /
+/// XInput 兼容 HID 报告的按钮位就在 byte 1~2, 被整段跳过 —— 用户只按 A/B/LB
+/// 这些键时差分恒为 0, 状态机永远卡在 WaitingForPress。
+/// report ID 等恒定字节的差分天然为 0, 不需要特殊跳过。
+/// 与"置位数多少"无关 —— 兼容高电平有效(按下=1)与低电平有效(按下=0)两种布局。
 #[inline]
 fn xor_diff_bits(data1: &[u8], data2: &[u8]) -> u32 {
-    const SKIP_BYTES: usize = 5; // 跳过协议头与模拟轴
     data1
         .iter()
         .zip(data2.iter())
-        .skip(SKIP_BYTES)
         .map(|(b1, b2)| (b1 ^ b2).count_ones())
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归: Xbox HID 报告按钮位在 byte 1~2, 旧实现跳过前 5 字节导致按 A 键差分恒为 0。
+    #[test]
+    fn xor_diff_bits_detects_button_in_first_five_bytes() {
+        let idle = [0x00, 0x00, 0x00, 0x80, 0x80, 0x00, 0x00, 0x00];
+        let mut pressed = idle;
+        pressed[1] |= 0x01;
+        assert_eq!(xor_diff_bits(&idle, &pressed), 1);
+    }
+
+    #[test]
+    fn xor_diff_bits_is_zero_for_identical_frames() {
+        let frame = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+        assert_eq!(xor_diff_bits(&frame, &frame), 0);
+    }
+
+    /// 极性无关: 低电平有效(按下=0)也要能检出。
+    #[test]
+    fn xor_diff_bits_detects_low_active_button() {
+        let idle = [0x01, 0xFF, 0x01, 0x80, 0x80, 0x00];
+        let mut pressed = idle;
+        pressed[2] &= !0x01;
+        assert_eq!(xor_diff_bits(&idle, &pressed), 1);
+    }
+
+    /// 状态机回归: 首帧作参照 → 按下(byte 2, 旧实现会跳过) → 松开 → Success。
+    #[test]
+    fn activation_state_machine_progresses_with_first_five_byte_button() {
+        let mut dlg = HidActivationDialog::new("Test".into(), 1, 0x045E, 0x02EA, 0x01, 0x05);
+        let idle = [0x00u8, 0x00, 0x00, 0x80, 0x80, 0x00, 0x00, 0x00];
+        let mut pressed = idle;
+        pressed[2] |= 0x02;
+
+        dlg.handle_hid_data(&idle);
+        assert_eq!(dlg.state, ActivationState::WaitingForPress);
+
+        dlg.handle_hid_data(&pressed);
+        assert_eq!(dlg.state, ActivationState::WaitingForRelease);
+
+        dlg.handle_hid_data(&idle);
+        assert_eq!(dlg.state, ActivationState::Success);
+        assert!(dlg.get_baseline().is_some());
+    }
 }

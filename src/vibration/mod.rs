@@ -37,6 +37,7 @@ mod s4;
 pub(crate) mod params;
 /* ★扳机震动: Xbox LT/RT 独立曲线 + USB/蓝牙直写 + 音频反馈混合 */
 mod direct_xbox;
+mod force_trigger;
 mod trigger_rumble;
 use params::*;
 

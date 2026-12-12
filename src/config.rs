@@ -1831,6 +1831,50 @@ impl TriggerMotorConfig {
     }
 }
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * ★力反馈扳机 (北通70 系列) —— 与"扳机震动"独立的一路配置
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/// 力反馈扳机配置。
+///
+/// 启用条件 (三项同时满足才有输出):
+///   1. [`enabled`] 总开关打开;
+///   2. 系统识别到北通70 力反馈扳机 (VID 北通 + PID 在力反馈清单);
+///   3. 扳机被按下 (原生模式按行程出力, 音频模式仅按下瞬间起震)。
+///
+/// 两种模式可同时开: 都开时按 [`audio_weight_pct`] 混合,
+/// 0% = 纯原生行程力反馈, 100% = 纯音频驱动, 中间线性过渡。
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ForceFeedbackTriggerConfig {
+    /// 总开关 (默认关 —— 关掉后与旧版逐字节一致, 不影响 Xbox 扳机震动)
+    pub enabled: bool,
+    /// 原生模式 (默认开): 按扳机行程给力反馈扳机施加阻力/震动
+    pub native_enabled: bool,
+    /// 音频震动力反馈模式 (默认关): 读系统音频驱动扳机, 仅按下时触发
+    pub audio_enabled: bool,
+    /// 音频权重 % (0..=100, 默认 50): 0=纯原生 / 100=纯音频 / 中间混合
+    /// 仅两种模式同时开启时参与混合; 单开一种时该值忽略。
+    pub audio_weight_pct: u32,
+    /// 左扳机最大力反馈强度 % (0..=100, 默认 60)
+    pub left_strength_pct: u32,
+    /// 右扳机最大力反馈强度 % (0..=100, 默认 60)
+    pub right_strength_pct: u32,
+}
+
+impl Default for ForceFeedbackTriggerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            native_enabled: true,
+            audio_enabled: false,
+            audio_weight_pct: 50,
+            left_strength_pct: 60,
+            right_strength_pct: 60,
+        }
+    }
+}
+
 fn default_ah_preset() -> String { "清晰音效".to_string() }
 fn default_ah_whitelist_source() -> String { "macro".to_string() }
 fn default_ah_whitelist_mode() -> String { "process".to_string() }
@@ -2003,6 +2047,9 @@ pub struct AppConfig {    /// Display tray icon
     pub trigger_rumble: TriggerRumbleConfig,
     #[serde(default)]
     pub trigger_rumble_presets: [TriggerRumblePreset; TRIGGER_PRESET_SLOTS],
+    /// ★力反馈扳机 (北通70 系列, 原生行程 / 音频驱动两种模式)
+    #[serde(default)]
+    pub force_feedback_trigger: ForceFeedbackTriggerConfig,
     /// ★v24.55 检查更新 (默认开自动检查; 见 [`UpdateConfig`])
     #[serde(default)]
     pub update: UpdateConfig,
@@ -2356,6 +2403,7 @@ impl Default for AppConfig {
             audio_haptics: AudioHapticsConfig::default(),
             trigger_rumble: TriggerRumbleConfig::default(),
             trigger_rumble_presets: Default::default(),
+            force_feedback_trigger: ForceFeedbackTriggerConfig::default(),
             update: UpdateConfig::default(),
             native_haptics: NativeHapticsConfig::default(),
             vib_edition_asked: false,

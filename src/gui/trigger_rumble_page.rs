@@ -1,4 +1,7 @@
-use crate::config::{TriggerCurve, TriggerCurvePoint, TriggerMotorConfig, TriggerRumbleMode};
+use crate::config::{
+    ForceFeedbackTriggerConfig, TriggerCurve, TriggerCurvePoint, TriggerMotorConfig,
+    TriggerRumbleMode,
+};
 use crate::ui_api::TriggerConnection;
 use egui_phosphor::variants::regular as ic;
 
@@ -44,6 +47,10 @@ impl SorahkGui {
         if left_changed || right_changed {
             self.backend.update_trigger_rumble(config);
         }
+
+        ui.add_space(SP_M);
+        // ★力反馈扳机卡片: 紧跟左右扳机配置下方, 与扳机页同风格。
+        self.force_feedback_trigger_card(ui, &th);
 
         if enabled {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
@@ -101,6 +108,133 @@ impl SorahkGui {
                         "避免同一路音频信号既驱动握把又驱动扳机造成叠加过吵。松开扳机后握把音频震动自动恢复。",
                     ) {
                         self.backend.update_audio_config(|a| a.trigger_mute_grip_on_press = mute);
+                    }
+                }
+            },
+        );
+    }
+
+    /// ★力反馈扳机卡片 (北通70 系列): 原生模式 + 音频震动力反馈模式 + 权重混合。
+    /// 配置独立于"扳机震动", 仅在识别到北通70 力反馈扳机且总开关打开时输出。
+    fn force_feedback_trigger_card(&mut self, ui: &mut egui::Ui, th: &Theme) {
+        let config = self.backend.with_config(|c| c.force_feedback_trigger);
+        let detected = self.backend.force_trigger_detected();
+
+        let badge_text = if !config.enabled {
+            "未启用"
+        } else if detected {
+            "已识别北通70"
+        } else {
+            "等待北通70手柄"
+        };
+        let badge_color = if config.enabled && detected {
+            th.good
+        } else if config.enabled {
+            th.hint
+        } else {
+            th.faint
+        };
+        let badge_bg = if config.enabled && detected {
+            th.good_soft
+        } else {
+            th.faint
+        };
+
+        th.card_with_actions(
+            ui,
+            Some("力反馈扳机"),
+            |ui| {
+                th.badge(ui, badge_text, badge_color, badge_bg);
+            },
+            |ui| {
+                ui.label(th.hint_text(
+                    "北通70 系列手柄的力反馈扳机: 可按扣动行程出力,\n\
+                     也可用系统声音实时驱动扳机震动 (仅在按下扳机时触发)。",
+                ));
+                ui.add_space(SP_XS);
+
+                let mut enabled = config.enabled;
+                if widgets::check_row(
+                    ui, th, &mut enabled,
+                    "启用力反馈扳机",
+                    "启用条件: 总开关开 + 已连接北通70 力反馈扳机",
+                    "关闭后此功能完全不参与输出, 与旧版一致。默认关闭。",
+                ) {
+                    self.backend.update_force_feedback(ForceFeedbackTriggerConfig {
+                        enabled, ..config
+                    });
+                }
+                if !config.enabled {
+                    ui.label(th.hint_text("打开总开关后, 下面两种模式才会生效。"));
+                } else {
+                    if !detected {
+                        ui.label(th.hint_text(
+                            "当前未识别到北通70 力反馈扳机。请确认手柄为鲲鹏70 系列且已连接。",
+                        ));
+                    }
+                    ui.add_space(SP_XS);
+
+                    let mut native = config.native_enabled;
+                    if widgets::check_row(
+                        ui, th, &mut native,
+                        "原生模式 (默认开)",
+                        "开: 按扳机扣动行程输出力反馈, 扣得越深力度越大",
+                        "手柄自身的力反馈扳机能力, 与游戏声音无关。",
+                    ) {
+                        self.backend.update_force_feedback(ForceFeedbackTriggerConfig {
+                            native_enabled: native, ..config
+                        });
+                    }
+
+                    let mut audio = config.audio_enabled;
+                    if widgets::check_row(
+                        ui, th, &mut audio,
+                        "音频震动力反馈 (默认关)",
+                        "开: 读系统声音实时驱动扳机, 仅按下扳机时震动",
+                        "音量越大、节奏越强, 扳机震动越明显; 松开扳机立即停止。",
+                    ) {
+                        self.backend.update_force_feedback(ForceFeedbackTriggerConfig {
+                            audio_enabled: audio, ..config
+                        });
+                    }
+
+                    if config.native_enabled && config.audio_enabled {
+                        ui.add_space(SP_XS);
+                        let mut weight = config.audio_weight_pct;
+                        if slider_row(
+                            ui, th, ic::SLIDERS, "音频权重",
+                            "0 = 纯原生行程力反馈 · 100 = 纯音频驱动 · 中间按比例混合",
+                            "只有两种模式同时开启时生效。数值越大, 音频越主导, 行程力反馈越弱。默认 50%。",
+                            &mut weight, 0..=100u32, 1.0, "%",
+                        ) {
+                            self.backend.update_force_feedback(ForceFeedbackTriggerConfig {
+                                audio_weight_pct: weight, ..config
+                            });
+                        }
+                    }
+
+                    ui.add_space(SP_XS);
+                    let mut left = config.left_strength_pct;
+                    if slider_row(
+                        ui, th, ic::SLIDERS, "左扳机强度",
+                        "左扳机力反馈的最大力度 %",
+                        "两种模式共用此上限; 0 = 左扳机不输出。默认 60%。",
+                        &mut left, 0..=100u32, 1.0, "%",
+                    ) {
+                        self.backend.update_force_feedback(ForceFeedbackTriggerConfig {
+                            left_strength_pct: left, ..config
+                        });
+                    }
+                    let mut right = config.right_strength_pct;
+                    if slider_row(
+                        ui, th, ic::SLIDERS, "右扳机强度",
+                        "右扳机力反馈的最大力度 %",
+                        "两种模式共用此上限; 0 = 右扳机不输出。默认 60%。",
+                        &mut right, 0..=100u32, 1.0, "%",
+                    ) {
+                        self.backend.update_force_feedback(ForceFeedbackTriggerConfig {
+                            right_strength_pct: right, ..config
+                        });
                     }
                 }
             },

@@ -20,6 +20,24 @@ pub const DUALSENSE_EDGE: u16 = 0x0df2;
 pub const NINTENDO: u16 = 0x057e;
 pub const SWITCH_PRO: u16 = 0x2009;
 
+/// 北通 (BETOP) —— 北通70 系列带力反馈扳机的手柄走 XInput, 但 HID 层可拿到真实 VID/PID。
+/// `0x20BC` 是鲲鹏系列当前使用的 VID; `0x11C0` 是早期北通手柄的 VID, 一并识别。
+pub const BETOP: u16 = 0x20bc;
+pub const BETOP_LEGACY: u16 = 0x11c0;
+
+/// 北通70 系列"带力反馈扳机"的 PID 清单。只有这些型号支持扳机阻力反馈,
+/// 其余北通手柄(Vid 相同但 PID 不在表内)按普通 XInput 手柄处理。
+pub const BETOP_FORCE_TRIGGER_PIDS: [u16; 16] = [
+    0x512f, 0x5130, // KP70A 旗舰
+    0x515f, 0x5160, // KP70B 智控旗舰
+    0x516d, 0x516e, // KP70A1 午马限定
+    0x5173, 0x5174, // KP70C 6D 升级
+    0x518a, 0x518b, // KP70C1 异环联名·薄荷
+    0x518c, 0x518d, // KP70C2 异环联名·安魂曲
+    0x519b, 0x519c, // KP70C3 异环联名·娜娜莉
+    0x519d, 0x519e, // KP70C4 异环联名·小吱
+];
+
 /// Valve (Steam 全系)
 pub const VALVE: u16 = 0x28de;
 pub const STEAM_CONTROLLER: u16 = 0x1102;
@@ -60,6 +78,18 @@ pub fn is_dualsense(vendor: u16, product: u16) -> bool {
 #[inline]
 pub fn is_switch_pro(vendor: u16, product: u16) -> bool {
     vendor == NINTENDO && product == SWITCH_PRO
+}
+
+/// 是不是北通手柄 (新旧两种 VID 都算)。
+#[inline]
+pub fn is_betop(vendor: u16) -> bool {
+    vendor == BETOP || vendor == BETOP_LEGACY
+}
+
+/// 是不是带力反馈扳机的北通70 型号。必须 VID 是北通且 PID 在力反馈清单里。
+#[inline]
+pub fn is_betop_force_trigger(vendor: u16, product: u16) -> bool {
+    is_betop(vendor) && BETOP_FORCE_TRIGGER_PIDS.contains(&product)
 }
 
 #[inline]
@@ -119,6 +149,21 @@ mod tests {
         assert_eq!(detect(VALVE, STEAM_CONTROLLER_IBEX_BLE), PadIdentity::SteamIbex);
         assert_eq!(detect(VALVE, STEAM_CONTROLLER_PROTEUS), PadIdentity::SteamIbex);
         assert_eq!(detect(VALVE, STEAM_CONTROLLER_NEREID), PadIdentity::SteamIbex);
+    }
+
+    #[test]
+    fn detects_betop_force_trigger_pids() {
+        // 16 个力反馈型号全部识别; 同厂但不在清单里的 PID 不算力反馈扳机。
+        for pid in BETOP_FORCE_TRIGGER_PIDS {
+            assert!(is_betop_force_trigger(BETOP, pid), "北通力反馈 PID {pid:#06x} 应识别");
+        }
+        assert!(is_betop(BETOP));
+        assert!(is_betop(BETOP_LEGACY));
+        assert!(!is_betop_force_trigger(BETOP, 0x5159), "共享扳机型号不是力反馈扳机");
+        // 其它厂同号 PID 不能误判成北通。
+        assert!(!is_betop_force_trigger(SONY, BETOP_FORCE_TRIGGER_PIDS[0]));
+        // XInput 伪装身份 (微软 VID) 不算北通。
+        assert!(!is_betop(0x045e));
     }
 
     #[test]

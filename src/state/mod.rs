@@ -427,6 +427,9 @@ pub struct AppState {
     pub(crate) trigger_rumble_config: RwLock<crate::config::TriggerRumbleConfig>,
     pub(crate) trigger_rumble_connection: std::sync::atomic::AtomicU8,
     pub(crate) trigger_rumble_waiting_game: AtomicBool,
+    /// ★力反馈扳机: 配置镜像 + 运行态 (是否识别到北通70 力反馈扳机)
+    pub(crate) force_feedback_config: RwLock<crate::config::ForceFeedbackTriggerConfig>,
+    pub(crate) force_trigger_detected: AtomicBool,
     /// ★音频反馈混合模式运行态 (从 AudioHapticsConfig 镜像, 供输出线程无锁读)
     pub(crate) trigger_audio_mix_enabled: AtomicBool,
     pub(crate) trigger_audio_weight_pct: std::sync::atomic::AtomicU32,
@@ -841,6 +844,8 @@ impl AppState {
             trigger_mute_grip_on_press: AtomicBool::new(
                 config.audio_haptics.trigger_mute_grip_on_press,
             ),
+            force_feedback_config: RwLock::new(config.force_feedback_trigger),
+            force_trigger_detected: AtomicBool::new(false),
             vibration_font_hits: AtomicBool::new(true),
             vibration_connected: AtomicBool::new(false),
             vibration_events_received: std::sync::atomic::AtomicU64::new(0),
@@ -1077,6 +1082,7 @@ impl AppState {
         // ★扳机震动配置镜像 (重载/导入后立即生效)
         *util::write_guard(&self.trigger_rumble_config) = config.trigger_rumble;
         self.sync_trigger_audio_mix(&config.audio_haptics);
+        *util::write_guard(&self.force_feedback_config) = config.force_feedback_trigger;
         // ★S1 输出引擎模式 (v20): 配置导入/重载后同步
         self.vibration_legacy_output_mode
             .store(config.vibration.legacy_output_mode, Ordering::Relaxed);
@@ -1602,6 +1608,11 @@ impl AppState {
     /// ★扳机震动配置热更新 (GUI 滑杆/开关走 backend 调用这里)
     pub(crate) fn apply_trigger_rumble(&self, config: &crate::config::TriggerRumbleConfig) {
         *util::write_guard(&self.trigger_rumble_config) = *config;
+    }
+
+    /// ★力反馈扳机配置热更新 (GUI 滑杆/开关走 backend 调用这里)
+    pub(crate) fn apply_force_feedback(&self, config: &crate::config::ForceFeedbackTriggerConfig) {
+        *util::write_guard(&self.force_feedback_config) = *config;
     }
 
     /// ★音频反馈混合模式原子量热同步 (audio 配置写入链调用, 与 apply_config 同语义)

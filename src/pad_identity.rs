@@ -38,6 +38,29 @@ pub const BETOP_FORCE_TRIGGER_PIDS: [u16; 16] = [
     0x519d, 0x519e, // KP70C4 异环联名·小吱
 ];
 
+/// 北通"原生扳机震动 / 线性震动"型号 PID（鲲鹏20/40/50 + 盘古 + KP40E 精英版）。
+/// 这些手柄支持扳机震动（区别于 KP70 的"力反馈扳机"）——扳机震动页据此识别。
+pub const BETOP_LINEAR_TRIGGER_PIDS: [u16; 28] = [
+    // 共享扳机的线性震动型号
+    0x5158, 0x5159, 0x5169, 0x516f, 0x5170, 0x5150, 0x5154, 0x5164,
+    0x5155, 0x5165, 0x515b, 0x515c, 0x515d, 0x515e, 0x516a, 0x519a,
+    0x5163, 0x5153, 0x5166, 0x5196, 0x5151, 0x5161, 0x5152, 0x5162,
+    0x5177, 0x5197,
+    // KP40E 精英版（线性效果）
+    0x5194, 0x5195,
+];
+
+/// 北通手柄的扳机能力等级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BetopTriggerCapability {
+    /// 非北通 / 不支持扳机震动
+    None,
+    /// 原生扳机震动（线性/共享扳机）——KP20/40/50、盘古等
+    LinearTrigger,
+    /// 力反馈扳机（阻力）——KP70 全系
+    ForceTrigger,
+}
+
 /// Valve (Steam 全系)
 pub const VALVE: u16 = 0x28de;
 pub const STEAM_CONTROLLER: u16 = 0x1102;
@@ -90,6 +113,27 @@ pub fn is_betop(vendor: u16) -> bool {
 #[inline]
 pub fn is_betop_force_trigger(vendor: u16, product: u16) -> bool {
     is_betop(vendor) && BETOP_FORCE_TRIGGER_PIDS.contains(&product)
+}
+
+/// 是不是支持原生扳机震动（线性/共享扳机）的北通型号。
+#[inline]
+pub fn is_betop_linear_trigger(vendor: u16, product: u16) -> bool {
+    is_betop(vendor) && BETOP_LINEAR_TRIGGER_PIDS.contains(&product)
+}
+
+/// 北通手柄的扳机能力判定：力反馈优先于线性震动（KP70 也有扳机但走力反馈路线）。
+#[inline]
+pub fn betop_trigger_capability(vendor: u16, product: u16) -> BetopTriggerCapability {
+    if !is_betop(vendor) {
+        return BetopTriggerCapability::None;
+    }
+    if BETOP_FORCE_TRIGGER_PIDS.contains(&product) {
+        BetopTriggerCapability::ForceTrigger
+    } else if BETOP_LINEAR_TRIGGER_PIDS.contains(&product) {
+        BetopTriggerCapability::LinearTrigger
+    } else {
+        BetopTriggerCapability::None
+    }
 }
 
 #[inline]
@@ -164,6 +208,30 @@ mod tests {
         assert!(!is_betop_force_trigger(SONY, BETOP_FORCE_TRIGGER_PIDS[0]));
         // XInput 伪装身份 (微软 VID) 不算北通。
         assert!(!is_betop(0x045e));
+    }
+
+    #[test]
+    fn classifies_betop_native_trigger_vs_force_trigger() {
+        // 线性震动型号 → 原生扳机震动（扳机震动页识别）
+        for pid in BETOP_LINEAR_TRIGGER_PIDS {
+            assert!(is_betop_linear_trigger(BETOP, pid));
+            assert_eq!(
+                betop_trigger_capability(BETOP, pid),
+                BetopTriggerCapability::LinearTrigger,
+                "PID {pid:#06x} 应为原生扳机震动"
+            );
+        }
+        // 力反馈型号 → 力反馈扳机页识别（优先于线性）
+        for pid in BETOP_FORCE_TRIGGER_PIDS {
+            assert_eq!(
+                betop_trigger_capability(BETOP, pid),
+                BetopTriggerCapability::ForceTrigger,
+                "PID {pid:#06x} 应为力反馈扳机"
+            );
+        }
+        // 非能力型号 / 非北通 → 无
+        assert_eq!(betop_trigger_capability(BETOP, 0x5126), BetopTriggerCapability::None);
+        assert_eq!(betop_trigger_capability(SONY, DUALSENSE), BetopTriggerCapability::None);
     }
 
     #[test]

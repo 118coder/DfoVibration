@@ -128,6 +128,8 @@ pub(super) struct TriggerOutput {
     /// ★北通识别: HID 扫描节流 (扳机震动或力反馈任一启用时才扫描)
     betop_scan_at: Option<Instant>,
     betop_detected: bool,
+    /// 识别到支持原生扳机震动的北通型号 (KP20/40/50/盘古等)
+    betop_linear_detected: bool,
     force_detected: bool,
 }
 
@@ -165,15 +167,18 @@ impl TriggerOutput {
                 self.betop_scan_at = Some(now + DEVICE_SCAN_INTERVAL);
                 let scan = scan_betop();
                 self.betop_detected = scan.any;
+                self.betop_linear_detected = scan.linear_trigger;
                 self.force_detected = scan.force_trigger;
             }
         } else {
             self.betop_detected = false;
+            self.betop_linear_detected = false;
             self.force_detected = false;
             self.betop_scan_at = None;
         }
         state.force_trigger_detected.store(self.force_detected, Relaxed);
         state.betop_detected.store(self.betop_detected, Relaxed);
+        state.betop_linear_detected.store(self.betop_linear_detected, Relaxed);
 
         let grip = [left, right];
         // 力反馈扳机只要总开关开 + 识别到力反馈型号, 就算"允许输出" —— 不必依赖

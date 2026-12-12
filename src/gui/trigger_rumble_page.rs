@@ -20,15 +20,20 @@ impl SorahkGui {
         let enabled = self.backend.with_config(|c| {
             [c.trigger_rumble.left, c.trigger_rumble.right].into_iter().any(TriggerMotorConfig::has_feedback)
         });
-        // ★北通手柄走原生扳机震动逻辑: 识别到任意北通系列手柄时在状态栏明确体现,
+        // ★北通手柄原生扳机震动识别: 按能力分级显示状态。
+        //   - 力反馈型号(KP70) → 提示去力反馈扳机页;
+        //   - 线性/共享扳机型号(KP20/40/50/盘古等) → 原生扳机震动可用;
+        //   - 其它北通手柄 → 仅识别到, 无原生扳机震动。
         // 不再只显示 Xbox 连接状态 (否则插着北通手柄也一直显示"等待 Xbox")。
-        // 若是北通70 力反馈型号, 额外标注。
         let betop = self.backend.betop_detected();
+        let linear = self.backend.betop_linear_detected();
         let force_model = self.backend.force_trigger_detected();
         let status = if force_model {
-            "已检测到北通70 力反馈扳机 · 原生扳机震动可用"
-        } else if betop {
+            "已检测到北通70 力反馈扳机 · 请到「力反馈扳机」页设置"
+        } else if linear {
             "已检测到北通手柄 · 原生扳机震动可用"
+        } else if betop {
+            "已检测到北通手柄 · 该型号无原生扳机震动"
         } else if !enabled {
             "左右扳机当前无震动输出"
         } else if self.backend.trigger_rumble_waiting_game() {

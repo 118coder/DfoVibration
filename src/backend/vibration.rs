@@ -84,9 +84,14 @@ impl BackendService {
         self.app.force_trigger_detected.load(Relaxed)
     }
 
-    /// 是否识别到任意北通系列手柄 (供扳机震动页显示原生扳机震动状态)
+    /// 是否识别到任意北通系列手柄 (供扳机震动页显示状态)
     pub(crate) fn betop_detected(&self) -> bool {
         self.app.betop_detected.load(Relaxed)
+    }
+
+    /// 是否识别到支持原生扳机震动的北通型号 (KP20/40/50/盘古等)
+    pub(crate) fn betop_linear_detected(&self) -> bool {
+        self.app.betop_linear_detected.load(Relaxed)
     }
 
     // ── 60 槽参数 (滑杆热路径：改 config → 镜像 → 去抖落盘) ─────────────

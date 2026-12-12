@@ -9,7 +9,7 @@
 use hidapi::HidApi;
 
 use crate::config::ForceFeedbackTriggerConfig;
-use crate::pad_identity::{is_betop, is_betop_force_trigger};
+use crate::pad_identity::{BetopTriggerCapability, betop_trigger_capability, is_betop};
 
 /// 静止阈值: 行程低于该比例视为未按下 (与扳机震动保持一致)。
 const REST_THRESHOLD: f64 = 0.004;
@@ -19,6 +19,8 @@ const REST_THRESHOLD: f64 = 0.004;
 pub(super) struct BetopScan {
     /// 识别到任意北通手柄 (VID 属于北通)
     pub any: bool,
+    /// 识别到支持原生扳机震动的北通型号 (线性/共享扳机, 扳机震动页用)
+    pub linear_trigger: bool,
     /// 识别到北通70 力反馈扳机型号 (VID+PID 命中清单)
     pub force_trigger: bool,
 }
@@ -37,8 +39,10 @@ pub(super) fn scan_betop() -> BetopScan {
         let pid = info.product_id();
         if is_betop(vid) {
             result.any = true;
-            if is_betop_force_trigger(vid, pid) {
-                result.force_trigger = true;
+            match betop_trigger_capability(vid, pid) {
+                BetopTriggerCapability::LinearTrigger => result.linear_trigger = true,
+                BetopTriggerCapability::ForceTrigger => result.force_trigger = true,
+                BetopTriggerCapability::None => {}
             }
         }
     }
@@ -48,7 +52,7 @@ pub(super) fn scan_betop() -> BetopScan {
 #[cfg(test)]
 mod detect_tests {
     use super::*;
-    use crate::pad_identity::{BETOP, BETOP_FORCE_TRIGGER_PIDS};
+    use crate::pad_identity::{BETOP, BETOP_FORCE_TRIGGER_PIDS, is_betop_force_trigger};
 
     #[test]
     fn scan_classifies_vendor_and_force_model_from_pid_list() {

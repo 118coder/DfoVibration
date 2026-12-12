@@ -5,6 +5,13 @@
 //!   - 音频模式: 读系统音频电平, 音量越大/节奏越强, 力反馈越强。
 //! 两种模式可同时开, 用 `audio_weight_pct` 线性混合。
 //! 无论哪种模式, **只在扳机按下时输出**, 松开立即归零。
+//!
+//! ★当前状态: 功能暂未启用。将来要启用时, 把下面的 `FORCE_FEEDBACK_ENABLED`
+//! 改成 `true`, 并恢复 gui/types.rs 与 gui/lite/mod.rs 里注释掉的导航项即可。
+//! 关闭时即使旧配置里留着 enabled=true 也不会产生任何输出。
+
+/// ★力反馈扳机功能总闸 (暂关)。将来启用改 true + 恢复两处导航项。
+pub(super) const FORCE_FEEDBACK_ENABLED: bool = false;
 
 use hidapi::HidApi;
 

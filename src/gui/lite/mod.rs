@@ -70,12 +70,14 @@ pub enum LitePage {
 }
 
 impl LitePage {
-    pub const ALL: [LitePage; 5] = [
+    // ★力反馈扳机暂不启用（将来要恢复：把 ForceFeedback 加回数组末尾，并把长度改回 5）。
+    // 功能代码全部保留, 只是不进导航。
+    pub const ALL: [LitePage; 4] = [
         LitePage::Audio,
         LitePage::Whitelist,
         LitePage::Settings,
         LitePage::TriggerRumble,
-        LitePage::ForceFeedback,
+        // LitePage::ForceFeedback,
     ];
 
     fn tab(self) -> &'static str {

@@ -29,7 +29,7 @@ impl SorahkGui {
         let linear = self.backend.betop_linear_detected();
         let force_model = self.backend.force_trigger_detected();
         let status = if force_model {
-            "已检测到北通70 力反馈扳机 · 请到「力反馈扳机」页设置"
+            "已检测到北通70 力反馈扳机 · 原生扳机震动可用"
         } else if linear {
             "已检测到北通手柄 · 原生扳机震动可用"
         } else if betop {

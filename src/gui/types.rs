@@ -30,7 +30,9 @@ impl Page {
     /// 选项卡从左到右的固定顺序。
     /// ★v24.49: AudioHaptics 放最后 —— 独立可选模式 (非 DFO 玩家也可见)。
     /// ★扳机震动紧随其后, 同样向非 DFO 玩家开放。
-    pub const TABS: &'static [Page] = &[Page::Gamepad, Page::Turbo, Page::Whitelist, Page::Vibration, Page::JobPresets, Page::AudioHaptics, Page::TriggerRumble, Page::ForceFeedback];
+    // ★力反馈扳机暂不启用（将来要恢复：把下面注释掉的 Page::ForceFeedback 加回数组末尾即可）。
+    // 功能代码（配置/检测/输出/卡片）全部保留, 只是不进导航, 用户看不到也进不去。
+    pub const TABS: &'static [Page] = &[Page::Gamepad, Page::Turbo, Page::Whitelist, Page::Vibration, Page::JobPresets, Page::AudioHaptics, Page::TriggerRumble /* , Page::ForceFeedback */];
 
     /// 导航文案 (左侧选项卡; 2026-09-08 用户定稿: 除手柄映射外带「修改」后缀)。
     pub fn label(self) -> &'static str {

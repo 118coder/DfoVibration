@@ -6,7 +6,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 
 use super::direct_xbox::DirectXbox;
 use super::core::{invalidate_xinput_write_cache, send_vibration, send_vibration_force_zero};
-use super::force_trigger::{force_levels, scan_betop};
+use super::force_trigger::{FORCE_FEEDBACK_ENABLED, force_levels, scan_betop};
 use crate::config::{ForceFeedbackTriggerConfig, TriggerCurve, TriggerMotorConfig, TriggerRumbleMode};
 use crate::state::AppState;
 use crate::ui_api::TriggerConnection;
@@ -159,7 +159,11 @@ impl TriggerOutput {
         // (节流 500ms), 两者都关时零开销。一次扫描同时识别:
         //   - 任意北通手柄 (any) → 扳机震动页走北通原生扳机震动逻辑;
         //   - 北通70 力反馈型号 (force_trigger) → 力反馈扳机页。
-        let force = *crate::util::read_guard(&state.force_feedback_config);
+        let mut force = *crate::util::read_guard(&state.force_feedback_config);
+        // ★功能总闸: 未启用时强制关掉力反馈开关, 旧配置残留也不会输出。
+        if !FORCE_FEEDBACK_ENABLED {
+            force.enabled = false;
+        }
         let now = Instant::now();
         let need_scan = allowed || force.enabled;
         if need_scan {

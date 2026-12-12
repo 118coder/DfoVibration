@@ -20,7 +20,12 @@ impl SorahkGui {
         let enabled = self.backend.with_config(|c| {
             [c.trigger_rumble.left, c.trigger_rumble.right].into_iter().any(TriggerMotorConfig::has_feedback)
         });
-        let status = if !enabled {
+        // ★北通70 力反馈扳机也走扳机通道: 识别到时在状态栏明确体现,
+        // 不再只显示 Xbox 连接状态 (否则插着北通手柄也一直显示"等待 Xbox")。
+        let betop = self.backend.force_trigger_detected();
+        let status = if betop {
+            "已检测到北通70 力反馈扳机"
+        } else if !enabled {
             "左右扳机当前无震动输出"
         } else if self.backend.trigger_rumble_waiting_game() {
             "等待白名单游戏进入前台"
@@ -47,10 +52,6 @@ impl SorahkGui {
         if left_changed || right_changed {
             self.backend.update_trigger_rumble(config);
         }
-
-        ui.add_space(SP_M);
-        // ★力反馈扳机卡片: 紧跟左右扳机配置下方, 与扳机页同风格。
-        self.force_feedback_trigger_card(ui, &th);
 
         if enabled {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
@@ -112,6 +113,18 @@ impl SorahkGui {
                 }
             },
         );
+    }
+
+    /// ★力反馈扳机独立页面: 单独一个导航项, 卡片独占整页。
+    /// 与扳机震动页同源渲染 (同一张卡片), 但不再嵌在扳机页里。
+    pub(super) fn render_force_feedback_page(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme();
+        self.force_feedback_trigger_card(ui, &th);
+        let enabled = self.backend.with_config(|c| c.force_feedback_trigger.enabled);
+        if enabled {
+            // 识别状态会随手柄插拔变化, 开着的时候持续刷新。
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
     }
 
     /// ★力反馈扳机卡片 (北通70 系列): 原生模式 + 音频震动力反馈模式 + 权重混合。

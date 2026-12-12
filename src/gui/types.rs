@@ -22,13 +22,15 @@ pub enum Page {
     AudioHaptics,
     /// ★扳机震动 (Xbox LT/RT 独立曲线 + 音频反馈混合)
     TriggerRumble,
+    /// ★力反馈扳机 (北通70 系列, 原生行程 / 音频驱动)
+    ForceFeedback,
 }
 
 impl Page {
     /// 选项卡从左到右的固定顺序。
     /// ★v24.49: AudioHaptics 放最后 —— 独立可选模式 (非 DFO 玩家也可见)。
     /// ★扳机震动紧随其后, 同样向非 DFO 玩家开放。
-    pub const TABS: &'static [Page] = &[Page::Gamepad, Page::Turbo, Page::Whitelist, Page::Vibration, Page::JobPresets, Page::AudioHaptics, Page::TriggerRumble];
+    pub const TABS: &'static [Page] = &[Page::Gamepad, Page::Turbo, Page::Whitelist, Page::Vibration, Page::JobPresets, Page::AudioHaptics, Page::TriggerRumble, Page::ForceFeedback];
 
     /// 导航文案 (左侧选项卡; 2026-09-08 用户定稿: 除手柄映射外带「修改」后缀)。
     pub fn label(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Page {
             Page::JobPresets => "全职业预设修改",
             Page::AudioHaptics => "音频震动",
             Page::TriggerRumble => "扳机震动修改",
+            Page::ForceFeedback => "力反馈扳机修改",
         }
     }
 
@@ -53,6 +56,7 @@ impl Page {
             Page::JobPresets => "全职业预设",
             Page::AudioHaptics => "音频震动",
             Page::TriggerRumble => "扳机震动",
+            Page::ForceFeedback => "力反馈扳机",
         }
     }
 
@@ -66,6 +70,7 @@ impl Page {
             Page::JobPresets => crate::gui::widgets::Icon::Wand,
             Page::AudioHaptics => crate::gui::widgets::Icon::SoundWave,
             Page::TriggerRumble => crate::gui::widgets::Icon::Wave,
+            Page::ForceFeedback => crate::gui::widgets::Icon::Gamepad,
         }
     }
 
@@ -79,6 +84,7 @@ impl Page {
             Page::JobPresets => "按职业加载震动预设, 滑块修改自动保存到 JobVibration.toml",
             Page::AudioHaptics => "听游戏声音自动震手柄 (免注入, 任何游戏); 独立开关, 不影响连发与 DLL 震动",
             Page::TriggerRumble => "Xbox LT/RT 独立震动曲线; 可叠加音频反馈混合, 让扳机跟着音量节奏震",
+            Page::ForceFeedback => "北通70 力反馈扳机: 原生行程出力 / 音频实时驱动, 仅按下扳机时触发",
         }
     }
 }

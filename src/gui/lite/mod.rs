@@ -65,14 +65,17 @@ pub enum LitePage {
     /// 扳机震动 (Xbox LT/RT 曲线 + 音频反馈混合) — 与主版同一套渲染。
     /// 放最后: 保持前三项判别值不变 (id_salt 用 `page as u8`, 避免截图基线漂移)。
     TriggerRumble,
+    /// 力反馈扳机 (北通70 系列) — 与主版同一套渲染。放最后避免基线漂移。
+    ForceFeedback,
 }
 
 impl LitePage {
-    pub const ALL: [LitePage; 4] = [
+    pub const ALL: [LitePage; 5] = [
         LitePage::Audio,
         LitePage::Whitelist,
         LitePage::Settings,
         LitePage::TriggerRumble,
+        LitePage::ForceFeedback,
     ];
 
     fn tab(self) -> &'static str {
@@ -81,6 +84,7 @@ impl LitePage {
             LitePage::Whitelist => "白名单",
             LitePage::Settings => "设置",
             LitePage::TriggerRumble => "扳机震动",
+            LitePage::ForceFeedback => "力反馈扳机",
         }
     }
 }
@@ -241,6 +245,10 @@ impl SorahkGui {
                         LitePage::TriggerRumble => {
                             // 与主版完全同源: 同一套扳机曲线 + 音频反馈混合渲染。
                             self.render_trigger_rumble_page(ui);
+                        }
+                        LitePage::ForceFeedback => {
+                            // 与主版同源: 力反馈扳机独立卡片。
+                            self.render_force_feedback_page(ui);
                         }
                         LitePage::Whitelist => {
                             self.lite_whitelist_page(ui, &th, st);

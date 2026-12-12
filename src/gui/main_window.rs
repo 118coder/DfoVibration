@@ -1045,6 +1045,14 @@ impl SorahkGui {
                                 ui.add_space(12.0);
                             });
                     }
+                    Page::ForceFeedback => {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                self.render_force_feedback_page(ui);
+                                ui.add_space(12.0);
+                            });
+                    }
                 }
             });
     }

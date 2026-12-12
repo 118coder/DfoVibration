@@ -84,6 +84,11 @@ impl BackendService {
         self.app.force_trigger_detected.load(Relaxed)
     }
 
+    /// 是否识别到任意北通系列手柄 (供扳机震动页显示原生扳机震动状态)
+    pub(crate) fn betop_detected(&self) -> bool {
+        self.app.betop_detected.load(Relaxed)
+    }
+
     // ── 60 槽参数 (滑杆热路径：改 config → 镜像 → 去抖落盘) ─────────────
 
     /// 设置单个震动参数槽 (params.rs 常量定槽位；0-18 具名字段，19-59 advanced)。

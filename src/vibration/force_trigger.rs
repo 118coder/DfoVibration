@@ -9,19 +9,56 @@
 use hidapi::HidApi;
 
 use crate::config::ForceFeedbackTriggerConfig;
-use crate::pad_identity::is_betop_force_trigger;
+use crate::pad_identity::{is_betop, is_betop_force_trigger};
 
 /// 静止阈值: 行程低于该比例视为未按下 (与扳机震动保持一致)。
 const REST_THRESHOLD: f64 = 0.004;
 
-/// 扫描系统 HID 设备, 看是否插着北通70 力反馈扳机。
-/// 尽力而为: 无 HID 支持/枚举失败一律返回 false, 不影响主输出链。
-pub(super) fn betop_force_connected() -> bool {
+/// 一次 HID 扫描得到的北通手柄识别结果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct BetopScan {
+    /// 识别到任意北通手柄 (VID 属于北通)
+    pub any: bool,
+    /// 识别到北通70 力反馈扳机型号 (VID+PID 命中清单)
+    pub force_trigger: bool,
+}
+
+/// 扫描系统 HID 设备, 识别北通手柄。
+/// - `any`: 任意北通系列手柄 (供"扳机震动"页识别, 走原生扳机震动逻辑);
+/// - `force_trigger`: 北通70 力反馈扳机型号 (供"力反馈扳机"页)。
+/// 尽力而为: 无 HID 支持/枚举失败一律返回全 false, 不影响主输出链。
+pub(super) fn scan_betop() -> BetopScan {
     let Ok(api) = HidApi::new() else {
-        return false;
+        return BetopScan::default();
     };
-    api.device_list()
-        .any(|info| is_betop_force_trigger(info.vendor_id(), info.product_id()))
+    let mut result = BetopScan::default();
+    for info in api.device_list() {
+        let vid = info.vendor_id();
+        let pid = info.product_id();
+        if is_betop(vid) {
+            result.any = true;
+            if is_betop_force_trigger(vid, pid) {
+                result.force_trigger = true;
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod detect_tests {
+    use super::*;
+    use crate::pad_identity::{BETOP, BETOP_FORCE_TRIGGER_PIDS};
+
+    #[test]
+    fn scan_classifies_vendor_and_force_model_from_pid_list() {
+        // 用与运行扫描相同的判定, 验证分类逻辑: 力反馈型号必然也是北通系列。
+        for pid in BETOP_FORCE_TRIGGER_PIDS {
+            assert!(is_betop(BETOP));
+            assert!(is_betop_force_trigger(BETOP, pid));
+        }
+        assert!(is_betop(BETOP) && !is_betop_force_trigger(BETOP, 0x5159));
+    }
 }
 
 #[inline]

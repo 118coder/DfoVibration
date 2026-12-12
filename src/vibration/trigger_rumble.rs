@@ -6,7 +6,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 
 use super::direct_xbox::DirectXbox;
 use super::core::{invalidate_xinput_write_cache, send_vibration, send_vibration_force_zero};
-use super::force_trigger::{betop_force_connected, force_levels};
+use super::force_trigger::{force_levels, scan_betop};
 use crate::config::{ForceFeedbackTriggerConfig, TriggerCurve, TriggerMotorConfig, TriggerRumbleMode};
 use crate::state::AppState;
 use crate::ui_api::TriggerConnection;
@@ -125,8 +125,9 @@ pub(super) struct TriggerOutput {
     last_write: Option<Instant>,
     next_scan: Option<Instant>,
     apartment: Option<WinRt>,
-    /// ★力反馈扳机: 北通手柄检测节流 (关闭时完全不扫描)
-    force_detect_at: Option<Instant>,
+    /// ★北通识别: HID 扫描节流 (扳机震动或力反馈任一启用时才扫描)
+    betop_scan_at: Option<Instant>,
+    betop_detected: bool,
     force_detected: bool,
 }
 
@@ -152,28 +153,38 @@ impl TriggerOutput {
         let mix_w = state.trigger_audio_weight_pct.load(Relaxed).min(100);
         let mute_grip = state.trigger_mute_grip_on_press.load(Relaxed);
 
-        // ★力反馈扳机: 仅总开关打开时才做 HID 扫描 (节流 500ms), 关掉零开销。
-        // 识别结果写入运行态, 供 UI 卡片显示"已识别北通70 力反馈扳机"。
+        // ★北通识别: 扳机震动启用 (allowed) 或力反馈总开关打开时才做 HID 扫描
+        // (节流 500ms), 两者都关时零开销。一次扫描同时识别:
+        //   - 任意北通手柄 (any) → 扳机震动页走北通原生扳机震动逻辑;
+        //   - 北通70 力反馈型号 (force_trigger) → 力反馈扳机页。
         let force = *crate::util::read_guard(&state.force_feedback_config);
         let now = Instant::now();
-        if force.enabled {
-            if self.force_detect_at.is_none_or(|end| now >= end) {
-                self.force_detect_at = Some(now + DEVICE_SCAN_INTERVAL);
-                self.force_detected = betop_force_connected();
+        let need_scan = allowed || force.enabled;
+        if need_scan {
+            if self.betop_scan_at.is_none_or(|end| now >= end) {
+                self.betop_scan_at = Some(now + DEVICE_SCAN_INTERVAL);
+                let scan = scan_betop();
+                self.betop_detected = scan.any;
+                self.force_detected = scan.force_trigger;
             }
         } else {
+            self.betop_detected = false;
             self.force_detected = false;
-            self.force_detect_at = None;
+            self.betop_scan_at = None;
         }
         state.force_trigger_detected.store(self.force_detected, Relaxed);
+        state.betop_detected.store(self.betop_detected, Relaxed);
 
         let grip = [left, right];
-        // 力反馈扳机只要总开关开 + 识别到手柄, 就算"允许输出" —— 不必依赖
+        // 力反馈扳机只要总开关开 + 识别到力反馈型号, 就算"允许输出" —— 不必依赖
         // Xbox 扳机震动曲线开关 (它是独立功能, 有自己的原生/音频两路)。
         let force_active = force.enabled && self.force_detected;
+        // 扳机震动: Xbox 曲线开关开 + 白名单通过即允许; 北通手柄由 write_xbox 内部
+        // 通过 betop_detected 纳入候选 (走原生扳机震动行程逻辑)。
         let connection = if allowed || force_active {
             self.write_xbox(
-                grip, configs, audio, mix_on, mix_w, mute_grip, force, force_active, now,
+                grip, configs, audio, mix_on, mix_w, mute_grip, force, force_active,
+                self.betop_detected, now,
             )
         } else {
             self.stop();
@@ -196,6 +207,7 @@ impl TriggerOutput {
         mute_grip: bool,
         force: ForceFeedbackTriggerConfig,
         force_active: bool,
+        betop_detected: bool,
         now: Instant,
     ) -> TriggerConnection {
         if self.direct.is_none() && self.next_direct_scan.is_none_or(|end| now >= end) {
@@ -239,9 +251,10 @@ impl TriggerOutput {
                     if self.pad.as_ref() == Some(&pad) {
                         return Some(pad);
                     }
-                    // ★力反馈扳机: 北通手柄在 XInput 下露出为普通手柄,
-                    // 开启力反馈时一并纳入候选 (原 Xbox 路线仍只认微软 VID)。
-                    if first.is_none() && (is_xbox(&pad) || force_active) {
+                    // ★北通手柄在 XInput 下露出为普通手柄。识别到北通 (扳机震动)
+                    // 或力反馈激活时一并纳入候选, 走原生扳机震动行程逻辑;
+                    // 两条都没开时只认微软 VID (保持旧行为)。
+                    if first.is_none() && (is_xbox(&pad) || betop_detected || force_active) {
                         first = Some(pad);
                     }
                 }

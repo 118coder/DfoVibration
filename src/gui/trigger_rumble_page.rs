@@ -20,11 +20,15 @@ impl SorahkGui {
         let enabled = self.backend.with_config(|c| {
             [c.trigger_rumble.left, c.trigger_rumble.right].into_iter().any(TriggerMotorConfig::has_feedback)
         });
-        // ★北通70 力反馈扳机也走扳机通道: 识别到时在状态栏明确体现,
+        // ★北通手柄走原生扳机震动逻辑: 识别到任意北通系列手柄时在状态栏明确体现,
         // 不再只显示 Xbox 连接状态 (否则插着北通手柄也一直显示"等待 Xbox")。
-        let betop = self.backend.force_trigger_detected();
-        let status = if betop {
-            "已检测到北通70 力反馈扳机"
+        // 若是北通70 力反馈型号, 额外标注。
+        let betop = self.backend.betop_detected();
+        let force_model = self.backend.force_trigger_detected();
+        let status = if force_model {
+            "已检测到北通70 力反馈扳机 · 原生扳机震动可用"
+        } else if betop {
+            "已检测到北通手柄 · 原生扳机震动可用"
         } else if !enabled {
             "左右扳机当前无震动输出"
         } else if self.backend.trigger_rumble_waiting_game() {

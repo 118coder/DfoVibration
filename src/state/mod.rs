@@ -430,6 +430,8 @@ pub struct AppState {
     /// ★力反馈扳机: 配置镜像 + 运行态 (是否识别到北通70 力反馈扳机)
     pub(crate) force_feedback_config: RwLock<crate::config::ForceFeedbackTriggerConfig>,
     pub(crate) force_trigger_detected: AtomicBool,
+    /// ★北通手柄识别 (任意北通系列, 供扳机震动页显示原生扳机震动状态)
+    pub(crate) betop_detected: AtomicBool,
     /// ★音频反馈混合模式运行态 (从 AudioHapticsConfig 镜像, 供输出线程无锁读)
     pub(crate) trigger_audio_mix_enabled: AtomicBool,
     pub(crate) trigger_audio_weight_pct: std::sync::atomic::AtomicU32,
@@ -846,6 +848,7 @@ impl AppState {
             ),
             force_feedback_config: RwLock::new(config.force_feedback_trigger),
             force_trigger_detected: AtomicBool::new(false),
+            betop_detected: AtomicBool::new(false),
             vibration_font_hits: AtomicBool::new(true),
             vibration_connected: AtomicBool::new(false),
             vibration_events_received: std::sync::atomic::AtomicU64::new(0),

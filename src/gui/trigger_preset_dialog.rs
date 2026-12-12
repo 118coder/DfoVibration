@@ -54,11 +54,12 @@ pub(super) fn preset_bar(ui: &mut egui::Ui, th: &Theme, backend: &BackendService
         ui.label(th.hint_text(status));
         ui.add_space(SP_XS);
 
-        // 一行：下拉框（列出 5 槽，点选即切换）+ 保存按钮
+        // 一行：下拉框（列出 5 槽，点选即切换）+ 读取/保存两个明确按钮。
+        // 三种入口并存：下拉快速切换、读取按钮读当前选中槽、保存按钮就地命名。
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_source(id.with("preset_combo"))
                 .selected_text(slot_label(state.slot, &entries[state.slot]))
-                .width(210.0)
+                .width(180.0)
                 .show_ui(ui, |ui| {
                     for (index, entry) in entries.iter().enumerate() {
                         if ui
@@ -73,7 +74,15 @@ pub(super) fn preset_bar(ui: &mut egui::Ui, th: &Theme, backend: &BackendService
                     }
                 });
 
-            if ui.add(th.secondary_button("保存")).clicked() {
+            // 「读取配置」：把下拉当前选中的槽读回（老用户习惯的明确入口）
+            if ui.add(th.secondary_button("读取配置")).clicked() {
+                state.editing = false;
+                state.error = None;
+                action = Some((false, state.slot, entries[state.slot].name.clone()));
+            }
+
+            // 「保存配置」：就地展开命名行（老按钮名，行为不变）
+            if ui.add(th.primary_button("保存配置")).clicked() {
                 state.editing = true;
                 state.name = entries[state.slot].name.clone();
                 state.error = None;

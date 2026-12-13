@@ -26,12 +26,13 @@ use rustfft::{num_complex::Complex, FftPlanner};
 
 use super::c_mode::{self, CFrameInput, N_GROUPS as C_GROUPS};
 use super::d_mode;
+use super::separation::SpectralSplit;
 use super::mapping::{
     self, classify_content, map_value_gamma, smooth_signal, EngineParams, MODE_MUSIC, MODE_QUIET,
     MODE_VOCAL,
 };
 use super::smart::{SmartEnhancer, SmartInput, SmartParams};
-use crate::state::audio_state::AUDIO_ALGO_C;
+use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D};
 
 /// int16 尺度换算: 归一化 RMS × 32768 = xbox6 标定域的 RMS。
 pub const XSCALE: f32 = 32768.0;
@@ -154,11 +155,55 @@ pub struct FrameOut {
     pub c_degraded: bool,
 }
 
+/// 一个采集会话一套工作区。D 不创建 FFT；A/B 不创建 C 的两秒历史。
+struct Spectrum {
+    fft: std::sync::Arc<dyn rustfft::Fft<f32>>,
+    window: Vec<f32>,
+    frame: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+    // bin → (频率, 显示频带, C 对数谱组)。255 表示范围外。
+    bins: Vec<(f32, u8, u8)>,
+}
+
+impl Spectrum {
+    fn new(rate: f32) -> Self {
+        let fft = FftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
+        let edges: [f32; C_GROUPS + 1] = std::array::from_fn(|g| {
+            c_mode::GROUP_LO_HZ
+                * (c_mode::GROUP_HI_HZ / c_mode::GROUP_LO_HZ).powf(g as f32 / C_GROUPS as f32)
+        });
+        let bins = (0..FFT_SIZE / 2).map(|i| {
+            let hz = i as f32 * rate / FFT_SIZE as f32;
+            let group = edges.windows(2).position(|e| hz >= e[0] && hz < e[1]);
+            (hz, band_of_bin(i, rate, FFT_SIZE).map_or(255, |b| b as u8),
+                group.map_or(255, |g| g as u8))
+        }).collect();
+        Self {
+            frame: vec![Complex::default(); FFT_SIZE],
+            scratch: vec![Complex::default(); fft.get_inplace_scratch_len()],
+            window: (0..FFT_SIZE).map(|i| hann(i, FFT_SIZE)).collect(),
+            fft,
+            bins,
+        }
+    }
+
+    /// RMS 保持原来的 f32 累加顺序；FFT 用窗内样本，不再临时复制时域帧或分配 scratch。
+    fn transform(&mut self, raw: &[f32]) -> f32 {
+        let mut sq = 0.0f32;
+        for ((z, &w), &s) in self.frame.iter_mut().zip(&self.window).zip(raw) {
+            sq += s * s;
+            *z = Complex { re: s * w, im: 0.0 };
+        }
+        self.fft.process_with_scratch(&mut self.frame, &mut self.scratch);
+        (sq / FFT_SIZE as f32).sqrt() * XSCALE
+    }
+}
+
 /// 频谱分析器 (单线程使用; 引擎线程独占)。
 pub struct Analyzer {
     rate: f32,
-    fft: std::sync::Arc<dyn rustfft::Fft<f32>>,
-    window: Vec<f32>,
+    spectrum: Option<Spectrum>,
+    separator: Option<Box<SpectralSplit>>,
     buf: VecDeque<f32>,
     /* ── 最新一帧的频带 RMS (int16 尺度) ── */
     bass_rms: f32,
@@ -178,11 +223,10 @@ pub struct Analyzer {
     vib_r: f32,
     /* ── 自动校准 ── */
     calib_active: bool,
-    last_process: u64,
     /* ── ★AI 智能增强 (B 模式; A 模式完全旁路) ── */
     smart: SmartEnhancer,
     /* ── ★C 模式 (B 下一代事件层; mode!=C 时零计算) ── */
-    c_mode: c_mode::CMode,
+    c_mode: Option<Box<c_mode::CMode>>,
     /* ── ★D 模式 (原版 Xbox 独立 RMS 路径; mode!=D 时零计算) ── */
     d_mode: d_mode::DMode,
     /// 上一次 tick 是否为 D；切回 B/C 时清掉 D 的块状态。
@@ -192,20 +236,26 @@ pub struct Analyzer {
     /// 最近一帧左右平衡系数 (finish_tick 传入; C 事件路由用; 默认 1.0)
     pan_l: f32,
     pan_r: f32,
-    /// bin → C 对数谱组 (0..24, 255=组外; 构造期预计算, 采样率相关)
-    bin_group: Vec<u8>,
 }
 
 impl Analyzer {
     pub fn new(rate: f32) -> Self {
-        let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(FFT_SIZE);
-        let window: Vec<f32> = (0..FFT_SIZE).map(|i| hann(i, FFT_SIZE)).collect();
+        Self::for_mode(rate, AUDIO_ALGO_A)
+    }
+
+    pub fn for_mode(rate: f32, mode: u8) -> Self {
+        Self::with_test(rate, mode, false)
+    }
+
+    /// 会话边界确定算法。关闭时不创建分离器，A 即使误传 true 也完全旁路。
+    pub fn with_test(rate: f32, mode: u8, test: bool) -> Self {
+        let spectral = mode != AUDIO_ALGO_D;
         Self {
             rate,
-            fft,
-            window,
-            buf: VecDeque::with_capacity(FFT_SIZE * 4),
+            spectrum: spectral.then(|| Spectrum::new(rate)),
+            separator: (test && matches!(mode, AUDIO_ALGO_B | AUDIO_ALGO_C))
+                .then(|| Box::new(SpectralSplit::new(rate))),
+            buf: VecDeque::with_capacity(if spectral { FFT_SIZE * 4 } else { 0 }),
             bass_rms: 0.0,
             high_rms: 0.0,
             voc_rms: 0.0,
@@ -219,36 +269,74 @@ impl Analyzer {
             vib_l: 0.0,
             vib_r: 0.0,
             calib_active: false,
-            last_process: 0,
             smart: SmartEnhancer::default(),
-            c_mode: c_mode::CMode::new(rate),
-            d_mode: d_mode::DMode::new(rate),
+            c_mode: (mode == AUDIO_ALGO_C).then(|| Box::new(c_mode::CMode::new(rate))),
+            d_mode: d_mode::DMode::with_test(rate, test && mode == AUDIO_ALGO_D),
             d_mode_active: false,
             d_profile: None,
             pan_l: 1.0,
             pan_r: 1.0,
-            bin_group: {
-                // C 模式 24 个对数谱组 (20Hz-16kHz): bin→组 预计算 (构造期一次)
-                let mut bg = vec![255u8; FFT_SIZE / 2];
-                let edges: Vec<f32> = (0..=C_GROUPS)
-                    .map(|g| c_mode::GROUP_LO_HZ
-                        * (c_mode::GROUP_HI_HZ / c_mode::GROUP_LO_HZ).powf(g as f32 / C_GROUPS as f32))
-                    .collect();
-                for bin in 1..FFT_SIZE / 2 {
-                    let freq = bin as f32 * rate / FFT_SIZE as f32;
-                    if freq < edges[0] || freq >= edges[C_GROUPS] {
-                        continue;
-                    }
-                    // 最大 g 使 edges[g] <= freq
-                    let mut g = 0usize;
-                    while g + 1 < C_GROUPS && edges[g + 1] <= freq {
-                        g += 1;
-                    }
-                    bg[bin] = g as u8;
-                }
-                bg
-            },
         }
+    }
+
+    /// 只清采集到的能量，不丢 FFT 计划。断声时校准仍须按原截止时间完成；
+    /// 遇到损坏的包、配置换代则不允许带入旧底噪或部分窗口。
+    pub(super) fn clear_input(&mut self, keep_calibration: bool) {
+        self.buf.clear();
+        self.bass_rms = 0.0;
+        self.high_rms = 0.0;
+        self.voc_rms = 0.0;
+        self.total_rms = 0.0;
+        self.energy_avg = 0.0;
+        self.transient_avg = 0.0;
+        if !keep_calibration || !self.calib_active {
+            self.calib_active = false;
+            self.noise_floor = 0.0;
+        }
+        self.mode = MODE_QUIET;
+        self.bands_smooth.fill(0.0);
+        self.band_peak.fill(0.0);
+        self.vib_l = 0.0;
+        self.vib_r = 0.0;
+        self.smart = SmartEnhancer::default();
+        if let Some(layer) = &mut self.c_mode {
+            layer.reset();
+        }
+        if let Some(split) = &mut self.separator {
+            **split = SpectralSplit::new(self.rate);
+        }
+        self.d_mode.reset();
+        self.d_mode_active = false;
+        self.d_profile = None;
+        self.set_pan(1.0, 1.0);
+    }
+
+    pub(super) fn calibrating(&self) -> bool {
+        self.calib_active
+    }
+
+    /// A/B/C 生产与离线回放共用的声道折叠。调用前已验证整包为有限 PCM。
+    pub fn push_interleaved(&mut self, data: &[f32], channels: usize) -> ((f32, f32), bool) {
+        if channels == 0 || data.len() < channels {
+            return ((1.0, 1.0), false);
+        }
+        let (mut l, mut r) = (0.0f32, 0.0f32);
+        for frame in data.chunks_exact(channels) {
+            let mono = if channels == 2 {
+                (frame[0] + frame[1]) * 0.5
+            } else {
+                frame.iter().copied().sum::<f32>() / channels as f32
+            };
+            self.push(mono);
+            let right = if channels == 1 { frame[0] } else { frame[1] };
+            l += frame[0] * frame[0];
+            r += right * right;
+        }
+        let n = (data.len() / channels) as f32;
+        let l = (l / n).sqrt();
+        let sum = l + (r / n).sqrt();
+        let b = if sum > 1e-6 { l / sum } else { 0.5 };
+        (((2.0 * b).clamp(0.6, 1.4), (2.0 * (1.0 - b)).clamp(0.6, 1.4)), sum > 1e-5)
     }
 
     /// ★C 模式: 传入本 tick 的左右平衡系数 (C 事件级声道路由用; mod.rs finish_tick 调)。
@@ -259,50 +347,51 @@ impl Analyzer {
 
     /// 推入单声道样本 (设备原始采样率)。
     pub fn push(&mut self, s: f32) {
+        // 先腾一个位置再写，防止大包恰好多一个样本就触发容量翻倍。
+        if self.buf.len() == FFT_SIZE * 4 {
+            self.buf.pop_front();
+        }
         self.buf.push_back(s);
-        if self.buf.len() > FFT_SIZE * 4 {
-            let drop = self.buf.len() - FFT_SIZE * 4;
-            for _ in 0..drop {
-                self.buf.pop_front();
-            }
+        if let Some(split) = &mut self.separator {
+            split.push(s);
         }
     }
 
     /// 处理全部可用 hop + 屏蔽层 + 映射 → 当前马达电平。
     pub fn process(&mut self, now_ms: u64, p: &EngineParams) -> FrameOut {
         /* ── 逐 hop 频谱: 更新四个工作频带 RMS + 显示频带 ── */
-        let mut got_frame = false;
         let bass_hi = p.bass_high_hz.clamp(20, 4000) as f32;
         let voc_lo = p.vocal_low_hz.clamp(20, 8000) as f32;
         let voc_hi = (p.vocal_high_hz as f32).clamp(voc_lo + 100.0, 16000.0);
         /* ★C 模式开关 (tick 级; 切模式即停/启 C 特征收集, 状态冷启动重暖机) */
         let c_on = p.algorithm_mode == AUDIO_ALGO_C;
+        let mut split = self.separator.as_mut()
+            .filter(|_| matches!(p.algorithm_mode, AUDIO_ALGO_B | AUDIO_ALGO_C));
+        // 直接调用 new() 的离线/测试入口也能按需切进 C。
+        let mut c = c_on.then(|| self.c_mode.get_or_insert_with(|| Box::new(c_mode::CMode::new(self.rate))));
+        let fft = self.spectrum.get_or_insert_with(|| Spectrum::new(self.rate));
         while self.buf.len() >= FFT_SIZE {
-            let frame: Vec<f32> = self.buf.iter().take(FFT_SIZE).cloned().collect();
-            // 总 RMS: 时域直接算 (不加重叠窗畸变, 与 xbox6 口径一致)
-            let sq: f32 = frame.iter().map(|s| s * s).sum();
-            self.total_rms = (sq / FFT_SIZE as f32).sqrt() * XSCALE;
-            /* ★AI 智能增强: 同频更新近期能量环形窗 (A 模式也记, 切到 B 无需预热) */
+            let raw = &self.buf.make_contiguous()[..FFT_SIZE];
+            self.total_rms = fft.transform(raw);
+            if let Some(split) = split.as_mut() {
+                split.mask.analyze(&raw[HOP / 2..HOP / 2 + HOP]);
+            }
             self.smart.push_frame(self.total_rms);
-
-            let mut cplx: Vec<Complex<f32>> = frame
-                .iter()
-                .enumerate()
-                .map(|(i, s)| Complex { re: s * self.window[i], im: 0.0 })
-                .collect();
-            self.fft.process(&mut cplx);
 
             let half = FFT_SIZE / 2;
             let (mut bass_sq, mut high_sq, mut voc_sq) = (0f32, 0f32, 0f32);
             let mut disp_sq = [0f32; NUM_BANDS];
             /* 谱特征单遍暂存 (栈数组, 每帧复用; C 做 HPSS/REPET 背景分离) */
-            let need_spec = c_on;
             let mut power = [0f32; FFT_SIZE / 2];
+            let mut grp = [0f32; C_GROUPS];
             for bin in 1..half {
-                let freq = bin as f32 * self.rate / FFT_SIZE as f32;
-                let m2 = cplx[bin].norm_sqr();
-                if need_spec {
+                let (freq, band, group) = fft.bins[bin];
+                let m2 = fft.frame[bin].norm_sqr();
+                if c_on {
                     power[bin] = m2;
+                    if group != 255 {
+                        grp[group as usize] += m2;
+                    }
                 }
                 if freq < bass_hi {
                     bass_sq += m2;
@@ -312,30 +401,23 @@ impl Analyzer {
                 if freq >= voc_lo && freq < voc_hi {
                     voc_sq += m2;
                 }
-                if let Some(b) = band_of_bin(bin, self.rate, FFT_SIZE) {
-                    disp_sq[b] += m2;
+                if band != 255 {
+                    disp_sq[band as usize] += m2;
                 }
             }
             self.bass_rms = bass_sq.sqrt() / RMS_NORM * XSCALE;
             self.high_rms = high_sq.sqrt() / RMS_NORM * XSCALE;
             self.voc_rms = voc_sq.sqrt() / RMS_NORM * XSCALE;
-            got_frame = true;
 
             /* ── ★谱特征收集 (mode=C；A/B/D 零开销) ──
              * 复用同一遍 FFT bin 循环的结果: 5 频带 RMS (int16 尺度) + 24 个
              * 对数谱组功率 + 功率谱 (谱平坦度/谐波性)。不重算 FFT。 */
-            if need_spec {
+            if let Some(layer) = c.as_mut() {
                 let mut c_band = [0f32; 5];
                 for (i, &sq) in disp_sq.iter().enumerate() {
                     c_band[i] = sq.sqrt() / RMS_NORM * XSCALE;
                 }
-                let mut grp = [0f32; C_GROUPS];
-                for (bin, &g) in self.bin_group.iter().enumerate() {
-                    if g != 255 {
-                        grp[g as usize] += power[bin];
-                    }
-                }
-                self.c_mode.push_frame(&CFrameInput {
+                layer.push_frame(&CFrameInput {
                     band_rms: c_band,
                     group_power: &grp,
                     power: &power,
@@ -354,9 +436,7 @@ impl Analyzer {
                 self.band_peak[i] = self.bands_smooth[i].max(self.band_peak[i] * 0.93);
             }
 
-            for _ in 0..HOP {
-                self.buf.pop_front();
-            }
+            self.buf.drain(..HOP);
         }
 
         /* ── 屏蔽层 (xbox6 audio_vibration_thread 逐字平移, int16 尺度) ── */
@@ -465,7 +545,24 @@ impl Analyzer {
         /* ── 映射层 (AudioVibration 手感 + xbox6 曲线) ──
          * 双马达分频: 低频带→左马达, 高频带→右马达;
          * 同步模式: 双马达跟同一声源 (total, 或 vocal_only 时跟人声带)。 */
-        let (src_l, src_r) = if eff_dual {
+        // 校准、底噪、智能和 C 事件仍看原始声场；只把分离后的能量交给震动。
+        // 「清晰音效」的中频窗会漏掉带宽很大的敲击，仅在有新瞬态时补回一部分。
+        let (src_l, src_r) = if let Some(split) = split {
+            let r = split.mask.last;
+            // 刚收到的短窗只使用一次。分频时仅补高频路；后面的门槛、增益、
+            // 校准、包络、智能层和输出保护与普通映射共用，绝不直接发设备命令。
+            let hit = split.take_hit() * XSCALE;
+            if eff_dual {
+                (bass * r.low, (self.high_rms * r.detail).max(hit))
+            } else {
+                let s = if eff_vocal_only {
+                    (voc * r.detail).max(0.28 * total * r.impact)
+                } else {
+                    total * r.full
+                };
+                (s.max(hit), s.max(hit))
+            }
+        } else if eff_dual {
             (bass, self.high_rms)
         } else {
             let s = if eff_vocal_only { voc } else { total };
@@ -546,15 +643,13 @@ impl Analyzer {
          * 回退链 (文档 §5): C 层关闭/未暖机/故障/升级 0% 时 out.active=false,
          * tl/tr/attack/release 保持 B 原值 —— 无损回 B, B 核心始终热态。 */
         let mut c_out = c_mode::COut::default();
-        if c_on {
+        if let Some(layer) = c {
             let cp = c_mode::CParams {
                 upgrade_pct: p.c_upgrade,
                 sustain_suppress_pct: p.c_sustain_suppress,
                 bgm_filter: p.c_bgm_filter,
             };
-            let out = self
-                .c_mode
-                .fuse(tl, tr, &smart_out, self.pan_l, self.pan_r, eff_dual, &cp);
+            let out = layer.fuse(tl, tr, &smart_out, self.pan_l, self.pan_r, eff_dual, &cp);
             if out.active {
                 tl = out.target_l;
                 tr = out.target_r;
@@ -574,8 +669,6 @@ impl Analyzer {
         if self.vib_r < dead {
             self.vib_r = 0.0;
         }
-
-        let _ = got_frame; // 帧空缺时沿用上一帧数据 (10~20ms 陈旧度, 攻/放平滑连续)
 
         FrameOut {
             bands: self.bands_smooth,
@@ -763,6 +856,160 @@ mod tests {
             outs.push(an.process(*now, p));
         }
         outs
+    }
+
+    #[test]
+    fn capture_gap_cannot_retrigger_old_energy_or_lose_silent_calibration() {
+        for mode in [AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C] {
+            let mut p = default_params();
+            p.algorithm_mode = mode;
+            let mut an = Analyzer::with_test(48_000.0, mode, true);
+            let input = sine(75.0, 0.6, 0.2, 48_000.0);
+            assert!(run(&mut an, &p, &input, &mut 0).iter().any(|o| o.level_l > 0.1));
+            an.clear_input(true);
+            an.push_interleaved(&[0.0; 64], 2);
+            let out = an.process(250, &p);
+            assert_eq!((out.level_l, out.level_r), (0.0, 0.0));
+            assert_eq!(out.bands, [0.0; NUM_BANDS]);
+            p.calibrate_until_ms = 3400;
+            an.process(400, &p);
+            an.clear_input(true);
+            assert!(an.calibrating());
+            assert_eq!(an.process(3400, &p).calibrated, Some(120));
+            assert!(!an.calibrating());
+        }
+    }
+
+    fn vowel_at(i: usize, rate: f32) -> f32 {
+        let w = (std::f32::consts::TAU * 197.0 / rate) * i as f32;
+        0.22 * w.sin() + 0.12 * (2.0 * w).sin() + 0.18 * (5.0 * w).sin() + 0.065 * (9.0 * w).sin()
+    }
+
+    #[test]
+    fn opt_in_has_no_effect_on_a_and_preserves_a_hit_inside_voicing() {
+        // 连续元音 + 中途 24ms 宽带敲击。针对真正的引擎电平，不能只测分类器分数。
+        let clean: Vec<_> = (0..38_400).map(|i| vowel_at(i, 48_000.0)).collect();
+        let mut mixed = clean.clone();
+        let mut seed = 731u32;
+        for s in &mut mixed[19_200..20_352] {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *s = (*s + 0.64 * (seed as i32 as f32 / i32::MAX as f32)).clamp(-1.0, 1.0);
+        }
+        for mode in [AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D] {
+            let mut p = preset_params(&mapping::presets_for_mode(mode)[0]);
+            p.algorithm_mode = mode;
+            p.smart_enabled = mode != AUDIO_ALGO_A;
+            let render = |samples: &[f32], test| {
+                let mut an = Analyzer::with_test(48_000.0, mode, test);
+                let mut levels = Vec::new();
+                if mode == AUDIO_ALGO_D {
+                    an.process_d_pcm_with_callback(&p, samples, 1, &mut |l, r| {
+                        levels.push(l.max(r))
+                    });
+                } else {
+                    levels.extend(
+                        run(&mut an, &p, samples, &mut 0)
+                            .iter()
+                            .map(|o| o.level_l.max(o.level_r)),
+                    );
+                }
+                levels
+            };
+            let old = render(&clean, false);
+            let new = render(&clean, true);
+            let hit = render(&mixed, true);
+            if mode == AUDIO_ALGO_A {
+                assert_eq!(old, new);
+                assert_eq!(hit, render(&mixed, false));
+                continue;
+            }
+            let sum = |x: &[f32]| x.iter().sum::<f32>();
+            assert!(
+                sum(&old) > 0.1 && sum(&new) < sum(&old) * 0.35,
+                "mode={mode}: old={} new={}",
+                sum(&old),
+                sum(&new)
+            );
+            let i = old.len() / 2;
+            assert!(
+                hit[i..i + 9].iter().copied().fold(0.0, f32::max) > 0.15,
+                "missing hit: {mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_onset_uses_only_complete_slices_and_never_bypasses_controls() {
+        // 2.5ms 远未凑满 1024 点。拆成两包，不能预测未收到的样本，也不能漏边界。
+        let impact: Vec<_> = (0..120).map(|i| if i % 4 < 2 { -0.42 } else { 0.42 }).collect();
+        for mode in [AUDIO_ALGO_B, AUDIO_ALGO_C] {
+            let mut p = preset_params(&mapping::presets_for_mode(mode)[0]);
+            p.algorithm_mode = mode;
+            p.smart_enabled = true;
+            let first = |data: &[f32], test, params: &EngineParams| {
+                let mut an = Analyzer::with_test(48_000.0, mode, test);
+                an.push_interleaved(&data[..119], 1);
+                let partial = an.process(2, params);
+                assert_eq!((partial.level_l, partial.level_r), (0.0, 0.0));
+                an.push_interleaved(&data[119..120], 1);
+                let o = an.process(3, params);
+                (o.level_l, o.level_r)
+            };
+            let no = (0.0, 0.0);
+            assert_eq!(first(&impact, false, &p), no);
+            let vowel: Vec<_> = (0..120).map(|i| vowel_at(i, 48_000.0)).collect();
+            assert_eq!(first(&vowel, true, &p), no);
+            let hit = first(&impact, true, &p);
+            assert!(hit.0 > 0.10 && hit.1 > 0.10);
+            p.calibrate_until_ms = 500;
+            assert_eq!(first(&impact, true, &p), no);
+            p.calibrate_until_ms = 0;
+            p.master = 0;
+            assert_eq!(first(&impact, true, &p), no);
+            p.master = 100;
+            p.dual_motor = true;
+            p.high = 0;
+            assert_eq!(first(&impact, true, &p), no);
+            p.high = 100;
+            let high = first(&impact, true, &p);
+            assert!(high.0 == 0.0 && high.1 > 0.10);
+            let mut an = Analyzer::with_test(48_000.0, mode, true);
+            an.push_interleaved(&impact, 1);
+            an.clear_input(false);
+            assert_eq!(an.process(4, &p).level_r, 0.0);
+        }
+    }
+
+    #[test]
+    fn d_test_uses_resampled_windows_not_packet_boundaries_and_keeps_channels_independent() {
+        let mut p = default_params();
+        p.algorithm_mode = AUDIO_ALGO_D;
+        for rate in [44_100, 48_000, 96_000] {
+            let data: Vec<_> = (0..rate / 4)
+                .flat_map(|i| {
+                    [
+                        vowel_at(i, rate as f32),
+                        if i < rate / 8 { 0.0 } else { 0.43 },
+                    ]
+                })
+                .collect();
+            let render = |packet| {
+                let mut an = Analyzer::with_test(rate as f32, AUDIO_ALGO_D, true);
+                let mut blocks = Vec::new();
+                for part in data.chunks(2 * packet) {
+                    an.process_d_pcm_with_callback(&p, part, 2, &mut |l, r| blocks.push((l, r)));
+                    an.process_d_pcm_with_callback(&p, &[], 2, &mut |_, _| {
+                        panic!("empty packet emitted")
+                    });
+                }
+                blocks
+            };
+            let out = render(rate);
+            assert_eq!(out, render(113));
+            assert_eq!(out.len(), 31);
+            assert!(out[..15].iter().all(|&(_, r)| r == 0.0));
+            assert!(out[16..].iter().any(|&(_, r)| r > 0.1));
+        }
     }
 
     fn last_max(outs: &[FrameOut], from: usize) -> (f32, f32) {

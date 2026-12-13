@@ -215,3 +215,36 @@ fn save_restart_keeps_all_slots_and_latest_active_projection() {
     assert_eq!(loaded.d_profile_revision, 1);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn separation_is_opt_in_and_independent_of_presets_and_other_modes() {
+    use sorahk::state::audio_state::AudioHapState;
+    use std::sync::atomic::Ordering::Relaxed;
+    let state = AudioHapState::default();
+    let mut a: AudioHapticsConfig = toml::from_str("smart_enabled = true").unwrap();
+    for mode in 0..=3 {
+        assert!(!a.separation_test.enabled(mode));
+    }
+    a.separation_test.set(1, true);
+    state.apply_config(&a);
+    assert!(state.separation_test.load(Relaxed));
+    a.switch_mode(2, initialize);
+    state.apply_config(&a);
+    assert!(!state.separation_test.load(Relaxed));
+    a.switch_mode(3, initialize);
+    a.separation_test.set(3, true);
+    a.separation_test.set(0, true);
+    a.separation_test.set(255, true);
+    let mut a: AudioHapticsConfig = toml::from_str(&toml::to_string(&a).unwrap()).unwrap();
+    for (mode, expected) in [(0, false), (1, true), (2, false), (3, true)] {
+        a.switch_mode(mode, initialize);
+        AudioPresetConfig::default().apply_to(&mut a);
+        state.apply_config(&a);
+        assert_eq!(a.separation_test.enabled(mode), expected);
+        assert_eq!(state.separation_test.load(Relaxed), expected);
+    }
+    a.separation_test.set(3, false);
+    assert!(a.separation_test.enabled(1));
+    assert!(!a.separation_test.enabled(3));
+    assert!(!a.separation_test.enabled(255));
+}

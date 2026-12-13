@@ -298,6 +298,11 @@ pub struct CMode {
     rep_fill: Vec<u32>,
     /* 节拍 onset 包络环形 */
     o_ring: Vec<f32>,
+    // 每 100ms 按“最新 → 最早”展开一次；主峰和旁瓣共享同一轮归一化相关。
+    o_recent: Vec<f32>,
+    lag_corr: Vec<f32>,
+    harmonic_bins: [[usize; HARM_PARTIALS]; HARM_F0_N],
+    harmonic_len: usize,
     o_pos: usize,
     o_fill: usize,
     o_len: usize,
@@ -397,6 +402,10 @@ impl CMode {
             rep_pos: vec![0; n_lags],
             rep_fill: vec![0; n_lags],
             o_ring: vec![0.0; o_len],
+            o_recent: vec![0.0; o_len],
+            lag_corr: vec![0.0; n_lags],
+            harmonic_bins: [[0; HARM_PARTIALS]; HARM_F0_N],
+            harmonic_len: 0,
             o_pos: 0,
             o_fill: 0,
             o_len,
@@ -458,11 +467,7 @@ impl CMode {
         self.frame_time_ms = t;
     }
 
-    /// ★BGM 门控强度（0..1）只读接口：给 D 模式复用同一套 HPSS+REPET 背景分离。
-    ///
-    /// D 模式也推 `push_frame` 但**不调 `fuse`**（避免双重处理），只借这个门控值
-    /// 压制自己的背景层。`gate` 由 `music_machine` 在确认 BGM 持续段时升至 1，
-    /// 安静/事件段回落到 0；语义与 C 的 `g_sus = 1 - m_sustain*gate` 一致。
+    /// 只读诊断：C 层持续背景门控强度。D 独立，不复用本层。
     #[inline]
     pub fn bgm_gate(&self) -> f32 {
         self.gate
@@ -526,7 +531,7 @@ impl CMode {
         /* ② 谱平坦度 → 宽带分数（文档 §4.4；bin 限 20Hz-16kHz） */
         let bin_width = self.rate / (2.0 * f.power.len().max(1) as f32);
         let (mut flat_ln, mut flat_p, mut flat_n) = (0f32, 0f32, 0usize);
-        let mut p_total = 0f32;
+        let (mut p_total, mut cen_num) = (0f32, 0f32);
         for (k, &p) in f.power.iter().enumerate().skip(1) {
             let freq = k as f32 * bin_width;
             if freq < GROUP_LO_HZ || freq >= GROUP_HI_HZ {
@@ -536,6 +541,7 @@ impl CMode {
             flat_p += p;
             flat_n += 1;
             p_total += p;
+            cen_num += freq * p;
         }
         if flat_n > 0 && flat_p > 1e-9 {
             let sf = (flat_ln / flat_n as f32).exp() / (flat_p / flat_n as f32 + 1e-9);
@@ -549,8 +555,9 @@ impl CMode {
             .clamp(0.0, 1.0);
 
         /* ③ HPSS 因果中值掩膜（文档 §3.4.3.1：时间中值=过去 9 帧，频率中值=当前帧 ±3 组） */
+        let row = self.hpss_pos * N_GROUPS;
         for (g, &p) in f.group_power.iter().enumerate() {
-            self.hpss_ring[self.hpss_pos * N_GROUPS + g] = (1.0 + p * 1e6).ln();
+            self.hpss_ring[row + g] = (1.0 + p * 1e6).ln();
         }
         self.hpss_pos = (self.hpss_pos + 1) % HPSS_TIME_FRAMES;
         self.hpss_fill = (self.hpss_fill + 1).min(HPSS_TIME_FRAMES);
@@ -569,11 +576,8 @@ impl CMode {
             };
             let lo = g.saturating_sub(HPSS_FREQ_WIN / 2);
             let hi = (g + HPSS_FREQ_WIN / 2).min(N_GROUPS - 1);
-            let mut n = 0usize;
-            for gg in lo..=hi {
-                self.med_f[n] = (1.0 + f.group_power[gg] * 1e6).ln();
-                n += 1;
-            }
+            let n = hi - lo + 1;
+            self.med_f[..n].copy_from_slice(&self.hpss_ring[row + lo..=row + hi]);
             let p_f = median_small(&mut self.med_f[..n]);
             let h_num = h_t.max(0.0).powf(HPSS_MASK_POWER);
             let p_num = p_f.max(0.0).powf(HPSS_MASK_POWER);
@@ -643,23 +647,25 @@ impl CMode {
         let mut h_best = 0f32;
         if p_total > 1e-9 {
             let half = f.power.len();
-            for fi in 0..HARM_F0_N {
-                let f0 =
-                    HARM_F0_MIN * (HARM_F0_MAX / HARM_F0_MIN).powf(fi as f32 / (HARM_F0_N - 1) as f32);
+            // F0 候选和频点仅取决于本会话的采样率、谱长。不改原有求峰/累加顺序。
+            if self.harmonic_len != half {
+                self.harmonic_len = half;
+                for (fi, bins) in self.harmonic_bins.iter_mut().enumerate() {
+                    let f0 = HARM_F0_MIN * (HARM_F0_MAX / HARM_F0_MIN)
+                        .powf(fi as f32 / (HARM_F0_N - 1) as f32);
+                    for (i, bin) in bins.iter_mut().enumerate() {
+                        let target = (i + 1) as f32 * f0;
+                        *bin = if target >= GROUP_HI_HZ { 0 } else { (target / bin_width).round() as usize };
+                    }
+                }
+            }
+            for bins in &self.harmonic_bins {
                 let mut harm = 0f32;
-                for m in 1..=HARM_PARTIALS {
-                    let target = m as f32 * f0;
-                    if target >= GROUP_HI_HZ {
-                        break;
-                    }
-                    let b = (target / bin_width).round() as usize;
-                    if b == 0 || b >= half {
-                        continue;
-                    }
-                    let lo = b.saturating_sub(1);
+                for (i, &b) in bins.iter().enumerate() {
+                    if b == 0 || b >= half { continue; }
                     let hi = (b + 1).min(half - 1);
-                    let peak = f.power[lo].max(f.power[b]).max(f.power[hi]);
-                    harm += peak / (m as f32).sqrt();
+                    let peak = f.power[b - 1].max(f.power[b]).max(f.power[hi]);
+                    harm += peak / ((i + 1) as f32).sqrt();
                 }
                 h_best = h_best.max(harm);
             }
@@ -676,13 +682,6 @@ impl CMode {
         self.o_ring[self.o_pos] = o;
         self.o_pos = (self.o_pos + 1) % self.o_len;
         self.o_fill = (self.o_fill + 1).min(self.o_len);
-        let mut cen_num = 0f32;
-        for (k, &p) in f.power.iter().enumerate().skip(1) {
-            let freq = k as f32 * bin_width;
-            if freq >= GROUP_LO_HZ && freq < GROUP_HI_HZ {
-                cen_num += freq * p;
-            }
-        }
         let cen = if p_total > 1e-9 { cen_num / p_total } else { self.last_centroid };
         self.last_centroid = cen;
         self.centroid_ring[self.cen_pos] = cen;
@@ -922,57 +921,37 @@ impl CMode {
         /* 节拍：低频 onset 包络归一化自相关（文档 §3.4.3.4） */
         if self.o_fill >= self.lag_min + 8 {
             let n = self.o_fill;
-            // back=0 表示最新一帧
-            let val = |ring: &[f32], pos: usize, cap: usize, back: usize| -> f32 {
-                ring[(pos + cap - 1 - back) % cap]
-            };
-            let mut sum2 = 0f32;
-            for i in 0..n {
-                let v = val(&self.o_ring, self.o_pos, self.o_len, i);
-                sum2 += v * v;
+            // 环形取模移到外层；按原序点积，避免重新计算所有旁瓣。只读取已填满的 lag。
+            let recent = &mut self.o_recent[..n];
+            for (i, v) in recent.iter_mut().enumerate() {
+                *v = self.o_ring[(self.o_pos + self.o_len - 1 - i) % self.o_len];
             }
-            let _ = sum2; // 归一化分母按每 lag 的重叠段独立计算（无偏）
+            let count = self.n_lags.min(n - self.lag_min);
+            let corr = &mut self.lag_corr[..count];
             let mut best_a = 0f32;
             let mut best_lag = -1i32;
-            for li in 0..self.n_lags {
+            for (li, value) in corr.iter_mut().enumerate() {
                 let lag = self.lag_min + li;
-                if lag >= n {
-                    break;
-                }
                 let (mut num, mut da, mut db) = (0f32, 0f32, 0f32);
-                for i in lag..n {
-                    let a = val(&self.o_ring, self.o_pos, self.o_len, i);
-                    let b = val(&self.o_ring, self.o_pos, self.o_len, i - lag);
+                for (&a, &b) in recent[lag..].iter().zip(recent.iter()) {
                     num += a * b;
                     da += a * a;
                     db += b * b;
                 }
-                let a = num / (da.sqrt() * db.sqrt() + 1e-9);
-                if a > best_a {
-                    best_a = a;
+                *value = num / (da.sqrt() * db.sqrt() + 1e-9);
+                if *value > best_a {
+                    best_a = *value;
                     best_lag = lag as i32;
                 }
             }
-            /* 旁瓣比：排除主峰 ±12% 邻域后的最大相关（抗宽带误锁） */
             let mut side = 0f32;
             if best_lag > 0 {
-                let lo = ((best_lag as f32) * 0.88) as usize;
-                let hi = ((best_lag as f32) * 1.12) as usize;
-                for li in 0..self.n_lags {
-                    let lag = self.lag_min + li;
-                    if lag >= n || (lag >= lo && lag <= hi) {
-                        continue;
+                let lo = (best_lag as f32 * 0.88) as usize;
+                let hi = (best_lag as f32 * 1.12) as usize;
+                for (li, &a) in corr.iter().enumerate() {
+                    if !(lo..=hi).contains(&(self.lag_min + li)) {
+                        side = side.max(a);
                     }
-                    let (mut num, mut da, mut db) = (0f32, 0f32, 0f32);
-                    for i in lag..n {
-                        let a = val(&self.o_ring, self.o_pos, self.o_len, i);
-                        let b = val(&self.o_ring, self.o_pos, self.o_len, i - lag);
-                        num += a * b;
-                        da += a * a;
-                        db += b * b;
-                    }
-                    let a = num / (da.sqrt() * db.sqrt() + 1e-9);
-                    side = side.max(a);
                 }
             }
             let side_ratio = if best_a > 1e-6 { (side / best_a).clamp(0.0, 1.0) } else { 0.0 };

@@ -23,7 +23,7 @@ use crate::gui::theme::{SP_L, SP_M, SP_S, SP_XS, Theme};
 use crate::gui::widgets;
 use crate::state::audio_state::AudioTelemetry;
 
-use super::{Density, LitePage, LiteState, effective_whitelist, file_name};
+use super::{Density, LitePage, LiteState, effective_whitelist_count, file_name};
 
 impl SorahkGui {
     pub(super) fn lite_audio_page(
@@ -36,7 +36,7 @@ impl SorahkGui {
         st: &mut LiteState,
     ) {
         let enabled = audio.enabled;
-        let calib = self.backend.snapshot().audio.calib_result;
+        let calib = self.backend.audio_calibration_result();
 
         // ── 门槛开关（本页唯一的新概念）──
         density_bar(ui, th, st);
@@ -49,7 +49,7 @@ impl SorahkGui {
         self.scope_row(ui, th, audio, tele, st);
 
         // ② A / B / C 智能模式（完整保留）
-        if self.audio_smart_card(ui, th, audio, tele, enabled) {
+        if self.audio_smart_card(ui, th, audio, tele, enabled && status == crate::state::audio_state::AUDIO_STATUS_RUNNING) {
             ui.ctx().request_repaint();
             return; // 下一帧使用恢复后的模式参数，不让旧快照继续参与交互。
         }
@@ -121,7 +121,7 @@ impl SorahkGui {
         let entries = if audio.whitelist_source.eq_ignore_ascii_case("custom") {
             audio.whitelist_processes.len()
         } else {
-            effective_whitelist(self).0.len()
+            effective_whitelist_count(self)
         };
         let filtering = audio.whitelist_enabled;
         let fg = tele

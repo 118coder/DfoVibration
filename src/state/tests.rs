@@ -1125,6 +1125,25 @@
     }
 
     #[test]
+    fn active_chords_keep_storage_but_never_keep_released_keys() {
+        let state = AppState::new(AppConfig::default()).unwrap();
+        let initial = state.active_combo_triggers.capacity();
+        assert!(initial >= 4);
+        let combo = InputDevice::KeyCombo(vec![0x41, 0x5A]);
+        state.note_key_down(0x41);
+        for _ in 0..512 {
+            state.note_key_down(0x5A);
+            state.add_active_combo(combo.clone(), SmallVec::new());
+            assert!(state.cleanup_released_combos().is_empty());
+            state.note_key_up(0x5A);
+            assert_eq!(state.cleanup_released_combos().as_slice(), std::slice::from_ref(&combo));
+            assert!(!state.is_combo_active(&combo));
+            assert_eq!(state.active_combo_triggers.capacity(), initial);
+        }
+        state.note_key_up(0x41);
+    }
+
+    #[test]
     fn test_key_combo_mapping_creation() {
         let mut config = AppConfig::default();
         config.mappings = vec![
@@ -1208,18 +1227,18 @@
         assert_eq!(state.pressed_keys.len(), 0);
 
         // Simulate key press tracking (would be done by handle_key_event)
-        let _ = state.pressed_keys.insert_sync(0x11); // CTRL
-        let _ = state.pressed_keys.insert_sync(0x41); // A
+        assert!(state.note_key_down(0x11)); // CTRL
+        assert!(state.note_key_down(0x41)); // A
 
         assert_eq!(state.pressed_keys.len(), 2);
-        assert!(state.pressed_keys.contains_sync(&0x11));
-        assert!(state.pressed_keys.contains_sync(&0x41));
+        assert!(state.pressed_keys.contains(0x11));
+        assert!(state.pressed_keys.contains(0x41));
 
         // Release keys
-        let _ = state.pressed_keys.remove_sync(&0x41);
+        state.note_key_up(0x41);
 
         assert_eq!(state.pressed_keys.len(), 1);
-        assert!(state.pressed_keys.contains_sync(&0x11));
+        assert!(state.pressed_keys.contains(0x11));
     }
 
     #[test]
@@ -1762,7 +1781,7 @@ fn test_keyup_block_pairs_with_keydown_block() {
     let blocked_down = state.handle_key_event(R213_WM_KEYDOWN, R213_VK_M);
     assert!(!blocked_down, "暂停期按下必须透传 (游戏侧已收到按下)");
     assert!(
-        !state.hook_blocked_down.contains_sync(&R213_VK_M),
+        !state.hook_blocked_down.contains(R213_VK_M),
         "透传按下不得登记配对集"
     );
     state.set_paused(false);
@@ -1772,7 +1791,7 @@ fn test_keyup_block_pairs_with_keydown_block() {
         "★核心: 按下透传过的抬起不得拦截 (旧实现拦截 → OS 键悬空 → MMMMM 连发)"
     );
     assert!(
-        !state.hook_blocked_down.contains_sync(&R213_VK_M),
+        !state.hook_blocked_down.contains(R213_VK_M),
         "抬起后登记必须清除"
     );
 
@@ -1780,13 +1799,13 @@ fn test_keyup_block_pairs_with_keydown_block() {
     let blocked_down2 = state.handle_key_event(R213_WM_KEYDOWN, R213_VK_M);
     assert!(blocked_down2, "映射键按下应拦截 (pool 已装)");
     assert!(
-        state.hook_blocked_down.contains_sync(&R213_VK_M),
+        state.hook_blocked_down.contains(R213_VK_M),
         "拦截按下应登记配对集"
     );
     let blocked_up2 = state.handle_key_event(R213_WM_KEYUP, R213_VK_M);
     assert!(blocked_up2, "拦截过的按下, 抬起必须同步拦截");
     assert!(
-        !state.hook_blocked_down.contains_sync(&R213_VK_M),
+        !state.hook_blocked_down.contains(R213_VK_M),
         "抬起后登记清除"
     );
 
@@ -1799,7 +1818,7 @@ fn test_keyup_block_pairs_with_keydown_block() {
     let blocked_repeat = state.handle_key_event(R213_WM_KEYDOWN, R213_VK_M);
     assert!(blocked_repeat, "按住期重复按下: 恢复后走正常拦截路径 (旧行为)");
     assert!(
-        !state.hook_blocked_down.contains_sync(&R213_VK_M),
+        !state.hook_blocked_down.contains(R213_VK_M),
         "重复 keydown 不得改写登记 (原始按下是透传的)"
     );
     let blocked_up3 = state.handle_key_event(R213_WM_KEYUP, R213_VK_M);

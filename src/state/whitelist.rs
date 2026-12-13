@@ -33,7 +33,7 @@ pub struct ForegroundProbe {
 pub(crate) struct ForegroundCache {
     /// 缓存对应的前台窗口句柄 (0 = 当时没有前台窗口)
     pub(crate) hwnd: isize,
-    pub(crate) probe: Option<ForegroundProbe>,
+    pub(crate) probe: Option<Arc<ForegroundProbe>>,
     /// 上次真正探测的时刻 (2s 兜底用)
     pub(crate) at: Instant,
 }
@@ -222,7 +222,7 @@ impl AppState {
     }
 
     /// 前台窗口句柄 (GetForegroundWindow 是微秒级廉价调用, 用来判断"要不要重新探测")。
-    fn foreground_hwnd() -> isize {
+    pub(crate) fn foreground_hwnd() -> isize {
         unsafe { GetForegroundWindow().0 as isize }
     }
 
@@ -235,6 +235,11 @@ impl AppState {
     /// - 同一窗口内有 2s 兜底 (窗口标题/权限变化时兜一下);
     /// - 两份白名单读同一份缓存, 结论必然一致。
     pub(crate) fn foreground_probe_cached(&self) -> Option<ForegroundProbe> {
+        self.shared_foreground_probe().as_deref().cloned()
+    }
+
+    // 按键路径只读，共享路径/名称/备注字符串；需要独占文本的低频调用仍走上层接口。
+    fn shared_foreground_probe(&self) -> Option<Arc<ForegroundProbe>> {
         const BACKSTOP: Duration = Duration::from_secs(2);
         let hwnd = Self::foreground_hwnd();
         {
@@ -243,7 +248,9 @@ impl AppState {
                 return cache.probe.clone();
             }
         }
-        let probe = Self::foreground_probe();
+        let probe = Self::foreground_probe().map(Arc::new);
+        // 探测期间前台发生切换时，不能把后一个进程缓存到前一个窗口的键下。
+        if Self::foreground_hwnd() != hwnd { return probe; }
         *util::write_guard(&self.cached_process_info) = ForegroundCache {
             hwnd,
             probe: probe.clone(),
@@ -268,19 +275,19 @@ impl AppState {
         }
 
         /* ★R2.12 (优化 8): 走缓存, 不再每次注入都开进程查系统 */
-        let Some(info) = self.foreground_probe_cached() else {
+        let Some(info) = self.shared_foreground_probe() else {
             // 拿不到前台窗口 (桌面切换/锁屏瞬间): 放行, 不要把用户按键吞掉
             return true;
         };
         // 先按完整路径比, 拿不到路径 (高权限/受保护进程) 退回文件名比 —— 与音频侧同口径
-        let target = info.path.clone().or_else(|| info.name.clone());
+        let target = info.path.as_deref().or(info.name.as_deref());
         let Some(path) = target else {
             return true;
         };
         let simple = self.whitelist_simple_mode.load(Ordering::Relaxed);
         whitelist
             .iter()
-            .any(|p| Self::whitelist_entry_matches_in(simple, p, Some(&path)))
+            .any(|p| Self::whitelist_entry_matches_in(simple, p, Some(path)))
     }
 
     /// ★扳机震动白名单门控: 沿用音频白名单 (若开启), 否则用全局进程白名单。

@@ -114,18 +114,6 @@ impl AppState {
         }
     }
 
-    /// Check if a key is a modifier key
-    #[inline]
-    pub(super) fn is_modifier_key(&self, vk: u32) -> bool {
-        matches!(
-            vk,
-            0x10 | 0xA0 | 0xA1 |  // SHIFT, LSHIFT, RSHIFT
-            0x11 | 0xA2 | 0xA3 |  // CTRL, LCTRL, RCTRL
-            0x12 | 0xA4 | 0xA5 |  // ALT, LALT, RALT
-            0x5B | 0x5C // LWIN, RWIN
-        )
-    }
-
     /// Check if a key is part of any active combo (should be blocked)
     /// Returns true if the key should be intercepted
     #[inline]
@@ -228,18 +216,13 @@ impl AppState {
     /// Remove combos that no longer have all their keys pressed
     /// Returns vec of combos that were removed
     pub(super) fn cleanup_released_combos(&self) -> SmallVec<[InputDevice; 4]> {
-        let mut pressed: SmallVec<[u32; 16]> = SmallVec::new();
-        self.pressed_keys.iter_sync(|&k| {
-            pressed.push(k);
-            true
-        });
-
+        // 复用按下位图，不为每个抬起沿重扫所有按键；超出位图的历史 VK 仍查集合。
+        let bits = self.pressed_keys.snapshot();
         let mut to_remove: SmallVec<[InputDevice; 4]> = SmallVec::new();
 
         self.active_combo_triggers.iter_sync(|combo_device, _| {
             if let InputDevice::KeyCombo(keys) = combo_device {
-                // Fast linear scan — optimal for small N
-                if !keys.iter().all(|&k| pressed.contains(&k)) {
+                if !self.pressed_keys.contains_all(&bits, keys) {
                     to_remove.push(combo_device.clone());
                 }
             }
@@ -277,7 +260,7 @@ impl AppState {
 
         // Otherwise, check for single key mapping
         let device = InputDevice::Keyboard(vk_code);
-        if self.get_input_mapping(&device).is_some() {
+        if self.input_mappings.contains_sync(&device) {
             Some(device)
         } else {
             None

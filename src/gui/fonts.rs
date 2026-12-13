@@ -6,8 +6,7 @@
 //!
 //! ★R2.16 两条硬约束 (改动前请先读完):
 //!
-//! 1. **每个语言只加载 1 份 CJK 字体**。字体文件是整份读进内存的 (微软雅黑 18.8 MiB),
-//!    而 egui 只在"前面的字体没有这个字"时才回退 —— 同时加载黑体/宋体纯属白占几十 MB。
+//! 1. 每个槽位只取首个可用字体，用静态借用，不让 egui 为每个上下文克隆整份字库。
 //! 2. **但必须有候选链**。用户的 Windows 不一定装了同名同路径的字体 (实测中文系统的
 //!    `BIZ-UDGothicR.ttc` 就不存在), 主字体缺失时要能自动落到同族的另一个字体上。
 //!    两者不矛盾: 候选链是"第一个命中就停", 正常机器上仍然只加载 1 份。
@@ -24,45 +23,51 @@ struct FontConfig {
     candidates: &'static [&'static str],
 }
 
-/// ★R2.16 内存: 读字体文件并泄漏成 `&'static [u8]`, **按路径全进程只做一次**。
-///
-/// 为什么必须这么做 —— epaint 对 `FontData` 的处理分两条路
-/// (`epaint-0.33.3/src/text/fonts.rs:200-212`):
-///   * `Cow::Borrowed` → `FontRef::try_from_slice_and_index` → **借用, 零拷贝**
-///   * `Cow::Owned`    → `FontVec::try_from_vec_and_index(bytes.clone())` → **整份再拷一次**
-///
-/// 旧代码用 `FontData::from_owned(std::fs::read(..))` 走的是第二条, 于是同一份字体
-/// 在内存里躺两份 (简体中文默认 7 个字体文件 77 MiB → 实占 155 MiB)。
-/// 改成 `from_static` 后只留一份。
-///
-/// 泄漏在这里是**等价于静态数据**的: 字体一旦装上就要活到进程退出,
-/// 与 `include_bytes!` 的生命周期完全一致。
-///
-/// **为什么要缓存**: 设置页切语言会重新调 `load_fonts`。若每次都 `Box::leak`
-/// 一份新数据, 每切一次语言就漏 ~50 MiB。按路径去重后, 同一字体文件全进程
-/// 只读盘一次、只泄漏一次, 切回已加载过的语言是零成本。
+/// Windows 系统字体按需调页。只允许本文件固定的系统候选，绝不把用户给出的可写文件映射为静态切片。
+/// 字体的只读句柄保留到进程退出，允许系统以替换文件的方式升级，但不共享写入。
+#[cfg(windows)]
+fn map_system_font(path: &'static str) -> Option<&'static [u8]> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
+    const SHARE_READ_DELETE: u32 = 0x0001 | 0x0004;
+    if Path::new(path).parent() != Some(Path::new(r"C:\Windows\Fonts")) {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_DELETE)
+        .open(path).ok()?;
+    // SAFETY: 固定的系统字库，不接受配置路径。共享模式排除已存在/后续的写句柄；
+    // 同一静态对象同时持有文件和只读视图。改名/按路径替换并不会改动已经打开的文件。
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    if !font_is_parsable(&map) {
+        return None;
+    }
+    let entry: &'static (std::fs::File, memmap2::Mmap) = Box::leak(Box::new((file, map)));
+    Some(&entry.1[..])
+}
+
+/// epaint 的 FontData::from_static 借用即可，from_owned 则会再复制一份。
+/// 可达的键限于下面固定的候选链；同路径只锁定一次，切语言和重开窗口都复用。
 fn read_font_static(path: &'static str) -> Option<&'static [u8]> {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<&'static str, Option<&'static [u8]>>>,
     > = std::sync::OnceLock::new();
-
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    let mut map = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    if let Some(hit) = map.get(path) {
-        return *hit;
-    }
-
-    let loaded: Option<&'static [u8]> = match std::fs::read(path) {
-        Ok(bytes) => {
-            let leaked: &'static mut [u8] = Box::leak(bytes.into_boxed_slice());
-            let shared: &'static [u8] = leaked; // &mut → & 的隐式收窄
-            Some(shared)
+    let mut fonts = cache.lock().unwrap_or_else(|p| p.into_inner());
+    *fonts.entry(path).or_insert_with(|| {
+        #[cfg(windows)]
+        if let Some(mapped) = map_system_font(path) {
+            return Some(mapped);
         }
-        Err(_) => None,
-    };
-    map.insert(path, loaded);
-    loaded
+        // 文件正在更新、映射失败或不支持映射时沿用原来的读盘方式。坏文件不进静态区。
+        let bytes = std::fs::read(path).ok()?;
+        if !font_is_parsable(&bytes) {
+            crate::util::crash_log("FONTS", &format!("字体损坏或格式不支持，已跳过: {path}"));
+            return None;
+        }
+        Some(Box::leak(bytes.into_boxed_slice()))
+    })
 }
 
 /// ★R2.16 健壮性: 用 ab_glyph 预检字体字节 —— 与 epaint 内部用的是**同一个解析器**。
@@ -83,14 +88,6 @@ fn first_available(cfg: &FontConfig) -> Option<(&'static str, &'static [u8])> {
         let Some(bytes) = read_font_static(path) else {
             continue; // 文件不存在 —— 正常情况, 静默走下一项
         };
-        if !font_is_parsable(bytes) {
-            // 文件在但解析不了: 这会让 epaint panic, 必须记一笔并跳过
-            crate::util::crash_log(
-                "FONTS",
-                &format!("字体文件损坏/格式不支持, 已跳过: {path}"),
-            );
-            continue;
-        }
         return Some((path, bytes));
     }
     None
@@ -180,13 +177,10 @@ pub fn load_fonts(ctx: &egui::Context, language: Language) {
 
     for (name, path) in emoji_fonts {
         // 这两个是**纯装饰**兜底 (🎮🌸✨ 之类): 缺失只影响图标显示, 不影响可读性,
-        // 所以静默跳过, 不写崩溃日志。
+        // 缺失时静默跳过。
         let Some(bytes) = read_font_static(path) else {
             continue;
         };
-        if !font_is_parsable(bytes) {
-            continue;
-        }
         fonts.font_data.insert(
             name.to_string(),
             Arc::new(egui::FontData::from_static(bytes)),
@@ -226,10 +220,6 @@ pub fn load_fonts(ctx: &egui::Context, language: Language) {
         let Some(bytes) = read_font_static(path) else {
             continue;
         };
-        if !font_is_parsable(bytes) {
-            crate::util::crash_log("FONTS", &format!("粗体字体损坏, 已跳过: {path}"));
-            continue;
-        }
         fonts
             .font_data
             .insert(name.to_string(), Arc::new(egui::FontData::from_static(bytes)));
@@ -348,5 +338,27 @@ fn get_font_configs_for_language(language: Language) -> Vec<FontConfig> {
                 ],
             },
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bad_fonts_are_rejected_and_language_changes_reuse_the_same_storage() {
+        assert!(!font_is_parsable(&[]));
+        assert!(!font_is_parsable(&[0; 256]));
+        #[cfg(windows)]
+        assert!(map_system_font("E:/user/fonts/test.ttf").is_none());
+        for lang in [Language::SimplifiedChinese, Language::TraditionalChinese,
+            Language::Japanese, Language::English] {
+            for cfg in get_font_configs_for_language(lang) {
+                if let Some((path, first)) = first_available(&cfg) {
+                    assert!(font_is_parsable(first));
+                    assert!(std::ptr::eq(first, read_font_static(path).unwrap()));
+                }
+            }
+        }
     }
 }

@@ -39,7 +39,7 @@ impl SorahkGui {
                     c.switch_key.clone(),
                 )
             });
-        let vib_on = self.backend.snapshot().vibration.enabled;
+        let vib_on = self.backend.vibration_enabled();
         // 提前取值, 闭包内 &mut self 与 translations 借用不冲突
         let status_paused = self.translations.paused_status().to_owned();
         let status_running = self.translations.running_status().to_owned();

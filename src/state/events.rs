@@ -9,7 +9,7 @@ impl AppState {
     pub fn handle_key_event(&self, message: u32, vk_code: u32) -> bool {
         let mut should_block = false;
 
-        /* ★R2.13 按下沿判定: 先查后插 —— 该键是否刚刚新按下 (区别于按住期
+        /* ★R2.13 按下沿判定: 看集合插入结果 —— 该键是否刚刚新按下 (区别于按住期
          * 自动重复)。切换键 toggle 只在新按下沿触发, 修复"按住切换键 =
          * 暂停 30 次/秒狂翻转"; 拦截配对登记也只在新按下沿发生 ——
          * 按住期的重复 keydown 即使被拦截也绝不改写登记状态
@@ -37,7 +37,7 @@ impl AppState {
                  * 抬起时同步拦截 (保持吞键配对, OS 键状态不悬空)。 */
                 if fresh_down {
                     self.handle_switch_key_toggle();
-                    let _ = self.hook_blocked_down.insert_sync(vk_code);
+                    self.hook_blocked_down.insert(vk_code);
                 }
                 return true;
             }
@@ -49,7 +49,7 @@ impl AppState {
             {
                 let mut all_pressed = true;
                 for k in keys.iter() {
-                    if !self.pressed_keys.contains_sync(k) {
+                    if !self.pressed_keys.contains(*k) {
                         all_pressed = false;
                         break;
                     }
@@ -60,7 +60,7 @@ impl AppState {
                      * keydown 恒满足 all_pressed, 旧实现会每 33ms toggle 一次) */
                     if fresh_down {
                         self.handle_switch_key_toggle();
-                        let _ = self.hook_blocked_down.insert_sync(vk_code);
+                        self.hook_blocked_down.insert(vk_code);
                     }
                     return true;
                 }
@@ -76,7 +76,7 @@ impl AppState {
          * (hook_blocked_down), 不再由 gated 时刻决定。先取走登记 (无论走哪条
          * 分支都必须移除 —— 残留记录会让下一次透传按下的抬起被误拦)。 */
         let was_blocked_down = if is_up {
-            self.hook_blocked_down.remove_sync(&vk_code).is_some()
+            self.hook_blocked_down.remove(vk_code)
         } else {
             false
         };
@@ -98,7 +98,7 @@ impl AppState {
                         // Block repeat events for modifiers and turbo-enabled combo main keys
                         // ★R2.13: 仅新按下沿登记配对集 (重复 keydown 不改写登记)
                         if fresh_down {
-                            let _ = self.hook_blocked_down.insert_sync(vk_code);
+                            self.hook_blocked_down.insert(vk_code);
                         }
                         return true;
                     }
@@ -113,7 +113,7 @@ impl AppState {
                 }
                 .or_else(|| {
                     let device = InputDevice::Keyboard(vk_code);
-                    if self.get_input_mapping(&device).is_some() {
+                    if self.input_mappings.contains_sync(&device) {
                         Some(device)
                     } else {
                         None
@@ -121,14 +121,15 @@ impl AppState {
                 });
 
                 if let Some(device) = matched_device {
-                    let already_active = self.is_combo_active(&device);
+                    let already_active = matches!(device, InputDevice::KeyCombo(_))
+                        && self.is_combo_active(&device);
 
                     if already_active {
                         let allow_repeat = !self.is_turbo_enabled(&device);
 
                         if !allow_repeat {
                             if fresh_down {
-                                let _ = self.hook_blocked_down.insert_sync(vk_code);
+                                self.hook_blocked_down.insert(vk_code);
                             }
                             return true;
                         }
@@ -139,25 +140,14 @@ impl AppState {
                      * 这里只做纯内存去重, 真正的 SendInput 由 worker 在注入
                      * 目标键之前执行; 同一 worker 内的两条事件保证顺序。 */
                     let combo_modifiers = if let InputDevice::KeyCombo(_) = &device {
-                        let mut modifiers: SmallVec<[u32; 8]> = SmallVec::new();
-                        self.pressed_keys.iter_sync(|key| {
-                            if *key != vk_code && self.is_modifier_key(*key) {
-                                modifiers.push(*key);
-                            }
-                            true
-                        });
-
-                        let mut suppressed: SmallVec<[u32; 8]> = SmallVec::new();
-                        self.active_combo_triggers.iter_sync(|_, mods| {
-                            suppressed.extend_from_slice(mods);
-                            true
-                        });
-                        let to_release: SmallVec<[u32; 8]> = modifiers
-                            .iter()
-                            .copied()
-                            .filter(|k| !suppressed.contains(k))
-                            .collect();
-
+                        let modifiers = self.pressed_keys.modifiers_except(vk_code);
+                        let mut to_release = modifiers.clone();
+                        if !to_release.is_empty() {
+                            self.active_combo_triggers.iter_sync(|_, mods| {
+                                to_release.retain(|k| !mods.contains(k));
+                                !to_release.is_empty()
+                            });
+                        }
                         self.add_active_combo(device.clone(), modifiers);
                         Some(to_release)
                     } else {
@@ -166,7 +156,7 @@ impl AppState {
 
                     if let Some(pool) = self.worker_pool.get() {
                         if let Some(modifiers) = combo_modifiers {
-                            pool.dispatch_combo_press(device.clone(), modifiers);
+                            pool.dispatch_combo_press(device, modifiers);
                         } else {
                             pool.dispatch(InputEvent::Pressed(device));
                         }
@@ -174,7 +164,7 @@ impl AppState {
                         // (仅新按下沿; 抬起时按此决定是否拦截真实抬起 ——
                         // down/up 拦截永远配对, 冷却/IME/白名单窗口翻转不再漏)。
                         if fresh_down {
-                            let _ = self.hook_blocked_down.insert_sync(vk_code);
+                            self.hook_blocked_down.insert(vk_code);
                         }
                         should_block = true;
                     }
@@ -223,20 +213,16 @@ impl AppState {
     }
 
     /// 记录一次物理 keydown, 返回是否为新按下沿 (自动重复返回 false)。
-    /// 与 `pressed_keys` 同步维护原子位图, 供组合匹配零分配读取。
+    /// 同一次原子更新同时提供新按下沿和组合匹配状态。
     #[inline]
     pub fn note_key_down(&self, vk_code: u32) -> bool {
-        let fresh = !self.pressed_keys.contains_sync(&vk_code);
-        let _ = self.pressed_keys.insert_sync(vk_code);
-        self.pressed_key_bits.set(vk_code);
-        fresh
+        self.pressed_keys.insert(vk_code)
     }
 
     /// 记录一次物理 keyup, 同步清掉位图。
     #[inline]
     pub fn note_key_up(&self, vk_code: u32) {
-        let _ = self.pressed_keys.remove_sync(&vk_code);
-        self.pressed_key_bits.clear(vk_code);
+        self.pressed_keys.remove(vk_code);
     }
 
     /// ★R2.20 无分配组合匹配: 只快照 4 个 u64, 再按配置顺序检查该 main key 的候选。
@@ -244,15 +230,15 @@ impl AppState {
     /// (>=256 的历史异常 VK 退回旧集合判定, 行为不变。)
     #[inline]
     pub fn find_matching_combo(&self, main_key: u32) -> Option<InputDevice> {
-        let bits = self.pressed_key_bits.snapshot();
+        let bits = self.pressed_keys.snapshot();
         self.cached_combo_index
             .read_sync(&main_key, |_, entries| {
                 for entry in entries {
                     let all_pressed = match &entry.device {
                         InputDevice::KeyCombo(keys)
-                            if keys.iter().any(|&k| k >= 256) =>
+                            if entry.wide_vk =>
                         {
-                            keys.iter().all(|&k| self.pressed_keys.contains_sync(&k))
+                            self.pressed_keys.contains_all(&bits, keys)
                         }
                         _ => (0..4).all(|i| bits[i] & entry.required[i] == entry.required[i]),
                     };
@@ -303,7 +289,7 @@ impl AppState {
                 || !self.is_process_whitelisted()
                 || injection_cooldown_active();
             if (!gated || is_up)
-                && self.get_input_mapping(&device).is_some()
+                && self.input_mappings.contains_sync(&device)
                 && let Some(pool) = self.worker_pool.get()
             {
                 match message {

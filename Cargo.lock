@@ -2204,6 +2204,7 @@ dependencies = [
  "embed-resource",
  "hidapi",
  "ico",
+ "memmap2",
  "mimalloc",
  "png 0.18.0",
  "resvg",

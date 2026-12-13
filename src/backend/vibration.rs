@@ -628,7 +628,8 @@ impl BackendService {
         if from_legacy == to_legacy {
             return Ok(true);
         }
-        let base = AppConfig::vibration_path_for(self.cfg.path());
+        let path = self.cfg.path().ok_or_else(|| anyhow::anyhow!("无头预览不读写震动路线文件"))?;
+        let base = AppConfig::vibration_path_for(path);
         let had_saved = self.cfg.update_config(&self.app, Commit::Memory, |c| {
             c.switch_vibration_edition_to(&base, from_legacy, to_legacy)
         })?;

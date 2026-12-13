@@ -63,7 +63,9 @@ impl SorahkGui {
          * `tex_prewarm_dark` 置空后, 恢复时 `ensure_texture_prewarm` 会在后台重渲染;
          * 且 usvg 解析树与系统字体库都是进程级 OnceLock 缓存, 重渲染只需 ~12ms,
          * 用户感知不到。 */
-        if self.keyboard_texture.is_some() || self.gamepad_texture.is_some() {
+        if self.keyboard_texture.is_some() || self.gamepad_texture.is_some()
+            || self.tex_prewarm_rx.is_some()
+        {
             self.keyboard_texture = None;
             self.gamepad_texture = None;
             self.tex_prewarm_dark = None;
@@ -121,10 +123,9 @@ impl SorahkGui {
         }
 
         // Cache frame state at the beginning to avoid repeated atomic operations
-        let snap = self.backend.snapshot();
         let frame_state = FrameState {
-            is_paused: snap.core.paused,
-            worker_count: snap.core.workers_actual,
+            is_paused: self.backend.is_paused(),
+            worker_count: self.backend.actual_worker_count(),
             should_exit: self.backend.should_exit(),
         };
 
@@ -667,39 +668,28 @@ impl SorahkGui {
             self.switch_to_turbo_preset(&name);
         }
 
-        let preset_count = self.backend.with_config(|c| c.presets.len());
-        if preset_count != self.preset_switch_key_states.len() {
-            self.preset_switch_key_states = vec![false; preset_count];
-        }
-
-        /* ★R2.14: 手柄类绑定表已由 backend 在启动/每次 Commit::Reload 时重建,
-         * 旧 GUI 的 sync_preset_switch_bindings 签名推送逻辑废除。 */
-
-        /* 2) 键盘切换键按下边缘检测 */
-        /* 先拷出 (名字, 键), 避免迭代借用与 switch_to_turbo_preset 的 &mut self 冲突 */
-        let entries: Vec<(String, String)> = self
-            .backend
-            .with_config(|c| {
-                c.presets
-                    .iter()
-                    .map(|p| (p.name.clone(), p.switch_key.clone()))
-                    .collect()
-            });
-        for (i, (name, key)) in entries.iter().enumerate() {
-            if key.trim().is_empty() {
-                self.preset_switch_key_states[i] = false;
-                continue;
+        // 长度和绑定在同一次读取中获取，避免两次锁之间预设被增删而下标越界。
+        // 只复制真正需要本线程轮询的键盘项；手柄由输入线程处理。
+        let states = &mut self.preset_switch_key_states;
+        let entries = self.backend.with_config(|c| {
+            if c.presets.len() != states.len() { *states = vec![false; c.presets.len()]; }
+            let mut keys = Vec::new();
+            for (i, preset) in c.presets.iter().enumerate() {
+                let key = &preset.switch_key;
+                if key.trim().is_empty() || crate::gui::utils::key_kind(key) == crate::gui::utils::KeyKind::Gamepad {
+                    states[i] = false;
+                } else {
+                    keys.push((i, preset.name.clone(), key.clone()));
+                }
             }
-            /* 手柄绑定由输入线程处理, 这里跳过 (parse 也解析不出键盘码) */
-            if crate::gui::utils::key_kind(key) == crate::gui::utils::KeyKind::Gamepad {
-                self.preset_switch_key_states[i] = false;
-                continue;
-            }
-            let pressed = Self::poll_switch_key_down(key);
+            keys
+        });
+        for (i, name, key) in entries {
+            let pressed = Self::poll_switch_key_down(&key);
             let was = self.preset_switch_key_states[i];
             self.preset_switch_key_states[i] = pressed;
             if pressed && !was {
-                self.switch_to_turbo_preset(name);
+                self.switch_to_turbo_preset(&name);
             }
         }
     }
@@ -1226,6 +1216,8 @@ impl SorahkGui {
     /// (弹窗渲染直接解包它, None = 崩溃 —— 经典齿轮最初漏了这步就是这个崩溃) /
     /// 清理预设重命名暂存。
     pub(super) fn open_settings_dialog(&mut self) {
+        // 设置是非模态的。再次点齿轮不能把临时暂停当成原状态，也不能丢掉未保存的编辑。
+        if self.show_settings_dialog { return; }
         let was_paused = self.backend.is_paused();
         self.was_paused_before_settings = Some(was_paused);
         if !was_paused {
@@ -1241,10 +1233,8 @@ impl SorahkGui {
     /// 预设快切下拉 (切换即保存并热重载; 完整顶栏与极简页面共用)。
     pub(super) fn render_preset_switch(&mut self, ui: &mut egui::Ui) -> egui::Response {
         let no_preset = self.translations.no_preset().to_owned();
-        /* ★R2.14: 帧首一次性收集 (current_preset, 预设表) */
-        let (current_preset, presets) = self.backend.with_config(|c| {
-            (c.current_preset.clone(), c.presets.clone())
-        });
+        // 收起时不应为一个标题克隆所有预设里的键位、序列和说明。
+        let current_preset = self.backend.with_config(|c| c.current_preset.clone());
         let current_name = if current_preset.is_empty() {
             no_preset.clone()
         } else {
@@ -1263,17 +1253,20 @@ impl SorahkGui {
                     /* 切"无": 仅清空当前预设名, 保留现有映射 (防止误删用户配置) */
                     picked = Some(None);
                 }
-                for preset in &presets {
-                    let is_selected = current_preset == preset.name;
-                    if ui.selectable_label(is_selected, &preset.name).clicked() {
+                let names: Vec<_> = self.backend.with_config(|c| {
+                    c.presets.iter().map(|p| p.name.clone()).collect()
+                });
+                for name in names {
+                    let is_selected = current_preset == name;
+                    if ui.selectable_label(is_selected, &name).clicked() {
                         /* ★空预设合法: 预设里没有任何键位/映射时, 切换后当前映射就清空,
                          * 作为"长期不触发任何连发映射"的正式状态使用 (保存/加载/热重载全链路已安全)。 */
-                        picked = Some(Some(preset.name.clone()));
+                        picked = Some(Some(name));
                     }
                 }
             });
         let mut changed = false;
-        let mut now_current = current_preset.clone();
+        let mut now_current = current_preset;
         match picked {
             Some(None) => {
                 let _ = self
@@ -1381,7 +1374,7 @@ impl SorahkGui {
                 ui.add_space(theme::SP_XS);
                 // 震动状态小胶囊
                 // ★R2.14: 运行态从 backend 快照读
-                let vib_on = self.backend.snapshot().vibration.enabled;
+                let vib_on = self.backend.vibration_enabled();
                 let (vtext, vcolor) = if vib_on {
                     ("震动 开", th.good)
                 } else {

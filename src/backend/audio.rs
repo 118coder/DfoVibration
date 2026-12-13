@@ -56,7 +56,7 @@ fn initialize_audio_mode(a: &mut crate::config::AudioHapticsConfig, mode: u8) {
 // ═══════════════════════════════════════════════════════════════════════
 
 impl AudioHapState {
-    fn telemetry_snapshot<R>(&self, f: impl FnOnce(&AudioTelemetry) -> R) -> R {
+    pub(super) fn telemetry_snapshot<R>(&self, f: impl FnOnce(&AudioTelemetry) -> R) -> R {
         let t = self
             .telemetry
             .lock()
@@ -121,13 +121,13 @@ impl BackendService {
     /// 音频参数改动统一入口：改 `config.audio_haptics` → `apply_config` 镜像 →
     /// 配置文件去抖落盘 (单一写路径；高频滑杆安全，锁内只有原子写)。
     pub fn update_audio_config<R>(&self, f: impl FnOnce(&mut crate::config::AudioHapticsConfig) -> R) -> R {
-        self.cfg.update_config_debounced(|c| {
-            let ret = f(&mut c.audio_haptics);
-            c.audio_haptics.capture_active_mode();
+        self.cfg.update_audio_debounced(|a| {
+            let ret = f(a);
+            a.capture_active_mode();
             // 与配置写入共用同一个锁，不能发布被另一 writer 超越的旧快照。
-            self.app.audio_hap.apply_config(&c.audio_haptics);
+            self.app.audio_hap.apply_config(a);
             // ★音频反馈混合模式: 同步扳机输出线程读的三个原子量
-            self.app.sync_trigger_audio_mix(&c.audio_haptics);
+            self.app.sync_trigger_audio_mix(a);
             ret
         })
     }
@@ -330,6 +330,11 @@ impl BackendService {
         self.app.audio_hap.telemetry.try_lock().ok().map(|t| t.clone())
     }
 
+    /// 音频页只需一个校准结果，无需构造含全部游戏、手柄和更新状态的快照。
+    pub fn audio_calibration_result(&self) -> u32 {
+        self.app.audio_hap.calib_result.load(Relaxed)
+    }
+
     /// 引擎状态码 (AUDIO_STATUS_* 常量口径; 状态名走 snapshot.audio.status)。
     pub fn audio_status_code(&self) -> u8 {
         self.app.audio_hap.status_code()
@@ -389,6 +394,30 @@ mod memory_tests {
             started_at: std::time::Instant::now(),
         };
         (b, path)
+    }
+
+    #[test]
+    fn test_switch_and_last_slider_value_survive_flush_and_reload() {
+        let (b, path) = backend("bcd_flush");
+        b.set_audio_algorithm_mode(1);
+        b.update_audio_config(|a| a.separation_test.set(1, true));
+        for v in 1..=100 {
+            b.update_audio_config(|a| a.master_gain_pct = v);
+        }
+        assert!(b.app.audio_hap.separation_test.load(Relaxed));
+        assert_eq!(b.app.audio_hap.master_gain.load(Relaxed), 100);
+        assert!(b.cfg.any_dirty());
+        b.flush_all();
+        assert!(!b.cfg.any_dirty());
+        let saved = AppConfig::load_from_file(&path).unwrap().audio_haptics;
+        assert_eq!(saved.mode_snapshots.b.unwrap().master_gain_pct, 100);
+        assert!(saved.separation_test.enabled(1));
+        assert!(!saved.separation_test.enabled(2) && !saved.separation_test.enabled(3));
+        b.set_audio_algorithm_mode(0);
+        assert!(!b.app.audio_hap.separation_test.load(Relaxed));
+        b.set_audio_algorithm_mode(1);
+        assert!(b.app.audio_hap.separation_test.load(Relaxed));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

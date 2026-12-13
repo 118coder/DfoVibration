@@ -137,7 +137,9 @@ pub(crate) fn is_ime_composing() -> bool {
     static IME_CHECK_LAST_MS: AtomicU64 = AtomicU64::new(0);
     static IME_CHECK_LAST_RESULT: AtomicBool = AtomicBool::new(false);
     let now = now_ms();
-    if now - IME_CHECK_LAST_MS.load(Ordering::Relaxed) < IME_CHECK_INTERVAL_MS {
+    // 取完 now 后，别的线程可能刚更新为稍晚的时间。小错位复用缓存，
+    // 系统校时若大幅回拨则重新查询，不能下溢或把旧结果冻结到时钟追上。
+    if now.abs_diff(IME_CHECK_LAST_MS.load(Ordering::Relaxed)) < IME_CHECK_INTERVAL_MS {
         return IME_CHECK_LAST_RESULT.load(Ordering::Relaxed);
     }
     IME_CHECK_LAST_MS.store(now, Ordering::Relaxed);
@@ -198,60 +200,8 @@ pub use types::*;
 #[cfg(test)]
 mod tests;
 
-/// ★R2.20 按键位图: VK 0..=255 用 4 个 u64 原子位表示。
-/// 钩子热路径读一次快照即可做组合匹配, 不再为每次 keydown 分配 HashSet。
-#[derive(Default)]
-pub(super) struct PressedKeyBits([AtomicU64; 4]);
-
-impl PressedKeyBits {
-    #[inline]
-    fn word_bit(vk: u32) -> Option<(usize, u64)> {
-        if vk >= 256 {
-            None
-        } else {
-            Some(((vk / 64) as usize, 1u64 << (vk % 64)))
-        }
-    }
-
-    /// 返回 true 表示"本次是新按下" (自动重复的 keydown 不会翻转位)。
-    #[inline]
-    pub(super) fn set(&self, vk: u32) -> bool {
-        let Some((w, bit)) = Self::word_bit(vk) else {
-            return false;
-        };
-        self.0[w].fetch_or(bit, Ordering::Relaxed) & bit == 0
-    }
-
-    #[inline]
-    pub(super) fn clear(&self, vk: u32) {
-        if let Some((w, bit)) = Self::word_bit(vk) {
-            self.0[w].fetch_and(!bit, Ordering::Relaxed);
-        }
-    }
-
-    #[inline]
-    pub(super) fn snapshot(&self) -> [u64; 4] {
-        std::array::from_fn(|i| self.0[i].load(Ordering::Relaxed))
-    }
-
-    #[inline]
-    pub(super) fn clear_all(&self) {
-        for w in &self.0 {
-            w.store(0, Ordering::Relaxed);
-        }
-    }
-
-    /// 位图是否覆盖 keys 中的全部键 (keys 含 >=256 的 VK 时返回 false)。
-    #[inline]
-    pub(super) fn contains_all(bits: &[u64; 4], keys: &[u32]) -> bool {
-        keys.iter().all(|&vk| {
-            let Some((w, bit)) = Self::word_bit(vk) else {
-                return false;
-            };
-            bits[w] & bit != 0
-        })
-    }
-}
+mod key_set;
+use key_set::{KeySet, keys_to_bits};
 
 /// 组合索引条目: `required` 是触发键位图, `device` 保留原触发键名。
 /// 索引在配置加载/热重载时构建一次, 钩子热路径零分配。
@@ -259,16 +209,8 @@ impl PressedKeyBits {
 pub(super) struct ComboIndexEntry {
     pub(super) device: InputDevice,
     pub(super) required: [u64; 4],
-}
-
-/// 把组合键键位转成 4×u64 位图 (>=256 的键自然被忽略)。
-#[inline]
-pub(super) fn keys_to_bits(keys: &[u32]) -> [u64; 4] {
-    let bits = PressedKeyBits::default();
-    for &vk in keys {
-        bits.set(vk);
-    }
-    bits.snapshot()
+    // 只在建表时扫描一次；常规 VK 匹配不再逐条遍历键名。
+    pub(super) wide_vk: bool,
 }
 
 /// Central application state manager.
@@ -306,8 +248,8 @@ pub struct AppState {
     chord_exclusive: RwLock<Vec<(u32, u32)>>,
     /// Application exit flag
     pub should_exit: Arc<AtomicBool>,
-    /// Key repeat pause state
-    is_paused: AtomicBool,
+    /// 低位 = 暂停；其余位给工作队列分代。暂停再恢复不能重放旧按下。
+    input_epoch: AtomicU64,
     /// ★v22.7: 手柄校准向导进行中 —— 输入线程仍发布实时状态 (供方向步/SVG), 但**不派发**任何映射,
     /// 避免校对时按键被注入游戏、或被其它映射/流程干扰。
     gp_calibrating: AtomicBool,
@@ -369,17 +311,15 @@ pub struct AppState {
     /// 校准策略对纯按键组合 (LB+LT) 优先级恒同、并列取先, 会把组合帧判给
     /// 先按下的单键帧, 导致组合捕获只收到 1 个键。
     pub capture_prefers_max_inputs: std::sync::atomic::AtomicBool,
-    /// Currently pressed keys for combo detection
-    pressed_keys: scc::HashSet<u32>,
-    /// ★R2.20 与 pressed_keys 同步维护的原子位图, 专供钩子热路径无分配匹配。
-    pressed_key_bits: PressedKeyBits,
+    /// 常规 VK 用位图；超范围 VK 才进入扩展集合，按下沿与组合判定共用同一记录。
+    pressed_keys: KeySet,
     /// ★R2.13 按下/抬起拦截配对集: 记录"本次按下我们拦截过 (未透传给系统)"的 VK。
     /// keyup 只有命中本集合才拦截真实抬起 —— 根治 MMMMM 连发:
     /// 旧实现按"配置里有映射"就拦抬起, 当按下落在注入冷却/IME/白名单窗口
     /// (按下透传、OS 记住键已按下) 而抬起落在窗口外时, 真实抬起被吞 →
     /// 系统 keydown 自动重复永不停止 → 连发打进任何前台程序 (含非白名单)。
     /// 钩子线程独占写入 (worker 不碰), 与 pressed_keys 生命周期一致。
-    hook_blocked_down: scc::HashSet<u32>,
+    hook_blocked_down: KeySet,
     /// ★R2.13 性能: 是否存在组合键 (KeyCombo) 映射。false 时 keydown 热路径
     /// 直接跳过 pressed_keys 全量快照 + 组合匹配 (绝大多数用户无组合键配置)。
     has_combo_index: AtomicBool,
@@ -723,15 +663,14 @@ impl AppState {
                     }
                     InputDevice::KeyCombo(keys) => {
                         if let Some(&last_key) = keys.last() {
-                            let mut combos = cached_combo_index
-                                .get_sync(&last_key)
-                                .map(|v| v.get().clone())
-                                .unwrap_or_default();
-                            combos.push(ComboIndexEntry {
-                                required: keys_to_bits(keys),
-                                device: device.clone(),
-                            });
-                            let _ = cached_combo_index.upsert_sync(last_key, combos);
+                            // 就地追加，保留原配置优先级；同主键 200 条时不再反复克隆前 199 条。
+                            cached_combo_index.entry_sync(last_key).or_default().get_mut().push(
+                                ComboIndexEntry {
+                                    required: keys_to_bits(keys),
+                                    wide_vk: keys.iter().any(|&vk| vk >= 256),
+                                    device: device.clone(),
+                                },
+                            );
                         }
                         has_combo_index.store(true, Ordering::Relaxed);
                         let _ =
@@ -741,12 +680,8 @@ impl AppState {
                         device_type,
                         button_ids,
                     } => {
-                        let mut combos = cached_xinput_combos
-                            .get_sync(device_type)
-                            .map(|v| v.get().clone())
-                            .unwrap_or_default();
-                        combos.push(button_ids.clone());
-                        let _ = cached_xinput_combos.upsert_sync(*device_type, combos);
+                        cached_xinput_combos.entry_sync(*device_type).or_default()
+                            .get_mut().push(button_ids.clone());
                         let _ =
                             cached_turbo_other.insert_sync(device.clone(), mapping.turbo_enabled);
                     }
@@ -779,7 +714,7 @@ impl AppState {
             live_xinput: RwLock::new(None),
             chord_exclusive: RwLock::new(Self::build_chord_exclusive(&config)),
             should_exit: Arc::new(AtomicBool::new(false)),
-            is_paused: AtomicBool::new(false),
+            input_epoch: AtomicU64::new(0),
             gp_calibrating: AtomicBool::new(false),
             show_window_requested: AtomicBool::new(false),
             show_about_requested: AtomicBool::new(false),
@@ -806,11 +741,12 @@ impl AppState {
             key_record: std::sync::Mutex::new(None),
             key_record_active: std::sync::atomic::AtomicBool::new(false),
             capture_prefers_max_inputs: std::sync::atomic::AtomicBool::new(false),
-            pressed_keys: scc::HashSet::new(),
-            pressed_key_bits: PressedKeyBits::default(),
-            hook_blocked_down: scc::HashSet::new(),
+            pressed_keys: KeySet::default(),
+            hook_blocked_down: KeySet::default(),
             has_combo_index,
-            active_combo_triggers: scc::HashMap::new(),
+            // 组合常在 0↔1 项间来回切换。保留一个最小桶组，避免松完最后一组后
+            // 反复回收、重建整表；4 是预留量而非同时按下的上限。
+            active_combo_triggers: scc::HashMap::with_capacity(4),
             cached_turbo_keyboard,
             cached_turbo_other,
             cached_combo_index,
@@ -1140,17 +1076,14 @@ impl AppState {
                     }
                     InputDevice::KeyCombo(keys) => {
                         if let Some(&last_key) = keys.last() {
-                            let mut combos = self
-                                .cached_combo_index
-                                .get_sync(&last_key)
-                                .map(|v| v.get().clone())
-                                .unwrap_or_default();
-                            combos.push(ComboIndexEntry {
-                                required: keys_to_bits(keys),
-                                device: device.clone(),
-                            });
-
-                            let _ = self.cached_combo_index.upsert_sync(last_key, combos);
+                            // 就地追加，保留原配置优先级；同主键 200 条时不再反复克隆前 199 条。
+                            self.cached_combo_index.entry_sync(last_key).or_default().get_mut().push(
+                                ComboIndexEntry {
+                                    required: keys_to_bits(keys),
+                                    wide_vk: keys.iter().any(|&vk| vk >= 256),
+                                    device: device.clone(),
+                                },
+                            );
                         }
                         self.has_combo_index.store(true, Ordering::Relaxed);
                         let _ = self
@@ -1161,13 +1094,8 @@ impl AppState {
                         device_type,
                         button_ids,
                     } => {
-                        let mut combos = self
-                            .cached_xinput_combos
-                            .get_sync(device_type)
-                            .map(|v| v.get().clone())
-                            .unwrap_or_default();
-                        combos.push(button_ids.clone());
-                        let _ = self.cached_xinput_combos.upsert_sync(*device_type, combos);
+                        self.cached_xinput_combos.entry_sync(*device_type).or_default()
+                            .get_mut().push(button_ids.clone());
                         let _ = self
                             .cached_turbo_other
                             .insert_sync(device, mapping.turbo_enabled);
@@ -1200,17 +1128,19 @@ impl AppState {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         // Clear pressed keys and active combos (lock-free concurrent structures)
-        self.pressed_keys.clear_sync();
-        self.pressed_key_bits.clear_all();
+        self.pressed_keys.clear();
         // ★R2.13: 按下/抬起拦截配对集同步清空 —— 否则清屏瞬间旧"已拦截"记录
         // 残留, 下一次透传按下的抬起会被误拦 (OS 键状态悬空 = 连发)
-        self.hook_blocked_down.clear_sync();
+        self.hook_blocked_down.clear();
         self.active_combo_triggers.clear_sync();
 
         // Clear worker pool caches (mouse action cache, etc.)
         if let Some(pool) = self.worker_pool.get() {
             pool.clear_cache();
         }
+
+        // 旧队列不可套用新键表。+2 保持当前暂停位，工作线程同时收尾旧按住状态。
+        self.input_epoch.fetch_add(2, Ordering::Release);
 
         // Signal XInput to invalidate device-level caches
         self.xinput_cache_invalid.store(true, Ordering::Release);
@@ -1609,6 +1539,7 @@ impl AppState {
     /// Signals the application to exit.
     pub fn exit(&self) {
         self.should_exit.store(true, Ordering::Relaxed);
+        self.audio_hap.wake_engine();
     }
 
     /// ★扳机震动配置热更新 (GUI 滑杆/开关走 backend 调用这里)
@@ -1639,18 +1570,25 @@ impl AppState {
 
     /// Toggles pause state and returns the previous state.
     pub fn toggle_paused(&self) -> bool {
-        self.is_paused.fetch_xor(true, Ordering::Relaxed)
+        self.input_epoch.fetch_add(1, Ordering::AcqRel) & 1 != 0
     }
 
     /// Returns the current pause state (hot path - inlined)
     #[inline(always)]
     pub fn is_paused(&self) -> bool {
-        self.is_paused.load(Ordering::Relaxed)
+        self.input_epoch() & 1 != 0
+    }
+
+    #[inline]
+    pub(crate) fn input_epoch(&self) -> u64 {
+        self.input_epoch.load(Ordering::Acquire)
     }
 
     /// Sets the pause state.
     pub fn set_paused(&self, paused: bool) {
-        self.is_paused.store(paused, Ordering::Relaxed);
+        let _ = self.input_epoch.fetch_update(Ordering::AcqRel, Ordering::Acquire, |epoch| {
+            ((epoch & 1 != 0) != paused).then(|| epoch.wrapping_add(1))
+        });
     }
 
     /// ★v22.7: 手柄校准向导是否进行中 (热路径, 内联)。
@@ -1702,8 +1640,7 @@ impl AppState {
 
     /// Returns the input timeout in milliseconds.
     pub fn input_timeout(&self) -> u64 {
-        // 绝对稳定: clamp 到 [1, 2000]ms —— 过大则 worker 长时间不取事件(队列积压=卡死),
-        // 过小/0 则 recv_timeout 立即超时空转满载 CPU。
+        // 只限制计时任务的最长等待；新事件会立即唤醒 recv_timeout。
         self.input_timeout.load(Ordering::Relaxed).clamp(1, 2000)
     }
 
@@ -1719,6 +1656,12 @@ impl AppState {
 
     pub fn set_actual_worker_count(&self, count: usize) {
         self.worker_count.store(count as u64, Ordering::Relaxed);
+    }
+
+    /// 路由只读动作类别，不复制整条映射和序列。检查函数只做本地判断，不跨锁调度。
+    #[inline]
+    pub(crate) fn action_matches(&self, device: &InputDevice, check: fn(&OutputAction) -> bool) -> bool {
+        self.input_mappings.read_sync(device, |_, m| check(&m.target_action)).unwrap_or(false)
     }
 
     /// Fast mapping lookup using lock-free read

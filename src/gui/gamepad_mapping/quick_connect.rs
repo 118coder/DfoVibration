@@ -11,7 +11,7 @@ impl SorahkGui {
     pub(super) fn render_quick_connect_card(&mut self, ui: &mut egui::Ui, th: &Theme) {
         /* ★R2.14: 运行态/配置读数帧首从 backend 收集 */
         let running = !self.backend.is_paused();
-        let vib_on = self.backend.snapshot().vibration.enabled;
+        let vib_on = self.backend.vibration_enabled();
         let (dfo, has_presets) = self
             .backend
             .with_config(|c| (c.dfo_player, !c.presets.is_empty()));

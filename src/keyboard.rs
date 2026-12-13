@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -99,14 +99,53 @@ struct DevRuntime {
     is_sequence: bool,
 }
 
+impl DevRuntime {
+    /// 锁定键第二次按下后直到松手，自动重复不是新的按下沿。
+    fn lock_press(&mut self) -> Option<bool> {
+        if self.phys_held { return None; }
+        self.phys_held = true;
+        self.locked = !self.locked;
+        Some(self.locked)
+    }
+}
+
+// 计数随消息生存；发送失败、读出、接收端提前退出丢弃队列都只扣一次。
+struct BacklogTicket;
+impl Drop for BacklogTicket {
+    fn drop(&mut self) { EVENT_BACKLOG.fetch_sub(1, Ordering::Relaxed); }
+}
+
+struct WorkItem {
+    epoch: u64,
+    event: InputEvent,
+    ticket: BacklogTicket,
+}
+
+impl WorkItem {
+    #[inline]
+    fn post(tx: &Sender<Self>, epoch: u64, event: InputEvent) {
+        EVENT_BACKLOG.fetch_add(1, Ordering::Relaxed);
+        let _ = tx.send(Self { epoch, event, ticket: BacklogTicket });
+    }
+
+    #[inline]
+    fn take(self) -> (u64, InputEvent) {
+        drop(self.ticket);
+        (self.epoch, self.event)
+    }
+}
+
+// 空闲时只偶尔检查退出。队列有新数据就唤醒，不把这个上限加进输入延迟。
+const IDLE_WAIT: Duration = Duration::from_millis(100);
+
 struct WorkerPool {
-    workers: Vec<Sender<InputEvent>>,
-    mouse_move_worker: Sender<InputEvent>,
+    workers: Vec<Sender<WorkItem>>,
+    mouse_move_worker: Sender<WorkItem>,
     worker_count: usize,
-    state: Arc<AppState>,
+    state: std::sync::Weak<AppState>, // AppState 已持有本池，不能再反向强引用
     /// Cache for mouse action detection (keyboard VK 0-255)
-    /// Bit 0: is mouse action, Bit 1-7: reserved
-    mouse_action_cache: [std::sync::atomic::AtomicU8; 256],
+    /// 低位为是否鼠标动作，其余位为配置代。旧线程迟到的写入不能污染新键表。
+    mouse_action_cache: [std::sync::atomic::AtomicU64; 256],
 }
 
 /// ★v21.0 双击模拟的首击时长 (ms): 游戏要求两次方向敲击可辨识,
@@ -117,19 +156,20 @@ impl WorkerPool {
     fn new(
         worker_count: usize,
         state: Arc<AppState>,
-        mouse_move_worker: Sender<InputEvent>,
+        mouse_move_worker: Sender<WorkItem>,
     ) -> Self {
         Self {
             workers: Vec::with_capacity(worker_count),
             mouse_move_worker,
             worker_count,
-            state,
-            mouse_action_cache: std::array::from_fn(|_| std::sync::atomic::AtomicU8::new(0xFF)),
+            state: Arc::downgrade(&state),
+            mouse_action_cache: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(u64::MAX)),
         }
     }
 
-    fn add_worker(&mut self, sender: Sender<InputEvent>) {
+    fn add_worker(&mut self, sender: Sender<WorkItem>) {
         self.workers.push(sender);
+        self.worker_count = self.workers.len();
     }
 }
 
@@ -137,9 +177,9 @@ impl WorkerPool {
 impl crate::state::EventDispatcher for WorkerPool {
     /// Clear internal caches (called when configuration is reloaded)
     fn clear_cache(&self) {
-        // Reset all cache entries to 0xFF (uncached state)
+        // 清掉所有已缓存路由。
         for i in 0..256 {
-            self.mouse_action_cache[i].store(0xFF, Ordering::Relaxed);
+            self.mouse_action_cache[i].store(u64::MAX, Ordering::Relaxed);
         }
     }
 
@@ -150,6 +190,8 @@ impl crate::state::EventDispatcher for WorkerPool {
             return;
         }
 
+        let Some(state) = self.state.upgrade() else { return; };
+        let epoch = state.input_epoch();
         let device = match &event {
             InputEvent::Pressed(d) | InputEvent::Released(d) | InputEvent::RunTap(d) => d,
             // 该事件只由 dispatch_combo_press 定向投递, 不走通用路由。
@@ -161,46 +203,26 @@ impl crate::state::EventDispatcher for WorkerPool {
             && *vk < 256
         {
             let cached = self.mouse_action_cache[*vk as usize].load(Ordering::Relaxed);
-            if cached != 0xFF {
+            if cached >> 1 == epoch {
                 // Cache hit
                 (cached & 0x01) != 0
             } else {
                 // Cache miss - query and update cache
-                let is_action = if let Some(mapping) = self.state.get_input_mapping(device) {
-                    Self::is_mouse_action(&mapping.target_action)
-                } else {
-                    false
-                };
+                let is_action = state.action_matches(device, Self::is_mouse_action);
                 self.mouse_action_cache[*vk as usize]
-                    .store(if is_action { 0x01 } else { 0x00 }, Ordering::Relaxed);
+                    .store((epoch << 1) | u64::from(is_action), Ordering::Relaxed);
                 is_action
             }
         } else {
-            // Slow path: mouse buttons, combos, and generic devices
-            if let Some(mapping) = self.state.get_input_mapping(device) {
-                Self::is_mouse_action(&mapping.target_action)
-            } else {
-                false
-            }
+            state.action_matches(device, Self::is_mouse_action)
         };
 
-        // Route to dedicated mouse move worker or distribute normally
-        if is_mouse_action {
-            EVENT_BACKLOG.fetch_add(1, Ordering::Relaxed);
-            if self.mouse_move_worker.send(event).is_err() {
-                // 接收端已死 (worker 线程退出): 回收计数, 否则泄漏积压
-                // → 全体 turbo_worker 永久进入背压忙旋
-                EVENT_BACKLOG.fetch_sub(1, Ordering::Relaxed);
-            }
+        let tx = if is_mouse_action {
+            &self.mouse_move_worker
         } else {
-            // Normal load-balanced distribution
-            let worker_idx = self.worker_index(device);
-            EVENT_BACKLOG.fetch_add(1, Ordering::Relaxed);
-            if self.workers[worker_idx].send(event).is_err() {
-                // 同上: worker 死亡后回收计数 (send 失败未入队)
-                EVENT_BACKLOG.fetch_sub(1, Ordering::Relaxed);
-            }
-        }
+            &self.workers[self.worker_index(device)]
+        };
+        WorkItem::post(tx, epoch, event);
     }
 
     /// ★R2.20: 组合键的修饰键释放与目标键注入必须落在同一 worker,
@@ -209,20 +231,18 @@ impl crate::state::EventDispatcher for WorkerPool {
         if unlikely(self.workers.is_empty()) {
             return;
         }
-        let idx = self.worker_index(&device);
-        EVENT_BACKLOG.fetch_add(1, Ordering::Relaxed);
-        let released = self.workers[idx]
-            .send(InputEvent::ReleaseModifiers(modifiers))
-            .is_ok();
-        EVENT_BACKLOG.fetch_add(1, Ordering::Relaxed);
-        let pressed = self.workers[idx]
-            .send(InputEvent::Pressed(device))
-            .is_ok();
-        let ok = released as usize + pressed as usize;
-        if ok < 2 {
-            // 只回收发送失败那几条, 防止背压计数泄漏导致忙旋
-            EVENT_BACKLOG.fetch_sub(2 - ok, Ordering::Relaxed);
+        let Some(state) = self.state.upgrade() else { return; };
+        let epoch = state.input_epoch();
+        // 组合的按下和随后的松开必须走同一路由（包括映射成滚轮/指针移动）。
+        let tx = if state.action_matches(&device, Self::is_mouse_action) {
+            &self.mouse_move_worker
+        } else {
+            &self.workers[self.worker_index(&device)]
+        };
+        if !modifiers.is_empty() {
+            WorkItem::post(tx, epoch, InputEvent::ReleaseModifiers(modifiers));
         }
+        WorkItem::post(tx, epoch, InputEvent::Pressed(device));
     }
 }
 
@@ -346,9 +366,6 @@ impl KeyboardHook {
             configured_count
         };
 
-        // Store actual worker count in state
-        self.state.set_actual_worker_count(worker_count);
-
         // Create dedicated mouse move worker channel
         let (mouse_move_tx, mouse_move_rx) = channel();
 
@@ -358,8 +375,6 @@ impl KeyboardHook {
         // Start normal turbo workers
         for worker_id in 0..worker_count {
             let (tx, rx) = channel();
-            worker_pool.add_worker(tx);
-
             let state_clone = self.state.clone();
             let handle = match thread::Builder::new()
                 .name(format!("turbo_worker_{}", worker_id))
@@ -375,7 +390,13 @@ impl KeyboardHook {
                 }
             };
 
+            // 只向成功创建的线程分配键位；不能把失败的槽留在取模路由里。
+            worker_pool.add_worker(tx);
             worker_handles.push(handle);
+        }
+        self.state.set_actual_worker_count(worker_handles.len());
+        if worker_handles.is_empty() {
+            anyhow::bail!("没有可用的按键工作线程");
         }
 
         // Start dedicated mouse move worker
@@ -493,66 +514,61 @@ impl KeyboardHook {
         unsafe { CallNextHookEx(None, code, w_param, l_param) }
     }
 
-    fn turbo_worker(_worker_id: usize, state: Arc<AppState>, event_rx: Receiver<InputEvent>) {
-        use crate::state::OutputAction;
-        // Store device state along with cached mapping info to avoid repeated lookups
-        // ★v24.31: 7 元组重构为命名结构体 DevRuntime (锁定/抬起映射持续加字段,
-        // 匿名元组的位置参数已不可维护)。
-        // Pre-allocate with reasonable capacity to reduce allocations
-        let mut device_states: HashMap<InputDevice, DevRuntime> = HashMap::with_capacity(16);
+    /// 暂停、配置换代、白名单/输入法关闸和退出都要补松开，序列占位键从未按下。
+    fn release_held(state: &AppState, devices: &mut HashMap<InputDevice, DevRuntime>) {
+        for (_, rt) in devices.drain() {
+            if !rt.is_sequence && (rt.locked || (!rt.lock_enabled && !rt.turbo)) {
+                state.simulate_release(&rt.action);
+            }
+        }
+    }
 
+    fn worker_wait(state: &AppState, devices: &HashMap<InputDevice, DevRuntime>) -> Duration {
+        if devices.is_empty() { return IDLE_WAIT; }
+        // 有按住状态才需定时复查门控。按间隔的剩余时长唤醒，避免其他消息把定时器重置一轮。
+        let now = Instant::now();
+        let mut wait = Duration::from_millis(state.input_timeout().min(10));
+        for rt in devices.values().filter(|rt| rt.turbo && (!rt.lock_enabled || rt.locked)) {
+            let left = Duration::from_millis(rt.interval).saturating_sub(now.duration_since(rt.last_time));
+            wait = wait.min(left.max(Duration::from_millis(1)));
+        }
+        wait
+    }
+
+    fn turbo_worker(_worker_id: usize, state: Arc<AppState>, event_rx: Receiver<WorkItem>) {
+        let mut device_states = HashMap::with_capacity(16);
+        let mut epoch = state.input_epoch();
+        let mut staged: Option<WorkItem> = None;
         while !state.should_exit() {
-            if unlikely(state.is_paused()) {
-                if !device_states.is_empty() {
-                    // 暂停清理前补发释放: 非连发按住条目的注入键不能悬空
-                    // (暂停期间闸门吞掉了 Released, 清缓存后它永远不会再送达)。
-                    // 连发条目直接丢弃 —— 停止连发本身就是暂停的正确语义。
-                    for (_, rt) in device_states.drain() {
-                        // ★v24.35: 序列条目的 action 是占位键 (从未注入), 无需补松开
-                        if rt.is_sequence {
-                            continue;
-                        }
-                        // ★v24.31: 锁定条目即使连发也在"按住"注入键 —— 暂停必须补松开防卡键
-                        if !rt.turbo || rt.locked {
-                            state.simulate_release(&rt.action);
-                        }
-                    }
-                }
-                thread::sleep(Duration::from_millis(50));
-                continue;
+            // 先等自己的消息，不能因别的 worker 有积压而在空队列上忙旋。
+            let wait = Self::worker_wait(&state, &device_states);
+            let received = match staged.take().map(Ok).unwrap_or_else(|| event_rx.recv_timeout(wait)) {
+                Ok(item) => Some(item.take()),
+                Err(RecvTimeoutError::Timeout) if device_states.is_empty() => continue,
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            if state.should_exit() { break; }
+            // 等待期间可能暂停→恢复，检查消息所处的代，不能把旧按下当成恢复后的首键。
+            let current = state.input_epoch();
+            let gated = current & 1 != 0 || !state.is_process_whitelisted() || crate::state::is_ime_composing();
+            if unlikely(gated || epoch != current) {
+                Self::release_held(&state, &mut device_states);
+                epoch = current;
+                if gated { continue; }
             }
-
-            /* ★R2.13 白名单外/IME 组合中 = 与暂停同等语义: 补发释放 + 清空条目。
-             * 根因: 连发/锁定条目原来跨前台切换存活 ——
-             * ① 锁定条目注入的按下键在切到非白名单程序后仍处于 OS"按下"态
-             *    (simulate_* 有白名单检查不再补注入, 但那个悬空键的系统级
-             *    自动重复会持续打进任何前台程序 → 打字时 MMMMM 连发);
-             * ② 连发条目在白名单外空转白耗 worker 轮询。
-             * simulate_release 无保险 (弹起恒放行), 白名单外也能把悬空键放掉。
-             * 回到白名单后由下一次物理按下沿重建条目 (行为变化: 锁定不再跨
-             * 前台保持 —— 这正是修复目标, 锁定键不该在别的程序里捣乱)。 */
-            if unlikely(!state.is_process_whitelisted() || crate::state::is_ime_composing()) {
-                if !device_states.is_empty() {
-                    for (_, rt) in device_states.drain() {
-                        if rt.is_sequence {
-                            continue;
-                        }
-                        if !rt.turbo || rt.locked {
-                            state.simulate_release(&rt.action);
-                        }
-                    }
-                }
-                thread::sleep(Duration::from_millis(50));
+            let Some((sent_at, event)) = received else {
+                Self::handle_timeout(&state, &mut device_states);
                 continue;
-            }
-
-            // 背压合并: 队列积压超阈值时, 逐条处理只会越追越慢(worker 可能正被
-            // 长 duration 的完整注入周期占住) —— 快速清空队列、只保留每个设备
-            // 最新的 按下/松开 状态后合并处理; 松开必然保留, 松手立即响应,
-            // 从根上消除"无界积压 → 程序卡住/松手后狂按"。
-            // ★R2.12 (优化 6): 阈值不再是写死的 512, 见 backlog_threshold()。
-            if unlikely(EVENT_BACKLOG.load(Ordering::Relaxed) >= backlog_threshold()) {
-                let dropped = Self::drain_and_coalesce(&state, &mut device_states, &event_rx);
+            };
+            if unlikely(sent_at != epoch) { continue; }
+            // 背压仍保留每个设备最后的状态；没有第二条本地消息时按正常路径处理。
+            if unlikely(EVENT_BACKLOG.load(Ordering::Relaxed) >= backlog_threshold())
+                && let Ok(second) = event_rx.try_recv()
+            {
+                let dropped = Self::drain_and_coalesce(
+                    &state, &mut device_states, &event_rx, epoch, event, second, &mut staged,
+                );
                 if dropped > 0 {
                     let n = BACKLOG_COALESCES.fetch_add(1, Ordering::Relaxed) + 1;
                     let total = BACKLOG_DROPPED.fetch_add(dropped as u64, Ordering::Relaxed) + dropped as u64;
@@ -569,30 +585,11 @@ impl KeyboardHook {
                 continue;
             }
 
-            // Hot path: event receiving and processing (timeout 每次循环读取, reload 即时生效)
-            let timeout_duration = Duration::from_millis(state.input_timeout());
-            match event_rx.recv_timeout(timeout_duration) {
-                Ok(event) => {
-                    EVENT_BACKLOG.fetch_sub(1, Ordering::Relaxed);
-                    let t0 = Instant::now();
-                    Self::handle_input_event(&state, &mut device_states, event);
-                    note_handle_time(t0.elapsed());
-                }
-                Err(_) => Self::handle_timeout(&state, &mut device_states),
-            }
+            let t0 = Instant::now();
+            Self::handle_input_event(&state, &mut device_states, event);
+            note_handle_time(t0.elapsed());
         }
-        /* ★v24.31 审计: 退出前补松开 —— 锁定/非连发条目的注入键不能悬空到进程死后 (防卡键) */
-        if !device_states.is_empty() {
-            for (_, rt) in device_states.drain() {
-                // ★v24.35: 序列条目的 action 是占位键 (从未注入), 无需补松开
-                if rt.is_sequence {
-                    continue;
-                }
-                if !rt.turbo || rt.locked {
-                    state.simulate_release(&rt.action);
-                }
-            }
-        }
+        Self::release_held(&state, &mut device_states);
     }
 
     /// 背压合并(见 turbo_worker 主循环): 快速清空积压队列, 只保留每个设备
@@ -603,12 +600,24 @@ impl KeyboardHook {
     fn drain_and_coalesce(
         state: &Arc<AppState>,
         device_states: &mut HashMap<InputDevice, DevRuntime>,
-        event_rx: &Receiver<InputEvent>,
+        event_rx: &Receiver<WorkItem>,
+        epoch: u64,
+        first: InputEvent,
+        second: WorkItem,
+        staged: &mut Option<WorkItem>,
     ) -> usize {
         let mut latest: HashMap<InputDevice, bool> = HashMap::with_capacity(16);
         let mut drained = 0usize;
-        while let Ok(event) = event_rx.try_recv() {
-            EVENT_BACKLOG.fetch_sub(1, Ordering::Relaxed);
+        let rest = std::iter::once(second).chain(event_rx.try_iter()).map_while(|item| {
+            if item.epoch != epoch {
+                // 不跨暂停/重载边界做合并，下一轮还要处理新一代的第一条消息。
+                *staged = Some(item);
+                return None;
+            }
+            Some(item.take().1)
+        });
+        for event in std::iter::once(first).chain(rest) {
+            if state.should_exit() { return drained; }
             drained += 1;
             match event {
                 InputEvent::Pressed(device) | InputEvent::RunTap(device) => {
@@ -619,12 +628,15 @@ impl KeyboardHook {
                 }
                 /* 背压合并时不能丢修饰键释放: 否则游戏侧修饰键状态悬空。
                  * 在 worker 内执行 (不在钩子线程), 保持原顺序语义。 */
-                InputEvent::ReleaseModifiers(mods) => state.release_modifiers_now(&mods),
+                InputEvent::ReleaseModifiers(mods) => {
+                    if state.input_epoch() == epoch { state.release_modifiers_now(&mods); }
+                }
             }
         }
         let kept = latest.len();
         // 松开状态必然保留 → 松手立即停止; 仍按下的重新走正常处理路径
         for (device, pressed) in latest {
+            if state.should_exit() || state.input_epoch() != epoch { break; }
             if pressed {
                 Self::handle_input_event(state, device_states, InputEvent::Pressed(device));
             } else {
@@ -692,21 +704,15 @@ impl KeyboardHook {
                 if let Some(rt) = device_states.get_mut(&device)
                     && rt.lock_enabled
                 {
-                    if rt.locked {
-                        if !rt.phys_held {
-                            rt.locked = false;
+                    match rt.lock_press() {
+                        Some(false) => {
                             state.simulate_release(&rt.action);
-                            /* 抬起映射: 注入键松开时触发 (locked→false 只发这一次) */
                             if let Some(ra) = rt.release_action.clone() {
-                                let dur = rt.duration;
-                                state.simulate_action(ra, dur);
+                                state.simulate_action(ra, rt.duration);
                             }
                         }
-                    } else if !rt.phys_held {
-                        rt.locked = true;
-                        if !rt.turbo {
-                            state.simulate_press(&rt.action);
-                        }
+                        Some(true) if !rt.turbo => state.simulate_press(&rt.action),
+                        _ => {}
                     }
                     return;
                 }
@@ -867,21 +873,11 @@ impl KeyboardHook {
                 /* ★v24.31 锁定 v2:
                  * - 锁定中: 物理松开只清 phys_held, 注入键保持 (等下次按下解锁);
                  * - 已解锁后的物理松开: 收尾移除条目 (解锁时已发过 KEYUP, 连发已停)。 */
-                let lock_entry = device_states
-                    .get(&device)
-                    .filter(|rt| rt.lock_enabled)
-                    .map(|rt| (rt.locked, rt.turbo));
-                if let Some((locked, turbo)) = lock_entry {
-                    if locked {
-                        if let Some(rt) = device_states.get_mut(&device) {
-                            rt.phys_held = false;
-                        }
+                if let Some(rt) = device_states.get_mut(&device).filter(|rt| rt.lock_enabled) {
+                    if rt.locked {
+                        rt.phys_held = false;
                     } else {
-                        if !turbo {
-                            if let Some(rt) = device_states.get(&device) {
-                                state.simulate_release(&rt.action);
-                            }
-                        }
+                        // 解锁沿已发过松开；再发一次可能打断其他映射对同一目标的按住。
                         device_states.remove(&device);
                     }
                     return;
@@ -958,7 +954,7 @@ impl KeyboardHook {
 
     /// Worker thread for mouse movement and scroll events.
     /// Uses bit flags and fixed-size arrays for efficient state tracking.
-    fn mouse_move_worker(state: Arc<AppState>, event_rx: Receiver<InputEvent>) {
+    fn mouse_move_worker(state: Arc<AppState>, event_rx: Receiver<WorkItem>) {
         // Bit flags for active directions to track which directions are currently pressed
         // Each bit represents a direction: [Up, Down, Left, Right, UpLeft, UpRight, DownLeft, DownRight]
         let mut active_directions: u8 = 0;
@@ -1016,40 +1012,34 @@ impl KeyboardHook {
         let mut first_speed: i32 = 5;
         let mut has_first_speed = false;
 
-        // 1ms timeout for high-frequency updates
-        let timeout_duration = Duration::from_millis(1);
-
+        let mut epoch = state.input_epoch();
         while !state.should_exit() {
-            if unlikely(state.is_paused()) {
+            let moving = active_directions != 0 || scroll_active != 0;
+            let wait = if moving { Duration::from_millis(1) } else { IDLE_WAIT };
+            let received = match event_rx.recv_timeout(wait) {
+                Ok(item) => Some(item.take()),
+                Err(RecvTimeoutError::Timeout) if !moving => continue,
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            if state.should_exit() { break; }
+            let current = state.input_epoch();
+            let gated = current & 1 != 0 || !state.is_process_whitelisted()
+                || crate::state::is_ime_composing() || crate::state::injection_cooldown_active();
+            if unlikely(gated || epoch != current) {
+                epoch = current;
                 active_directions = 0;
                 scroll_active = 0;
+                direction_devices.fill(None);
+                scroll_devices.fill(None);
                 has_first_speed = false;
                 first_speed = 5;
                 mapping_cache.clear();
-                thread::sleep(Duration::from_millis(50));
-                continue;
+                if gated { continue; }
             }
-
-            // 注入前实时校验前台进程白名单(空=全部启用):
-            // 手柄/摇杆移动路径同样受白名单约束, 防止切到桌面/其它程序时
-            // 鼠标被\"劫持\"自由移动(与键盘注入路径的校验保持一致)
-            // 注入前实时校验前台进程白名单(空=全部启用) + 输入法打字组合暂停:
-            // 手柄/摇杆移动路径同样受约束, 防止切到桌面/打字时鼠标被\"劫持\"自由移动
-            if unlikely(
-                !state.is_process_whitelisted()
-                    || crate::state::is_ime_composing()
-                    || crate::state::injection_cooldown_active()
-            ) {
-                active_directions = 0;
-                scroll_active = 0;
-                mapping_cache.clear();
-                thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-
-            match event_rx.recv_timeout(timeout_duration) {
-                Ok(event) => {
-                    EVENT_BACKLOG.fetch_sub(1, Ordering::Relaxed);
+            match received {
+                Some((sent_at, _)) if sent_at != epoch => continue,
+                Some((_, event)) => {
                     Self::handle_mouse_action_event(
                         &state,
                         &mut active_directions,
@@ -1071,7 +1061,7 @@ impl KeyboardHook {
                         event,
                     );
                 }
-                Err(_) => {
+                None => {
                     // Process timeout for turbo-enabled movements
                     if active_directions != 0 {
                         Self::execute_movement_bitflags(
@@ -1237,8 +1227,8 @@ impl KeyboardHook {
         let now = Instant::now();
 
         match event {
-            /* ★R2.20: 修饰键释放走普通 worker, 鼠标移动 worker 不处理 */
-            InputEvent::ReleaseModifiers(_) => {}
+            // 指针/滚动组合也必须在同一线程先处理修饰键抬起。
+            InputEvent::ReleaseModifiers(mods) => state.release_modifiers_now(&mods),
             /* ★v21.0: 奔跑补敲事件只涉及键盘/摇杆映射, 与鼠标移动/滚轮槽位无关 */
             InputEvent::RunTap(_) => {}
             InputEvent::Pressed(device) => {
@@ -1630,6 +1620,11 @@ impl Drop for KeyboardHook {
         }
     }
 }
+
+#[cfg(test)]
+mod latency_tests;
+#[cfg(test)]
+mod queue_tests;
 
 #[cfg(test)]
 mod tests {

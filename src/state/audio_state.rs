@@ -1,7 +1,7 @@
 //! ★v24.60 音频震动模式 —— 运行态容器 (原子量 + 遥测)。
 //!
 //! 设计 (与宿主线程模型一致, 勿引入新 channel 语义):
-//! - 音频引擎线程**写**, 震动线程 (15ms 合流) 与 GUI (每帧) **读**;
+//! - 音频引擎直接提交给输出仲裁，不再等震动线程的下一轮；GUI 只读遥测。
 //! - 默认全零 = 功能关闭 → 震动管线在关闭态下行为与旧版逐字节一致
 //!   (audio_out 恒 0, max 合并后不改变任何 DLL 事件输出);
 //! - 参数镜像进原子量, reload_config 逐项 store, 引擎每 tick 读取 (无锁热路径)。
@@ -183,6 +183,8 @@ pub struct AudioHapState {
     // ── ★C/D 模式 参数镜像 ──
     /// 音频算法模式 (AUDIO_ALGO_A/B/C/D; 由 audio_algorithm_mode + smart_enabled 解析)
     pub algorithm_mode: AtomicU8,
+    /// 当前模式的实验开关，和模式一起在配置代际内发布。
+    pub separation_test: AtomicBool,
     /// 稳定 D 身份：0..6 对应七档，255 为未知/未迁移旧配置。
     pub d_profile_id: AtomicU8,
     /// 0 保留旧原生参数，1 为新版内置档。
@@ -205,6 +207,10 @@ pub struct AudioHapState {
     pub(crate) output_arbiter: crate::vibration::core::OutputArbiter,
     /// 音频配置发布序号 (奇=写入中, 偶=稳定)。引擎批次读它判断参数快照是否一致。
     pub(crate) audio_config_seq: AtomicU64,
+    /// 仅音源、开关、模式等硬边界递增；调音仍换配置代，但不用重扫、重开设备。
+    pub(crate) capture_seq: AtomicU64,
+    /// 仅在关闭/等前台/等设备时用，采集热路径不抢这把锁。
+    idle_wake: (Mutex<bool>, std::sync::Condvar),
     /// 音频配置写入串行锁: 多 writer (启动/reload/GUI) 不得交错把奇数翻回偶数。
     audio_config_write: Mutex<()>,
     /// 游戏震动配置中“马达倍率段”的发布序号 (奇=写入中, 偶=稳定)。
@@ -255,6 +261,7 @@ impl Default for AudioHapState {
             smart_strength: AtomicU32::new(70),
             smart_duration: AtomicU32::new(70),
             algorithm_mode: AtomicU8::new(AUDIO_ALGO_A),
+            separation_test: AtomicBool::new(false),
             d_profile_id: AtomicU8::new(255),
             d_profile_revision: AtomicU8::new(0),
             c_upgrade: AtomicU32::new(70),
@@ -266,6 +273,8 @@ impl Default for AudioHapState {
             status: AtomicU8::new(AUDIO_STATUS_OFF),
             output_arbiter: crate::vibration::core::OutputArbiter::production(),
             audio_config_seq: AtomicU64::new(0),
+            capture_seq: AtomicU64::new(0),
+            idle_wake: (Mutex::new(false), std::sync::Condvar::new()),
             audio_config_write: Mutex::new(()),
             motor_config_seq: AtomicU64::new(0),
             capture_device_id: Mutex::new(String::new()),
@@ -447,6 +456,18 @@ impl AudioHapState {
         self.audio_config_seq.fetch_add(1, Ordering::AcqRel);
         /* 起始边界: 立即推进 audio epoch，任何在途旧 PCM 批次作废。 */
         self.output_arbiter.invalidate_audio();
+        let wl_enabled = c.whitelist_enabled || c.whitelist_filter;
+        let by_process = c.whitelist_mode.eq_ignore_ascii_case("process");
+        let by_macro = !c.whitelist_source.eq_ignore_ascii_case("custom");
+        let mode = resolve_algorithm_mode(c.audio_algorithm_mode.as_deref(), c.smart_enabled);
+        let test = c.separation_test.enabled(mode);
+        let mut reopen = self.enabled.load(rel) != c.enabled
+            || self.whitelist_enabled.load(rel) != wl_enabled
+            || self.whitelist_mode_process.load(rel) != by_process
+            || self.whitelist_source_macro.load(rel) != by_macro
+            || self.whitelist_include_tree.load(rel) != c.whitelist_include_tree
+            || self.algorithm_mode.load(rel) != mode
+            || self.separation_test.load(rel) != test;
         self.enabled.store(c.enabled, rel);
         self.master_gain.store(c.master_gain_pct.clamp(0, 150), rel);
         self.low_gain.store(c.low_gain_pct.clamp(0, 200), rel);
@@ -471,27 +492,33 @@ impl AudioHapState {
         self.whitelist_filter.store(c.whitelist_filter, rel);
         /* ★v24.51: 遗留别名与新开关取或 —— 老 Config.toml 的 whitelist_filter=true
          * 仍能生效; 新配置一律用 whitelist_enabled。 */
-        self.whitelist_enabled
-            .store(c.whitelist_enabled || c.whitelist_filter, rel);
-        if let Ok(mut v) = self.whitelist_processes.lock() {
-            *v = c.whitelist_processes.clone();
+        self.whitelist_enabled.store(wl_enabled, rel);
+        self.whitelist_mode_process.store(by_process, rel);
+        self.whitelist_source_macro.store(by_macro, rel);
+        self.whitelist_include_tree.store(c.whitelist_include_tree, rel);
+        {
+            let mut list = self.whitelist_processes.lock().unwrap_or_else(|e| e.into_inner());
+            if *list != c.whitelist_processes {
+                list.clone_from(&c.whitelist_processes);
+                reopen = true;
+            }
         }
-        self.whitelist_mode_process
-            .store(c.whitelist_mode.eq_ignore_ascii_case("process"), rel);
-        self.whitelist_source_macro
-            .store(!c.whitelist_source.eq_ignore_ascii_case("custom"), rel);
-        self.whitelist_include_tree
-            .store(c.whitelist_include_tree, rel);
-        /* ★R2.21 采集输出设备: 与配置序号同一写入边界发布。 */
-        if let Ok(mut id) = self.capture_device_id.lock() {
-            *id = c.capture_device_id.clone();
+        {
+            let mut id = self.capture_device_id.lock().unwrap_or_else(|e| e.into_inner());
+            if *id != c.capture_device_id {
+                id.clone_from(&c.capture_device_id);
+                reopen = true;
+            }
+        }
+        if reopen {
+            // 连续 A→B→A 也必须换采集代，不能只比较轮询时刻的最终值。
+            self.capture_seq.fetch_add(1, rel);
         }
         self.smart_enabled.store(c.smart_enabled, rel);
         self.smart_strength.store(c.smart_strength_pct.clamp(0, 100), rel);
         self.smart_duration.store(c.smart_duration_pct.clamp(0, 100), rel);
         /* ★C/D 模式: 解析显式模式字段 (None = 旧配置按 smart_enabled 推导)。
          * 非法字符串降级 B 并记一次日志 (不刷屏)。 */
-        let mode = resolve_algorithm_mode(c.audio_algorithm_mode.as_deref(), c.smart_enabled);
         if let Some(raw) = c.audio_algorithm_mode.as_deref() {
             if !matches!(raw.to_ascii_lowercase().as_str(), "a" | "b" | "c" | "d") {
                 static LOGGED: AtomicBool = AtomicBool::new(false);
@@ -502,11 +529,12 @@ impl AudioHapState {
                 }
             }
         }
-        if self.algorithm_mode.load(rel) != mode || mode == AUDIO_ALGO_D {
+        if reopen || mode == AUDIO_ALGO_D {
             self.calibrate_until.store(0, rel);
             self.calib_result.store(0, rel);
         }
         self.algorithm_mode.store(mode, rel);
+        self.separation_test.store(test, rel);
         self.d_profile_id.store(crate::config::audio_snapshot::d_profile_code(c.d_profile_id.as_deref()), rel);
         self.d_profile_revision.store(c.d_profile_revision, rel);
         self.c_upgrade.store(c.c_upgrade_pct.clamp(0, 100), rel);
@@ -525,6 +553,22 @@ impl AudioHapState {
         }
         self.audio_config_seq.fetch_add(1, Ordering::Release);
         drop(_writer);
+        if reopen { self.wake_engine(); }
+    }
+
+    // 锁内置位：配置在 wait 前一刻变更也不丢唤醒。重复变更只需要读一次最终快照。
+    pub(crate) fn wake_engine(&self) {
+        let (flag, cv) = &self.idle_wake;
+        *flag.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_one();
+    }
+
+    pub(crate) fn wait_for_change(&self, timeout: std::time::Duration) {
+        let (flag, cv) = &self.idle_wake;
+        let lock = flag.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut pending, _) = cv.wait_timeout_while(lock, timeout, |v| !*v)
+            .unwrap_or_else(|e| e.into_inner());
+        *pending = false;
     }
 
     /// 测试/自检注入 sink（起线程前调用）。生产不直接绕过 XInput 的测试需要显式注入。
@@ -553,6 +597,7 @@ impl AudioHapState {
         let now = crate::vibration::now_ms_u64();
         self.self_check_until
             .store(now.saturating_add(500), Ordering::Relaxed);
+        self.wake_engine();
     }
 
     /// 自检脉冲是否仍在有效期 (震动线程用它临时放行音频输出通道)。
@@ -593,6 +638,22 @@ impl AudioHapState {
 mod tests {
     use super::*;
     use crate::config::AudioHapticsConfig;
+
+    #[test]
+    fn source_change_and_self_check_wake_only_once() {
+        let s = AudioHapState::default();
+        let mut c = AudioHapticsConfig::default();
+        c.enabled = true;
+        s.apply_config(&c);
+        assert!(*s.idle_wake.0.lock().unwrap());
+        s.wait_for_change(std::time::Duration::ZERO);
+        assert!(!*s.idle_wake.0.lock().unwrap());
+        c.master_gain_pct = 88;
+        s.apply_config(&c);
+        assert!(!*s.idle_wake.0.lock().unwrap());
+        s.request_self_check();
+        assert!(*s.idle_wake.0.lock().unwrap());
+    }
 
     #[test]
     fn audio_state_defaults_are_zero_and_off() {
@@ -691,6 +752,36 @@ mod tests {
         c.attack_pct = 6;
         s.apply_config(&c);
         assert_eq!(s.d_profile_id.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn tuning_invalidates_output_but_only_hard_boundaries_reopen_capture() {
+        let st = AudioHapState::default();
+        let mut c = AudioHapticsConfig::default();
+        c.enabled = true;
+        c.audio_algorithm_mode = Some("c".into());
+        st.apply_config(&c);
+        let revision = || st.capture_seq.load(Ordering::Relaxed);
+        let start = revision();
+        let old = st.audio_config_token();
+        for gain in 25..125 {
+            c.master_gain_pct = gain;
+            st.apply_config(&c);
+        }
+        assert!(!st.audio_config_stable(old));
+        assert_eq!(revision(), start);
+        c.separation_test.set(2, true);
+        st.apply_config(&c);
+        c.separation_test.set(2, false);
+        st.apply_config(&c);
+        assert_eq!(revision(), start + 2);
+        c.capture_device_id = "other".into();
+        st.apply_config(&c);
+        c.whitelist_processes.push("game.exe".into());
+        st.apply_config(&c);
+        c.audio_algorithm_mode = Some("d".into());
+        st.apply_config(&c);
+        assert_eq!(revision(), start + 5);
     }
 
     /// ★C 模式: apply_config 镜像 algorithm_mode/C 参数; 旧配置 (无 mode 字段)

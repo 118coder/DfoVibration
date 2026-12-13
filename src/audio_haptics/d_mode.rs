@@ -14,6 +14,7 @@
 //! - 非 48kHz 输入按原版 `sub_14005BCE0` 的整数相位线性插值到 48kHz，始终每 384 样本一步；
 //!   重采样已按汇编恢复并通过分包/块长测试，尚未对原版采集函数做机器码动态差分。
 
+use super::separation::Separator;
 use crate::audio_haptics::mapping::EngineParams;
 use crate::audio_haptics::xbox_original::{XboxChannel, XboxParams};
 
@@ -175,6 +176,7 @@ pub fn calibrated_params(profile: XboxProfile) -> XboxParams {
 
 /// D 模式状态：左右各一条原版 `XboxChannel` + 8ms 块累计。
 pub struct DMode {
+    split: Option<Box<TestChannels>>,
     left: XboxChannel,
     right: XboxChannel,
     /// 原版 caller 是 SSE float：v345/v346 用 f32 逐次累加。
@@ -188,8 +190,28 @@ pub struct DMode {
     last_r: f32,
 }
 
+// 只有勾选 D 实验开关时才保留逐声道 PCM 和周期历史。窗口严格对齐原版 step。
+const BLOCK: usize = 48 * D_PERIOD_MS as usize;
+struct TestChannels {
+    samples: [[f32; BLOCK]; 2],
+    filters: [Separator; 2],
+}
+
+impl TestChannels {
+    fn new() -> Self {
+        Self {
+            samples: [[0.0; BLOCK]; 2],
+            filters: std::array::from_fn(|_| Separator::new(48_000.0)),
+        }
+    }
+}
+
 impl DMode {
     pub fn new(sample_rate: f32) -> Self {
+        Self::with_test(sample_rate, false)
+    }
+
+    pub(super) fn with_test(sample_rate: f32, test: bool) -> Self {
         let rate = if sample_rate.is_finite() && sample_rate > 0.0 {
             sample_rate
         } else {
@@ -197,6 +219,7 @@ impl DMode {
         };
         let source_rate = rate.round().max(1.0) as u32;
         Self {
+            split: test.then(|| Box::new(TestChannels::new())),
             left: XboxChannel::default(),
             right: XboxChannel::default(),
             sum_l: 0.0,
@@ -211,6 +234,9 @@ impl DMode {
     }
 
     pub fn reset(&mut self) {
+        if let Some(split) = &mut self.split {
+            **split = TestChannels::new();
+        }
         self.left.reset();
         self.right.reset();
         self.sum_l = 0.0;
@@ -298,6 +324,10 @@ impl DMode {
     fn push_48k<F: FnMut(f32, f32)>(
         &mut self, l: f32, r: f32, p: &XboxParams, on_block: &mut F,
     ) {
+        if let Some(split) = &mut self.split {
+            split.samples[0][self.count as usize] = l;
+            split.samples[1][self.count as usize] = r;
+        }
         self.sum_l += l * l;
         self.sum_r += r * r;
         self.count += 1;
@@ -315,7 +345,13 @@ impl DMode {
         let rms_l = (self.sum_l / n).sqrt();
         let rms_r = (self.sum_r / n).sqrt();
         self.clear_partial();
-        self.finish_block_with_rms(rms_l, rms_r, p);
+        if let Some(split) = &mut self.split {
+            let l = split.filters[0].analyze(&split.samples[0]).full;
+            let r = split.filters[1].analyze(&split.samples[1]).full;
+            self.finish_block_with_rms(rms_l * l, rms_r * r, p);
+        } else {
+            self.finish_block_with_rms(rms_l, rms_r, p);
+        }
     }
 
     fn finish_block_with_rms(&mut self, rms_l: f32, rms_r: f32, p: &XboxParams) {

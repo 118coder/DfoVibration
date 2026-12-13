@@ -70,7 +70,7 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
         tele: &Option<AudioTelemetry>,
-        enabled: bool,
+        running: bool,
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
         use crate::state::audio_state::{
@@ -130,13 +130,28 @@ impl SorahkGui {
                 "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
             };
             ui.label(th.hint_text(one_liner));
+            if is_b || is_c {
+                ui.label(th.hint_text(
+                    "切换窗口的时候产生震动是正常的，是智能算法正在提取样本进行重新识别",
+                ));
+            }
             ui.add_space(SP_XS);
+            if !is_a && !dirty {
+                let mut test = audio.separation_test.enabled(mode);
+                if check_row(
+                    ui, th, &mut test, "新算法测试",
+                    "减少对白引起的震动，尽量保留打击和技能音效。",
+                    "只影响震动，不改变听到的声音。B、C、D 分别记忆；取消勾选即用原算法。",
+                ) {
+                    self.backend.update_audio_config(|a| a.separation_test.set(mode, test));
+                    dirty = true;
+                }
+            }
             /* 首屏只留一行状态: 运行/等待一句话, 详细判定在下面「实时监测」卡片,
              * 详细参数在「更多设置 → 模式参数」。
              * 总开关关着时这里干脆不显示状态 —— 上面 hero 卡已经说了"未开启",
              * 再说一遍既重复又容易和旧版的"运行中"文案打架。 */
-            if enabled {
-                if let Some(t) = tele {
+            if running && let Some(t) = tele {
                 let line = if is_c {
                     let music_txt = match t.c_music_state {
                         MUSIC_LOCK => "BGM 锁定",
@@ -155,7 +170,6 @@ impl SorahkGui {
                     "运行中 · 智能层未参与输出".to_string()
                 };
                 ui.label(th.hint_text(line));
-                }
             }
         });
         dirty
@@ -349,10 +363,10 @@ impl SorahkGui {
         let th = self.theme();
         /* ★R2.14 帧首 gather: config 子结构 clone + 遥测/状态/校准各取一次,
          * 之后整帧渲染只读局部、随时发 backend 命令 (写即镜像 + 去抖落盘)。 */
-        let audio = self.backend.with_config(|c| c.audio_haptics.clone());
+        let audio = self.backend.audio_frame();
         let enabled = audio.enabled;
         let status = self.backend.audio_status_code();
-        let calib = self.backend.snapshot().audio.calib_result;
+        let calib = self.backend.audio_calibration_result();
         let tele: Option<AudioTelemetry> = self.backend.audio_telemetry();
 
         /* ★R2.16b 分级排版 (用户拍板): 首屏只留 5 块 ——
@@ -363,7 +377,7 @@ impl SorahkGui {
         // ① 开不开
         self.audio_hero(ui, &th, &tele, status, enabled);
         // ② 模式 (精简: A/B/C/D 四档 + 一句话 + 一行状态)
-        if self.audio_smart_card(ui, &th, &audio, &tele, enabled) {
+        if self.audio_smart_card(ui, &th, &audio, &tele, enabled && status == AUDIO_STATUS_RUNNING) {
             ctx.request_repaint();
             return; // 本帧其余控件不能再用切换前的配置快照写回。
         }
@@ -652,7 +666,14 @@ impl SorahkGui {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for (i, p) in presets.iter().enumerate().skip(start).take(cols) {
-                            let (scene, feel) = preset_copy(p.name);
+                            let (scene, mut feel) = preset_copy(p.name);
+                            if audio.separation_test.enabled(mode) {
+                                feel = match p.name {
+                                    "清晰音效" => "减轻对白震动，突出打击和技能音效",
+                                    "全频强烈" | "全频强劲" => "全频反馈，同时减轻对白震动",
+                                    _ => feel,
+                                };
+                            }
                             if preset_tile(
                                 ui,
                                 th,
@@ -1132,40 +1153,7 @@ impl SorahkGui {
                         ui.add_space(SP_XS);
                         /* ★R2.21 采集输出设备: 默认 = 系统当前默认输出设备;
                          * 手动选中某台后, 全设备环回固定抓那台, 不受系统默认设备切换影响。 */
-                        let devices = crate::audio_haptics::list_render_devices();
-                        let cur = audio.capture_device_id.as_str();
-                        let mut dev_sel = if cur.is_empty() {
-                            0usize
-                        } else {
-                            devices
-                                .iter()
-                                .position(|(id, _)| id == cur)
-                                .map(|i| i + 1)
-                                .unwrap_or(0)
-                        };
-                        let before_sel = dev_sel;
-                        let default_label = "系统默认输出设备（跟随系统切换）";
-                        let selected_text = if dev_sel == 0 {
-                            default_label.to_string()
-                        } else {
-                            devices
-                                .get(dev_sel - 1)
-                                .map(|(_, n)| n.clone())
-                                .unwrap_or_else(|| default_label.to_string())
-                        };
-                        egui::ComboBox::from_id_salt("audio_capture_device")
-                            .selected_text(selected_text)
-                            .width(240.0)
-                            .show_ui(ui, |ui| {
-                                if ui.selectable_label(dev_sel == 0, default_label).clicked() {
-                                    dev_sel = 0;
-                                }
-                                for (i, (_, name)) in devices.iter().enumerate() {
-                                    if ui.selectable_label(dev_sel == i + 1, name).clicked() {
-                                        dev_sel = i + 1;
-                                    }
-                                }
-                            });
+                        let chosen = self.audio_devices.choose(ui, &audio.capture_device_id);
                         ui.label(
                             egui::RichText::new(
                                 "默认跟随系统默认输出设备；抓不到声音时在这里手动指定那台设备（仅全设备环回生效）",
@@ -1173,12 +1161,7 @@ impl SorahkGui {
                             .size(11.0)
                             .color(th.text_weak),
                         );
-                        if dev_sel != before_sel {
-                            let id = if dev_sel == 0 {
-                                String::new()
-                            } else {
-                                devices[dev_sel - 1].0.clone()
-                            };
+                        if let Some(id) = chosen {
                             self.backend
                                 .update_audio_config(|a| a.capture_device_id = id);
                             dirty = true;
@@ -1468,7 +1451,7 @@ impl SorahkGui {
                     .on_hover_text("把当前所有音频震动参数导出成一个 .toml 文件（存在程序目录），可以发给别人或换电脑用")
                     .clicked()
                 {
-                    let entry = Self::snapshot_config_entry(audio, &audio.preset.clone());
+                    let entry = Self::snapshot_config_entry(audio, &audio.preset);
                     match toml::to_string_pretty(&entry) {
                         Ok(body) => {
                             let content = format!(
@@ -1743,6 +1726,7 @@ pub(super) fn preset_tile(
 ) -> egui::Response {
     let h = 66.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    if !ui.is_rect_visible(rect) { return response; }
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip);
@@ -1912,6 +1896,7 @@ fn mode_banner(ui: &mut egui::Ui, th: &Theme, mode: u8) {
 fn draw_spectrum(ui: &mut egui::Ui, th: &Theme, t: &AudioTelemetry) {
     let desired = egui::vec2(ui.available_width(), 108.0);
     let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    if !ui.is_rect_visible(rect) { return; }
     let p = ui.painter_at(rect);
     let radius = 8.0;
 
@@ -1992,6 +1977,7 @@ fn motor_bar(ui: &mut egui::Ui, th: &Theme, label: &str, lvl: f32, color: egui::
         egui::vec2(ui.available_width(), 26.0),
         egui::Sense::hover(),
     );
+    if !ui.is_rect_visible(rect) { return; }
     let p = ui.painter_at(rect);
     let lvl = lvl.clamp(0.0, 1.0);
 

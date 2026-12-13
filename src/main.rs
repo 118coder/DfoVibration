@@ -67,10 +67,43 @@ fn setup_panic_hook() {
     }));
 }
 
+/// 截图只读，不得走正常启动的建档、路线迁移或坏文件隔离流程。
+fn read_headless_config(path: &std::path::Path) -> AppConfig {
+    let mut cfg = AppConfig::load_from_file(path).unwrap_or_default();
+    if !cfg.load_vibration_from_file(AppConfig::vibration_path_for(path)).unwrap_or(false) {
+        cfg.vibration = config::VibrationConfig::default();
+        cfg.vibration_presets = config::default_vibration_presets();
+    }
+    cfg
+}
+
+#[test]
+fn preview_never_creates_repairs_or_migrates_user_files() {
+    let dir = std::env::temp_dir().join(format!("sorahk_preview_{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("Config.toml");
+    let vib = AppConfig::vibration_path_for(&path);
+    let _ = read_headless_config(&path);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::write(&vib, "[broken").unwrap();
+    for legacy in [false, true] {
+        let mut cfg = AppConfig::default();
+        cfg.vib_legacy_client = legacy;
+        cfg.save_config_only(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(read_headless_config(&path).vib_legacy_client, legacy);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&vib).unwrap(), "[broken");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(vib).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 /// `--headless-shots` 的实现: 读配置 → 批量渲染导出 → 打印清单后退出。
 fn run_headless_shots(plan: &gui::headless_shots::ShotPlan) -> Result<()> {
-    // 截图不需要真实用户配置里的路径记忆等瞬态; 缺文件时用默认值即可
-    let config = AppConfig::load_or_create("Config.toml").unwrap_or_default();
+    let config = read_headless_config(std::path::Path::new("Config.toml"));
 
     println!(
         "[headless] 输出目录: {} · 尺寸 {}x{} @{}x · 主题 {:?}",

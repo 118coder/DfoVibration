@@ -40,7 +40,6 @@ use egui::epaint::Primitive;
 
 use crate::config::AppConfig;
 use crate::gui::SorahkGui;
-use crate::state::AppState;
 
 /// 无头渲染参数。
 #[derive(Debug, Clone)]
@@ -244,10 +243,7 @@ impl HeadlessGui {
         let headless = Headless::new(opts, language);
         /* ★R2.14 前后端分离: 无头渲染同样经 backend (配置权威)。
          * AppState 仅读配置、不启后台线程 (挂钩子/托盘/引擎都在 main.rs), 无头环境安全。 */
-        let state = std::sync::Arc::new(AppState::new(config.clone())?);
-        let backend: crate::backend::Backend = std::sync::Arc::new(
-            crate::backend::BackendService::new(state, config, "Config.toml"),
-        );
+        let backend = std::sync::Arc::new(crate::backend::BackendService::for_preview(config)?);
         let gui = SorahkGui::new(backend);
         Ok(Self { headless, gui })
     }
@@ -463,8 +459,43 @@ pub fn write_png(path: &std::path::Path, w: u32, h: u32, rgb: &[u8]) -> anyhow::
 }
 
 #[cfg(test)]
+mod audio_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_preview_keeps_the_draft_and_restores_the_original_pause() {
+        use crate::gui::{DialogForShot, types::Page};
+        let mut app = HeadlessGui::new(AppConfig::default(), HeadlessOptions::default()).unwrap();
+        app.gui.skip_first_run_for_shot();
+        app.gui.set_page(Page::Vibration);
+        app.gui.set_prewarmed_textures(None, None, app.gui.dark_mode());
+        let dialog = DialogForShot::Settings;
+        for paused in [false, true] {
+            app.gui.backend.set_paused(paused);
+            app.gui.set_dialog(dialog, true);
+            assert!(app.gui.backend.is_paused());
+            app.gui.temp_config.as_mut().unwrap().switch_key = "draft-only".into();
+            app.gui.open_settings_dialog(); // 非模态：弹窗还在时再次点齿轮
+            let out = app.warmup(4);
+            let title = app.gui.translations.settings_dialog_title();
+            assert!(out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == title)
+            }));
+            assert_eq!(app.gui.temp_config.as_ref().unwrap().switch_key, "draft-only");
+            app.gui.set_dialog(dialog, false);
+            assert!(!app.gui.show_settings_dialog && app.gui.temp_config.is_none());
+            assert_eq!(app.gui.backend.is_paused(), paused);
+            assert!(app.gui.backend.with_config(|c| c.switch_key != "draft-only"));
+        }
+        app.gui.backend.set_paused(false);
+        app.gui.set_dialog(dialog, true);
+        app.gui.temp_config = None; // 异常快照也要解除进入弹窗时的暂停
+        app.warmup(2);
+        assert!(!app.gui.show_settings_dialog && !app.gui.backend.is_paused());
+    }
 
     /// 预乘混合规则: 50% 不透明的白 (预乘 = 128,128,128,128) 盖在**不透明黑**上,
     /// 结果应为 50% 灰 (~128), 而不是被当成"纯白半透明"叠出更亮的值。

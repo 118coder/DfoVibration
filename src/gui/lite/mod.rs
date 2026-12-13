@@ -209,7 +209,7 @@ impl SorahkGui {
         ctx.request_repaint_after(Duration::from_millis(if focused { 100 } else { 250 }));
 
         let th = self.theme();
-        let audio = self.backend.with_config(|c| c.audio_haptics.clone());
+        let audio = self.backend.audio_frame();
         let tele = self.backend.audio_telemetry();
         let status = self.backend.audio_status_code();
 
@@ -355,7 +355,7 @@ impl SorahkGui {
                 widgets::hairline(ui, th);
                 ui.add_space(SP_XS);
                 let (color, text) = footer_status(th, audio.enabled, status, tele);
-                let entries = effective_whitelist(self).0.len();
+                let entries = effective_whitelist_count(self);
                 ui.horizontal(|ui| {
                     widgets::status_dot(ui, color, false, 3.5);
                     ui.add_space(SP_XS);
@@ -420,18 +420,22 @@ pub(super) fn file_name(path: &str) -> String {
 /// Lite 页面永远显示"实际生效的那一份", 这样"看到的 == 生效的";
 /// 一旦用户改动, 就整表落到 custom (见 `BackendService::audio_whitelist_commit`)。
 pub(super) fn effective_whitelist(gui: &SorahkGui) -> (Vec<String>, bool) {
-    let (src, macro_list, custom_list) = gui.backend.with_config(|c| {
-        (
-            c.audio_haptics.whitelist_source.clone(),
-            c.process_whitelist.clone(),
-            c.audio_haptics.whitelist_processes.clone(),
-        )
-    });
-    if src.eq_ignore_ascii_case("custom") {
-        (custom_list, false)
+    gui.backend.with_config(|c| {
+        let (entries, from_macro) = selected_whitelist(c);
+        (entries.to_vec(), from_macro)
+    })
+}
+
+fn selected_whitelist(c: &crate::config::AppConfig) -> (&[String], bool) {
+    if c.audio_haptics.whitelist_source.eq_ignore_ascii_case("custom") {
+        (&c.audio_haptics.whitelist_processes, false)
     } else {
-        (macro_list, true)
+        (&c.process_whitelist, true)
     }
+}
+
+fn effective_whitelist_count(gui: &SorahkGui) -> usize {
+    gui.backend.with_config(|c| selected_whitelist(c).0.len())
 }
 
 /// 底栏状态文案 + 颜色。

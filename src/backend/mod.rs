@@ -53,13 +53,26 @@ impl BackendService {
     /// `config`：已加载的配置 (main.rs 的 `load_or_create` 结果)；
     /// `config_path`：通常 `"Config.toml"` (相对工作目录，与旧 GUI 完全一致)。
     pub fn new(app_state: Arc<AppState>, config: crate::config::AppConfig, config_path: &str) -> Self {
-        let cfg = Arc::new(ConfigStore::new(config, config_path));
+        Self::with_store(app_state, ConfigStore::new(config, config_path))
+    }
+
+    /// 预览不能挂永久保存线程、写工作目录配置或自动查更新。
+    pub(crate) fn for_preview(mut config: crate::config::AppConfig) -> anyhow::Result<Self> {
+        config.update.auto_check = false;
+        let state = Arc::new(AppState::new(config.clone())?);
+        Ok(Self::with_store(state, ConfigStore::in_memory(config)))
+    }
+
+    fn with_store(app_state: Arc<AppState>, store: ConfigStore) -> Self {
+        let cfg = Arc::new(store);
         /* ★R2.14: 启动即挂预设切换键 (旧 GUI 首帧 sync_preset_switch_bindings 的等价物;
          * 之后每次 Commit::Reload 都会重建)。 */
         cfg.with_config(|c| {
             app_state.set_preset_switch_bindings(ConfigStore::build_preset_bindings(c));
         });
-        config_store::spawn_scheduler(cfg.clone());
+        if cfg.path().is_some() {
+            config_store::spawn_scheduler(&cfg);
+        }
         Self {
             cfg,
             app: app_state,
@@ -76,6 +89,11 @@ impl BackendService {
     /// 之后随意 dispatch 命令，避免持读锁跨越写操作。
     pub fn with_config<R>(&self, f: impl FnOnce(&crate::config::AppConfig) -> R) -> R {
         self.cfg.with_config(f)
+    }
+
+    /// 音频页面只读帧快照。未发生配置写入时复用预设/白名单，不在 GUI 持有读锁。
+    pub(crate) fn audio_frame(&self) -> std::sync::Arc<crate::config::AudioHapticsConfig> {
+        self.cfg.audio_frame()
     }
 
     /// 写配置 + 按 [`Commit`] 档位落盘/热重载 (UI 写配置唯一入口)。
@@ -220,28 +238,30 @@ impl BackendService {
             ],
         };
 
-        let audio = AudioSnap {
+        // 同一个快照里的两侧电平、频谱和白名单来自同一帧。只取一次锁，不重复克隆字符串。
+        let (motor_l, motor_r) = app.audio_hap.output();
+        let audio = app.audio_hap.telemetry_snapshot(|t| AudioSnap {
             enabled: app.audio_hap.is_enabled(),
             status: app.audio_hap.status_name().to_string(),
-            motor_l: app.audio_hap.output().0,
-            motor_r: app.audio_hap.output().1,
-            bands: app.audio_hap.telemetry_bands(),
-            band_peak: app.audio_hap.telemetry_band_peak(),
-            level_l: app.audio_hap.telemetry_level().0,
-            level_r: app.audio_hap.telemetry_level().1,
-            mode: app.audio_hap.telemetry_mode(),
-            noise_floor: app.audio_hap.telemetry_noise_floor(),
-            transient: app.audio_hap.telemetry_transient(),
-            threshold_eff: app.audio_hap.telemetry_threshold_eff(),
-            wl_entries: app.audio_hap.telemetry_wl_entries(),
-            wl_source: app.audio_hap.telemetry_wl_source().to_string(),
-            wl_foreground: app.audio_hap.telemetry_wl_foreground().to_string(),
-            wl_matched: app.audio_hap.telemetry_wl_matched(),
-            wl_degraded: app.audio_hap.telemetry_wl_degraded(),
-            wl_error: app.audio_hap.telemetry_wl_error().to_string(),
+            motor_l,
+            motor_r,
+            bands: t.bands,
+            band_peak: t.band_peak,
+            level_l: t.level_l,
+            level_r: t.level_r,
+            mode: t.mode,
+            noise_floor: t.noise_floor,
+            transient: t.transient,
+            threshold_eff: t.threshold_eff,
+            wl_entries: t.wl_entries,
+            wl_source: t.wl_source.clone(),
+            wl_foreground: t.wl_foreground.clone(),
+            wl_matched: t.wl_matched,
+            wl_degraded: t.wl_degraded,
+            wl_error: t.wl_error.clone(),
             self_check_active: app.audio_hap.self_check_active(),
-            calib_result: app.audio_hap.calib_result.load(o),
-        };
+            calib_result: self.audio_calibration_result(),
+        });
 
         let update = self.update_snapshot();
         let counts = self.counts_snapshot();
@@ -623,6 +643,14 @@ impl BackendService {
     /// 退出标志 (托盘"退出"置位)。
     pub fn should_exit(&self) -> bool {
         self.app.should_exit()
+    }
+
+    pub fn actual_worker_count(&self) -> usize {
+        self.app.get_actual_worker_count()
+    }
+
+    pub fn vibration_enabled(&self) -> bool {
+        self.app.vibration_enabled.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn is_paused(&self) -> bool {

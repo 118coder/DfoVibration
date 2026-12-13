@@ -10,7 +10,7 @@ use crate::state::AppState;
 use crate::xinput::XInputHandler;
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Global device ownership manager.
 static DEVICE_OWNERSHIP: OnceLock<DeviceOwnership> = OnceLock::new();
@@ -27,6 +27,20 @@ pub fn request_xinput_reset() {
 /// 取出重置请求 (XInput 轮询线程调用, 取走即清除)
 pub fn take_xinput_reset() -> bool {
     XINPUT_RESET_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+// 已连接保持 5ms 蓝牙安全节拍，未连接仍为 100ms。把本轮查询和映射算进周期，
+// 发生长耗时时不追赶连查，至少让出 1ms，避免干扰配对或占满核心。
+fn poll_rest(connected: bool, elapsed: Duration) -> Duration {
+    Duration::from_millis(if connected { 5 } else { 100 })
+        .saturating_sub(elapsed).max(Duration::from_millis(1))
+}
+
+#[test]
+fn poll_budget_includes_work_without_catch_up() {
+    assert_eq!(poll_rest(true, Duration::from_micros(700)), Duration::from_micros(4300));
+    assert_eq!(poll_rest(true, Duration::from_millis(12)), Duration::from_millis(1));
+    assert_eq!(poll_rest(false, Duration::ZERO), Duration::from_millis(100));
 }
 
 /// Input manager for all input sources.
@@ -63,18 +77,13 @@ impl InputManager {
             .name("xinput_thread".to_string())
             .spawn(move || {
                 let mut handler = XInputHandler::new(xinput_state.clone(), xinput_ownership);
+                let mut started = Instant::now();
                 handler.initialize();
-
-                // Poll at 5ms while connected: 1ms hammering of XInputGetState
-                // interferes with Bluetooth gamepad connection handshake
-                // (device won't connect while Sorahk is running). 5ms still
-                // supports 5ms turbo. When NO device is connected, drop to
-                // 100ms idle polling so Bluetooth pairing/handshake is never
-                // disturbed; the moment a device appears we resume fast polling.
                 while !xinput_state.should_exit() {
+                    thread::sleep(poll_rest(handler.any_connected(), started.elapsed()));
+                    if xinput_state.should_exit() { break; }
+                    started = Instant::now();
                     handler.poll();
-                    let fast = handler.any_connected();
-                    thread::sleep(Duration::from_millis(if fast { 5 } else { 100 }));
                 }
             })
             .map_err(|e| anyhow::anyhow!("Failed to start XInput thread: {}", e))?;

@@ -121,6 +121,35 @@ pub fn d_profile_code(id: Option<&str>) -> u8 {
     }
 }
 
+/// 不把实验选项存进参数宏，避免导入预设或第一次进入其它模式时跟着打开。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeparationTest {
+    b: bool,
+    c: bool,
+    d: bool,
+}
+
+impl SeparationTest {
+    pub fn enabled(&self, mode: u8) -> bool {
+        match mode {
+            1 => self.b,
+            2 => self.c,
+            3 => self.d,
+            _ => false,
+        }
+    }
+
+    pub fn set(&mut self, mode: u8, enabled: bool) {
+        match mode {
+            1 => self.b = enabled,
+            2 => self.c = enabled,
+            3 => self.d = enabled,
+            _ => (),
+        }
+    }
+}
+
 impl AudioHapticsConfig {
     /// 与旧 smart_enabled 推导契约一致；不引入 config -> state 依赖。
     pub fn resolved_mode(&self) -> u8 {

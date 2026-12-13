@@ -264,7 +264,7 @@ impl SorahkGui {
         let mut goto_tune = false;
         th.card(ui, None, |ui| {
             ui.horizontal(|ui| {
-                let vib_on = self.backend.snapshot().vibration.enabled;
+                let vib_on = self.backend.vibration_enabled();
                 let (vtext, vcolor, vbg) = if vib_on {
                     ("震动: 开", th.good, th.good_soft)
                 } else {

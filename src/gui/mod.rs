@@ -8,6 +8,7 @@ mod device_info;
 pub mod device_manager_dialog;
 mod error_dialog;
 mod fonts;
+mod audio_devices;
 mod audio_page;
 /* ★R2.12: 组合键纯逻辑 (validate_chord_trigger / validate_all_chords / chord_* )
  * 要能被 tests/ 下的集成测试直接调用, 这里从私有模块放开为 pub。
@@ -315,6 +316,7 @@ pub struct SorahkGui {
     ///  自动打脏标 + 静默 1s 原子落盘, 语义与旧 GUI 一致。)
     /// ★v24.51 音频白名单编辑框缓冲 (逗号/换行分隔的进程名或完整路径)
     pub audio_whitelist_edit: String,
+    audio_devices: audio_devices::DeviceList,
     /// ★v24.61 音频自定义预设「保存为」名称输入框缓冲
     pub audio_preset_name: String,
     /// ★v24.61 音频自定义预设下拉选中项 (config.audio_haptics.presets 下标)
@@ -522,6 +524,7 @@ impl SorahkGui {
             minimal_vib_preset_job,
             minimal_job_block_w: 0.0,
             audio_whitelist_edit,
+            audio_devices: Default::default(),
             audio_preset_name: String::new(),
             audio_user_sel: 0,
             audio_import_sel: 0,
@@ -581,7 +584,9 @@ impl SorahkGui {
             .spawn(move || {
                 /* 手柄先来 (体积小、依赖少), 键盘随后 (重活) —— 谁先好谁先上屏 */
                 let gp = crate::gui::gamepad_mapping::load_gamepad_texture(&ctx, dark);
-                let _ = tx.send(PrewarmTex::Gamepad(dark, gp));
+                if tx.send(PrewarmTex::Gamepad(dark, gp)).is_err() {
+                    return; // 已切主题或进托盘，无需继续光栅化大键盘图。
+                }
                 ctx.request_repaint();
                 let kb = crate::gui::keyboard_quick::load_keyboard_texture(&ctx, dark);
                 let _ = tx.send(PrewarmTex::Keyboard(dark, kb));
@@ -610,7 +615,8 @@ impl SorahkGui {
                     }
                 }
                 Ok(PrewarmTex::Gamepad(dark, tex)) => {
-                    if dark == self.dark_mode {
+                    // 后台只预热 Xbox，不能覆盖已切换好的其它手柄布局。
+                    if dark == self.dark_mode && self.gamepad_layout == gamepad_mapping::layout::PadLayout::Xbox {
                         if let Some(t) = tex {
                             self.gamepad_texture = Some(t);
                             self.gamepad_texture_dark = dark;
@@ -793,7 +799,11 @@ impl SorahkGui {
     /// 打开/关闭指定弹窗, 供截图覆盖"每个弹窗"。
     pub fn set_dialog(&mut self, dialog: DialogForShot, open: bool) {
         match dialog {
-            DialogForShot::Settings => self.show_settings_dialog = open,
+            // 仅设显示位没有编辑快照，弹窗会在第一帧自关，截图实际只有背景。
+            DialogForShot::Settings if open => self.open_settings_dialog(),
+            DialogForShot::Settings => {
+                if self.show_settings_dialog { self.cancel_settings_dialog(); }
+            }
             DialogForShot::About => self.show_about_dialog = open,
             DialogForShot::DeviceManager => {
                 self.show_device_manager = open;
@@ -807,7 +817,7 @@ impl SorahkGui {
 
     /// 跳过首次运行向导 (截图不应被向导遮挡; 正式流程不受影响)。
     pub fn skip_first_run_for_shot(&mut self) {
-        let _ = self.backend.update_config(crate::ui_api::Commit::Save, |c| {
+        let _ = self.backend.update_config(crate::ui_api::Commit::Memory, |c| {
             c.guide_seen = true;
         });
         self.dfo_ask_answered = true;

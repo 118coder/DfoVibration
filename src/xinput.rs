@@ -288,6 +288,7 @@ pub struct XInputHandler {
     state: Arc<AppState>,
     ownership: DeviceOwnership,
     device_states: [Option<XInputDeviceState>; XUSER_MAX_COUNT as usize],
+    next_probe: u32,
 }
 
 /// Information about an XInput device (设备管理弹窗数据; 原 gui/device_manager_dialog.rs, ★R1.1 归位到生产者侧)。
@@ -306,66 +307,73 @@ impl XInputHandler {
             state,
             ownership,
             device_states: [None, None, None, None],
+            next_probe: 0,
         }
     }
 
-    /// Initializes XInput devices and claims ownership.
+    /// 首次轮询和热插拔走同一条路径，直接消费发现设备时的第一份状态。
     pub fn initialize(&mut self) {
-        for user_index in 0..XUSER_MAX_COUNT {
-            let mut state = XINPUT_STATE::default();
-            let result = unsafe { (api().get_state)(user_index, &mut state) };
-            if result == 0 {
-                // Device connected
-                let vid_pid = Self::detect_vid_pid_static(user_index).unwrap_or((XBOX_VID, 0x028E));
-                if self
-                    .ownership
-                    .claim_device(vid_pid, InputSource::XInput(user_index))
-                {
-                    self.device_states[user_index as usize] = Some(XInputDeviceState {
-                        packet_number: state.dwPacketNumber,
-                        last_state: state.Gamepad,
-                        vid_pid,
-                        capture_frames: std::array::from_fn(|_| CaptureFrame::new()),
-                        capture_frame_count: 0,
-                        active_inputs: SmallVec::new(),
-                        active_combos: SmallVec::new(),
-                        last_input_bits: 0,
-                        combo_masks: SmallVec::new(),
-                        layered_index: LayeredComboIndex::new(),
-                        stick_zones: [0; 8],
-                        run_thr: [0; 8],
-                        run_tap_last: std::array::from_fn(|_| std::time::Instant::now()),
-run_gap_ms: [0; 8],
-axis_hist: [[0; 8]; 32],
-axis_hist_t: std::array::from_fn(|_| std::time::Instant::now()),
-axis_hist_len: 0,
-chord_solo_bits: 0,
-chord_exclusive_bits: 0,
-pending_solos: SmallVec::new(),
-pending_switch: None,
-pending_switch_mask: 0,
-chord_masks_cache: SmallVec::new(),
-pending_preset_switch: None,
-preset_switch_ready: None,
-                    });
+        self.poll();
+    }
 
-                    // Register device display info
-                    let stable_device_id = Self::hash_vid_pid_static(vid_pid) as u64;
-                    let display_info = crate::rawinput::DeviceDisplayInfo {
-                        vendor_id: vid_pid.0,
-                        product_id: vid_pid.1,
-                        serial_number: None, // XInput does not provide serial numbers
-                    };
-                    crate::rawinput::register_device_display_info(
-                        stable_device_id & 0xFFFFFFFF,
-                        display_info,
-                    );
-                }
+    fn claim_pad(&mut self, user_index: u32, state: &XINPUT_STATE) -> bool {
+        let vid_pid = Self::detect_vid_pid_static(user_index).unwrap_or((XBOX_VID, 0x028E));
+        if !self.ownership.claim_device(vid_pid, InputSource::XInput(user_index)) {
+            return false;
+        }
+        self.device_states[user_index as usize] = Some(XInputDeviceState {
+            packet_number: state.dwPacketNumber,
+            last_state: state.Gamepad,
+            vid_pid,
+            capture_frames: std::array::from_fn(|_| CaptureFrame::new()),
+            capture_frame_count: 0,
+            active_inputs: SmallVec::new(),
+            active_combos: SmallVec::new(),
+            last_input_bits: 0,
+            combo_masks: SmallVec::new(),
+            layered_index: LayeredComboIndex::new(),
+            stick_zones: [0; 8],
+            run_thr: [0; 8],
+            run_tap_last: std::array::from_fn(|_| std::time::Instant::now()),
+            run_gap_ms: [0; 8],
+            axis_hist: [[0; 8]; 32],
+            axis_hist_t: std::array::from_fn(|_| std::time::Instant::now()),
+            axis_hist_len: 0,
+            chord_solo_bits: 0,
+            chord_exclusive_bits: 0,
+            pending_solos: SmallVec::new(),
+            pending_switch: None,
+            pending_switch_mask: 0,
+            chord_masks_cache: SmallVec::new(),
+            pending_preset_switch: None,
+            preset_switch_ready: None,
+        });
+        crate::rawinput::register_device_display_info(
+            Self::hash_vid_pid_static(vid_pid) as u64 & 0xFFFFFFFF,
+            crate::rawinput::DeviceDisplayInfo {
+                vendor_id: vid_pid.0, product_id: vid_pid.1, serial_number: None,
+            },
+        );
+        true
+    }
+
+    /// 先处理所有在线槽（包括每帧必须结算的组合键），再轮查一个空槽。
+    /// 启动、全断开和手动重置后仍一次查全；已接一只时其余 3 槽最多隔 3 轮。
+    fn poll_order(online: [bool; XUSER_MAX_COUNT as usize], next: &mut u32) -> SmallVec<[u32; 4]> {
+        let mut result = SmallVec::new();
+        for i in 0..XUSER_MAX_COUNT {
+            if online[i as usize] { result.push(i); }
+        }
+        if result.is_empty() {
+            result.extend(0..XUSER_MAX_COUNT);
+        } else if result.len() < online.len() {
+            for _ in 0..XUSER_MAX_COUNT {
+                let i = *next;
+                *next = (i + 1) % XUSER_MAX_COUNT;
+                if !online[i as usize] { result.push(i); break; }
             }
         }
-
-        // 初始化后立即同步全局"XInput 已连接"标记
-        XINPUT_CONNECTED.store(self.any_connected(), Ordering::Relaxed);
+        result
     }
 
     /// Returns true if at least one XInput device is connected.
@@ -462,7 +470,8 @@ preset_switch_ready: None,
             }
         }
 
-        for user_index in 0..XUSER_MAX_COUNT {
+        let online = self.device_states.each_ref().map(Option::is_some);
+        for user_index in Self::poll_order(online, &mut self.next_probe) {
             self.poll_device(user_index);
         }
 
@@ -478,7 +487,9 @@ preset_switch_ready: None,
         match unsafe { (api().get_state)(user_index, &mut state) } {
             0 => {
                 let idx = user_index as usize;
-
+                if self.device_states[idx].is_none() && !self.claim_pad(user_index, &state) {
+                    return;
+                }
                 if let Some(device_state) = &mut self.device_states[idx] {
                     let vid_pid = device_state.vid_pid;
                     let stable_device_id = Self::hash_vid_pid_static(vid_pid) as u64;
@@ -554,42 +565,6 @@ preset_switch_ready: None,
                         if let Some(name) = device_state.preset_switch_ready.take() {
                             self.state.request_preset_switch(&name);
                         }
-                    }
-                } else if self.device_states[idx].is_none() {
-                    let vid_pid =
-                        Self::detect_vid_pid_static(user_index).unwrap_or((XBOX_VID, 0x028E));
-
-                    if self
-                        .ownership
-                        .claim_device(vid_pid, InputSource::XInput(user_index))
-                    {
-                        self.device_states[idx] = Some(XInputDeviceState {
-                            packet_number: state.dwPacketNumber,
-                            last_state: state.Gamepad,
-                            vid_pid,
-                            capture_frames: std::array::from_fn(|_| CaptureFrame::new()),
-                            capture_frame_count: 0,
-                            active_inputs: SmallVec::new(),
-                            active_combos: SmallVec::new(),
-                            last_input_bits: 0,
-                            combo_masks: SmallVec::new(),
-                            layered_index: LayeredComboIndex::new(),
-                            stick_zones: [0; 8],
-                            run_thr: [0; 8],
-                            run_tap_last: std::array::from_fn(|_| std::time::Instant::now()),
-run_gap_ms: [0; 8],
-axis_hist: [[0; 8]; 32],
-axis_hist_t: std::array::from_fn(|_| std::time::Instant::now()),
-axis_hist_len: 0,
-chord_solo_bits: 0,
-chord_exclusive_bits: 0,
-pending_solos: SmallVec::new(),
-pending_switch: None,
-pending_switch_mask: 0,
-chord_masks_cache: SmallVec::new(),
-pending_preset_switch: None,
-preset_switch_ready: None,
-                        });
                     }
                 }
             }
@@ -2164,6 +2139,27 @@ preset_switch_ready: None,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn online_slots_have_priority_and_discovery_is_bounded() {
+        let mut next = 0;
+        let order = |slots, n: &mut u32| XInputHandler::poll_order(slots, n);
+        assert_eq!(&order([false; 4], &mut next)[..], &[0, 1, 2, 3]);
+        for expected in [0,1,2,0] {
+            assert_eq!(&order([false,false,false,true], &mut next)[..], &[3,expected]);
+        }
+        assert_eq!(&order([true; 4], &mut next)[..], &[0, 1, 2, 3]);
+        for mask in 1u8..16 {
+            let online = std::array::from_fn(|i| mask & (1 << i) != 0);
+            let mut seen=0u8;
+            for _ in 0..3 {
+                let ids=order(online,&mut next);
+                assert!(ids.iter().take(mask.count_ones() as usize).all(|&i| online[i as usize]));
+                for i in ids { seen |= 1 << i; }
+            }
+            assert_eq!(seen,15);
+        }
+    }
 
     /// 构造三区检测用的最小 device_state
     fn make_device_state(run_thr: [i16; 8]) -> XInputDeviceState {

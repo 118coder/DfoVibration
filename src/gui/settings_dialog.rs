@@ -284,7 +284,8 @@ impl SorahkGui {
                     // ★C2 重构: 各分区方法内部各自 as_mut() —— 此处只做存在性检查,
                     //   快照存在性与原实现完全等价 (检查后到分区调用之间无人清快照)。
                     if self.temp_config.is_none() {
-                        self.show_settings_dialog = false;
+                        // 不能只关显示位，否则进入设置时的临时暂停和捕获状态会被留下。
+                        should_cancel = true;
                         return;
                     }
                     egui::Frame::NONE
@@ -455,29 +456,34 @@ impl SorahkGui {
         }
 
         if should_cancel {
-            self.show_settings_dialog = false;
-            self.temp_config = None;
-            self.key_capture_mode = KeyCaptureMode::None;
-            self.duplicate_mapping_error = None;
-            self.duplicate_process_error = None;
-            self.backend.set_pad_capture(false);
-            // Clear input fields
-            self.new_mapping_trigger.clear();
-            self.new_mapping_target.clear();
-            self.new_mapping_target_keys.clear();
-            self.new_mapping_interval.clear();
-            self.new_mapping_duration.clear();
-            self.new_mapping_note.clear();
-            self.preset_rename_target.clear();
-            self.preset_rename_input.clear();
+            self.cancel_settings_dialog();
+        }
+    }
 
-            // Restore previous paused state after exiting settings
-            if let Some(was_paused) = self.was_paused_before_settings.take()
-                && !was_paused
-            {
-                // Resume key repeat without notification (silent resume)
-                self.backend.set_paused(false);
-            }
+    /// 交互取消和无头预览共用收尾，绝不提交草稿。
+    pub(super) fn cancel_settings_dialog(&mut self) {
+        self.show_settings_dialog = false;
+        self.temp_config = None;
+        self.key_capture_mode = KeyCaptureMode::None;
+        self.duplicate_mapping_error = None;
+        self.duplicate_process_error = None;
+        self.backend.set_pad_capture(false);
+        // Clear input fields
+        self.new_mapping_trigger.clear();
+        self.new_mapping_target.clear();
+        self.new_mapping_target_keys.clear();
+        self.new_mapping_interval.clear();
+        self.new_mapping_duration.clear();
+        self.new_mapping_note.clear();
+        self.preset_rename_target.clear();
+        self.preset_rename_input.clear();
+
+        // Restore previous paused state after exiting settings
+        if let Some(was_paused) = self.was_paused_before_settings.take()
+            && !was_paused
+        {
+            // Resume key repeat without notification (silent resume)
+            self.backend.set_paused(false);
         }
     }
 

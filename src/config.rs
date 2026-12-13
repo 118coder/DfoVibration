@@ -1682,6 +1682,9 @@ pub struct AudioHapticsConfig {
     /// 开 = 扳机按下期间握把音频震动让位给扳机; 关 = 两路互不干扰。
     #[serde(default)]
     pub trigger_mute_grip_on_press: bool,
+    /// 只跟模式走，不属于预设、手感快照或全局智能开关。旧配置默认全关。
+    #[serde(default)]
+    pub separation_test: audio_snapshot::SeparationTest,
 }
 
 impl Default for AudioHapticsConfig {
@@ -1736,6 +1739,7 @@ impl Default for AudioHapticsConfig {
             trigger_audio_mix_enabled: false,
             trigger_audio_weight_pct: 0,
             trigger_mute_grip_on_press: false,
+            separation_test: Default::default(),
         }
     }
 }

@@ -622,6 +622,20 @@
     }
 
     #[test]
+    fn mouse_listener_tracks_only_physical_triggers_on_reload() {
+        let mut cfg = AppConfig::default();
+        cfg.mappings = vec![toml::from_str("trigger_key = 'F8'\ntarget_keys = ['MOUSE_LEFT']").unwrap()];
+        let state = AppState::new(cfg.clone()).unwrap();
+        assert!(!state.needs_mouse_listener());
+        cfg.mappings[0].trigger_key = "MB4".to_string();
+        state.reload_config(cfg.clone()).unwrap();
+        assert!(state.needs_mouse_listener());
+        cfg.mappings.clear();
+        state.reload_config(cfg).unwrap();
+        assert!(!state.needs_mouse_listener());
+    }
+
+    #[test]
     fn test_app_state_reload_config() {
         let config = AppConfig::default();
         let state = AppState::new(config).unwrap();

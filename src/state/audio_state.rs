@@ -171,7 +171,7 @@ pub struct AudioHapState {
     pub whitelist_mode_process: AtomicBool,
     /// ★v24.52 条目来源: true = 复用连发白名单 (默认), false = 本页自定义列表
     pub whitelist_source_macro: AtomicBool,
-    /// 进程环回是否含子进程
+    /// 兼容旧字段；Windows 进程监听必须包含目标树，false 会排除目标。
     pub whitelist_include_tree: AtomicBool,
     // ── ★AI 智能增强 (B 模式) 参数镜像 ──
     /// false=A 经典 / true=B AI 智能 (唯一权威开关)
@@ -465,7 +465,6 @@ impl AudioHapState {
             || self.whitelist_enabled.load(rel) != wl_enabled
             || self.whitelist_mode_process.load(rel) != by_process
             || self.whitelist_source_macro.load(rel) != by_macro
-            || self.whitelist_include_tree.load(rel) != c.whitelist_include_tree
             || self.algorithm_mode.load(rel) != mode
             || self.separation_test.load(rel) != test;
         self.enabled.store(c.enabled, rel);
@@ -495,7 +494,7 @@ impl AudioHapState {
         self.whitelist_enabled.store(wl_enabled, rel);
         self.whitelist_mode_process.store(by_process, rel);
         self.whitelist_source_macro.store(by_macro, rel);
-        self.whitelist_include_tree.store(c.whitelist_include_tree, rel);
+        self.whitelist_include_tree.store(true, rel);
         {
             let mut list = self.whitelist_processes.lock().unwrap_or_else(|e| e.into_inner());
             if *list != c.whitelist_processes {
@@ -677,6 +676,7 @@ mod tests {
         let s = AudioHapState::default();
         let mut c = AudioHapticsConfig::default();
         c.enabled = true;
+        c.whitelist_include_tree = false; // 旧配置也绝不能反选目标游戏
         c.master_gain_pct = 300; // 超界 → 收敛到 150
         c.mask_threshold = 99999; // 超界 → 收敛到 1200
         c.whitelist_filter = true;
@@ -685,6 +685,7 @@ mod tests {
         assert_eq!(s.master_gain.load(Ordering::Relaxed), 150);
         assert_eq!(s.mask_threshold.load(Ordering::Relaxed), 1200);
         assert!(s.whitelist_filter.load(Ordering::Relaxed));
+        assert!(s.whitelist_include_tree.load(Ordering::Relaxed));
         // 关闭 → 输出/状态归零
         c.enabled = false;
         s.out_l.store(1234, Ordering::Relaxed);

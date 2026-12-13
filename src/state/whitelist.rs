@@ -133,6 +133,10 @@ impl AppState {
         }
     }
 
+    pub(crate) fn simple_game_match(&self) -> bool {
+        self.whitelist_simple_mode.load(Ordering::Relaxed)
+    }
+
     /// ★v24.52 音频白名单复用连发白名单: 只读快照 (绝不修改连发状态)。
     /// 快照需要独立 Vec (音频线程持有期间不随配置变化) —— 低频路径 (500ms 一次), 克隆无妨。
     pub(crate) fn process_whitelist_snapshot(&self) -> Vec<String> {
@@ -244,13 +248,19 @@ impl AppState {
         let hwnd = Self::foreground_hwnd();
         {
             let cache = util::read_guard(&self.cached_process_info);
-            if cache.hwnd == hwnd && cache.at.elapsed() < BACKSTOP {
+            // 启动/切窗时取不到进程名只短暂缓存，避免首个失败拖住后续识别。
+            let ttl = if cache.probe.as_ref().is_some_and(|p| p.name.is_some()) {
+                BACKSTOP
+            } else {
+                Duration::from_millis(100)
+            };
+            if cache.hwnd == hwnd && cache.at.elapsed() < ttl {
                 return cache.probe.clone();
             }
         }
         let probe = Self::foreground_probe().map(Arc::new);
         // 探测期间前台发生切换时，不能把后一个进程缓存到前一个窗口的键下。
-        if Self::foreground_hwnd() != hwnd { return probe; }
+        if Self::foreground_hwnd() != hwnd { return None; }
         *util::write_guard(&self.cached_process_info) = ForegroundCache {
             hwnd,
             probe: probe.clone(),

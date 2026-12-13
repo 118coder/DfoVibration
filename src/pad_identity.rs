@@ -11,6 +11,9 @@
 //! 协议报告构造 (字节布局) 仍留在 `native_haptics::report`, 职责边界清晰:
 //!   本模块回答"这是谁", report 回答"怎么给它发震动"。
 
+/// 只用于界面名称。不能用品牌推断 XInput 槽位、扳机能力或写入协议。
+pub mod brands;
+
 /// Sony (PS5 DualSense)
 pub const SONY: u16 = 0x054c;
 pub const DUALSENSE: u16 = 0x0ce6;

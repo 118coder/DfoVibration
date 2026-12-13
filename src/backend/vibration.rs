@@ -16,6 +16,10 @@ use crate::ui_api::Commit;
 use crate::vibration::params::{config_from_params, params_from_config};
 
 impl BackendService {
+    pub(crate) fn pad_labels(&self) -> std::sync::Arc<str> {
+        crate::util::read_guard(&self.app.pad_labels).clone()
+    }
+
     // ── 扳机震动 (Xbox LT/RT 曲线 + 五组预设 + 音频反馈混合) ──────────
 
     pub(crate) fn update_trigger_rumble(&self, config: crate::config::TriggerRumbleConfig) {

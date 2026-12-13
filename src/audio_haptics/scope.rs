@@ -25,11 +25,20 @@ fn matches_entry(entry: &str, name: Option<&str>, path: Option<&str>) -> bool {
 
 #[derive(Default)]
 pub(super) struct AllowList {
+    simple: bool,
     previous: Vec<String>,
     last_hit: Option<(u32, Instant)>,
 }
 
 impl AllowList {
+    // 切换到精细模式时必须同时作废简易模式留下的 PID 宽限。
+    pub fn set_simple(&mut self, simple: bool) {
+        if self.simple != simple {
+            self.last_hit = None;
+            self.simple = simple;
+        }
+    }
+
     /// 只用于非空名单；未知窗口只许短暂沿用刚命中的 PID，不转成全设备环回。
     pub fn target(
         &mut self,
@@ -45,7 +54,10 @@ impl AllowList {
             self.previous.extend_from_slice(entries);
         }
         if let Some(pid) = pid.filter(|&pid| pid != 0) {
-            if entries.iter().any(|e| matches_entry(e, name, path)) {
+            // R2.20 兼容：简易按文件名；精细在路径可用时禁止跨目录同名匹配。
+            let name = name.or_else(|| path.and_then(|p| p.rsplit(['/', '\\']).next()));
+            let match_path = if self.simple { None } else { path };
+            if entries.iter().any(|e| matches_entry(e, name, match_path)) {
                 self.last_hit = Some((pid, now));
                 return Some(pid);
             }
@@ -64,6 +76,23 @@ impl AllowList {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn moved_game_matches_only_in_simple_mode_and_policy_change_clears_grace() {
+        let mut gate = AllowList::default();
+        let list = vec![r"E:\Games\Game.exe".to_string()];
+        let moved = Some("D:/New/GAME.exe");
+        let t = Instant::now();
+        assert_eq!(gate.target(&list, Some(40), Some("GAME.exe"), moved, t), None);
+        gate.set_simple(true);
+        assert_eq!(gate.target(&list, Some(40), Some("GAME.exe"), moved, t), Some(40));
+        assert_eq!(gate.target(&list, Some(41), None, moved, t), Some(41));
+        gate.set_simple(false);
+        assert_eq!(gate.target(&list, None, None, None, t), None);
+        assert_eq!(gate.target(&list, Some(41), None, moved, t), None);
+        gate.set_simple(true);
+        assert_eq!(gate.target(&list, Some(42), Some("Other.exe"), None, t), None);
+    }
+
     #[test]
     fn full_path_controls_when_known_and_falls_back_only_when_unavailable() {
         let entry = r"E:\Games\Game.exe";

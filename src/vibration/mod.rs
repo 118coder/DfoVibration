@@ -254,6 +254,8 @@ impl RouteEngine {
 
 /* ---------------- 运行线程 ---------------- */
 pub fn run(state: Arc<AppState>) {
+    let devices = state.clone();
+    crate::util::spawn_supervised("pad_inventory", move || force_trigger::watch_pads(&devices));
     std::thread::Builder::new()
         .name("vibration_thread".to_string())
         .spawn(move || {

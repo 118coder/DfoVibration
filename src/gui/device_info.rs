@@ -39,13 +39,13 @@ pub fn get_vendor_name(vid: u16) -> Option<&'static str> {
         0x0738 => Some("Mad Catz"),
         0x0E6F => Some("PDP"),
         0x0F0D => Some("HORI"),
-        0x2563 => Some("8BitDo"),
-        0x2DC8 => Some("8BitDo"),
+        0x37d7 => Some("飞智 Flydigi"),
+        0x2DC8 => Some("八位堂 8BitDo"),
         0x0079 => Some("DragonRise"),
         0x0810 => Some("Personal Communication Systems"),
         0x24C6 => Some("PowerA"),
         0x20D6 => Some("PowerA"),
-        0x0E8F => Some("GameSir"),
+        0x3537 | 0x2f24 => Some("盖世小鸡 GameSir"),
         0x0F30 => Some("Qanba"),
         0x1BAD => Some("Harmonix"),
         0x1430 => Some("RedOctane"),
@@ -161,12 +161,15 @@ pub fn get_vendor_name(vid: u16) -> Option<&'static str> {
 /// Returns device model name for known gaming peripherals.
 #[inline]
 pub fn get_device_model(vid: u16, pid: u16) -> Option<&'static str> {
+    if let Some(label) = crate::pad_identity::brands::model(vid, pid) {
+        return Some(label);
+    }
     match (vid, pid) {
         // Microsoft Xbox Controllers
         (0x045E, 0x0202) => Some("Xbox Controller"),
         (0x045E, 0x0285) => Some("Xbox Controller S"),
         (0x045E, 0x0289) => Some("Xbox Controller S"),
-        (0x045E, 0x028E) => Some("Xbox 360 Controller"),
+        (0x045E, 0x028E) => Some("Xbox 360 兼容（品牌未确认）"),
         (0x045E, 0x028F) => Some("Xbox 360 Wireless Controller"),
         (0x045E, 0x0291) => Some("Xbox 360 Wireless Receiver"),
         (0x045E, 0x02D1) => Some("Xbox One Controller"),
@@ -460,7 +463,7 @@ pub fn get_device_model(vid: u16, pid: u16) -> Option<&'static str> {
 
         // GameSir Controllers
         (0x0E8F, 0x3013) => Some("GameSir G3w"),
-        (0x0E8F, 0x0003) => Some("GameSir G7"),
+
 
         // Qanba Arcade Sticks
         (0x0F30, 0x0111) => Some("Qanba Q4RAF"),

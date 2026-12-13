@@ -32,18 +32,21 @@ pub(super) struct BetopScan {
     pub force_trigger: bool,
 }
 
-/// 扫描系统 HID 设备, 识别北通手柄。
-/// - `any`: 任意北通系列手柄 (供"扳机震动"页识别, 走原生扳机震动逻辑);
-/// - `force_trigger`: 北通70 力反馈扳机型号 (供"力反馈扳机"页)。
-/// 尽力而为: 无 HID 支持/枚举失败一律返回全 false, 不影响主输出链。
-pub(super) fn scan_betop() -> BetopScan {
-    let Ok(api) = HidApi::new() else {
-        return BetopScan::default();
-    };
+// 在独立线程复用原北通扫描，绝不在输出 tick / GUI / 鼠标回调里枚举 HID。
+fn inventory() -> (BetopScan, String) {
+    let Ok(api) = HidApi::new() else { return Default::default() };
     let mut result = BetopScan::default();
+    let mut labels = std::collections::BTreeSet::new();
     for info in api.device_list() {
         let vid = info.vendor_id();
         let pid = info.product_id();
+        if let Some(label) = crate::pad_identity::brands::identify(
+            vid, pid, info.usage_page(), info.usage(),
+            info.manufacturer_string().unwrap_or_default(), info.product_string().unwrap_or_default(),
+        ) {
+            labels.insert(label);
+        }
+        // 北通能力继续只看原有 VID/PID 清单，绝不使用名称推断。
         if is_betop(vid) {
             result.any = true;
             match betop_trigger_capability(vid, pid) {
@@ -53,7 +56,26 @@ pub(super) fn scan_betop() -> BetopScan {
             }
         }
     }
-    result
+    (result, labels.into_iter().collect::<Vec<_>>().join("、"))
+}
+
+pub(super) fn watch_pads(state: &crate::state::AppState) {
+    use std::sync::atomic::Ordering::Relaxed;
+    while !state.should_exit() {
+        let (scan, labels) = inventory();
+        state.betop_detected.store(scan.any, Relaxed);
+        state.betop_linear_detected.store(scan.linear_trigger, Relaxed);
+        state.force_trigger_detected.store(scan.force_trigger, Relaxed);
+        if crate::util::read_guard(&state.pad_labels).as_ref() != labels.as_str() {
+            *crate::util::write_guard(&state.pad_labels) = labels.into();
+        }
+        // 扳机启用时保持 500ms 热插拔探测，普通状态降到 3s。
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let cfg = *crate::util::read_guard(&state.trigger_rumble_config);
+            if state.should_exit() || cfg.left.has_feedback() || cfg.right.has_feedback() { break; }
+        }
+    }
 }
 
 #[cfg(test)]

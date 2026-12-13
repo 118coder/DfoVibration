@@ -427,6 +427,15 @@ impl SorahkGui {
         let _ = ctx; // 状态点呼吸动画已负责请求重绘
     }
 
+    /// 品牌只读展示，不把枚举到的设备当成当前震动目标。
+    pub(super) fn pad_brand_line(&self, ui: &mut egui::Ui, th: &Theme) {
+        let labels = self.backend.pad_labels();
+        if !labels.is_empty() {
+            ui.label(th.hint_text(format!("检测到的手柄接口：{labels}")))
+                .on_hover_text("按系统公开的设备信息显示，同名合并。接收器也可能被列出，不代表当前震动目标。");
+        }
+    }
+
     /// ① 状态头: 图标 + 称呼 + 状态点 + 总开关 + 快捷自检/校准。
     pub(super) fn audio_hero(
         &mut self,
@@ -470,6 +479,7 @@ impl SorahkGui {
                 });
             });
 
+            self.pad_brand_line(ui, th);
             ui.add_space(SP_M);
             hairline(ui, th);
             ui.add_space(SP_S);
@@ -1184,15 +1194,8 @@ impl SorahkGui {
                             });
                             dirty = true;
                         }
-                        let mut tree = audio.whitelist_include_tree;
-                        if ui
-                            .checkbox(&mut tree, "含子进程")
-                            .on_hover_text("游戏启动器拉起的子进程（登录器/反作弊）也一起算。")
-                            .changed()
-                        {
-                            self.backend
-                                .update_audio_config(|a| a.whitelist_include_tree = tree);
-                            dirty = true;
+                        if process_mode {
+                            ui.label(th.hint_text("监听游戏及其子进程"));
                         }
                     });
                 }

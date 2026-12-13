@@ -6,55 +6,51 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::state::AppState;
 use crate::util::unlikely;
 
-unsafe impl Send for MouseHook {}
-
 pub struct MouseHook {
     hook_handle: HHOOK,
 }
 
-impl MouseHook {
-    #[inline]
-    pub fn new(_state: Arc<AppState>) -> anyhow::Result<Self> {
-        unsafe {
-            let hook = SetWindowsHookExA(WH_MOUSE_LL, Some(Self::mouse_proc), None, 0)?;
-
-            if hook.0.is_null() {
-                anyhow::bail!("Failed to set mouse hook.");
-            }
-
-            Ok(Self { hook_handle: hook })
-        }
+struct Listener<'a>(&'a AppState);
+impl Drop for Listener<'_> {
+    fn drop(&mut self) {
+        self.0.mouse_listener_id.store(0, std::sync::atomic::Ordering::SeqCst);
     }
+}
 
-    pub fn run_message_loop(self) -> anyhow::Result<()> {
-        // Force create message queue
+impl MouseHook {
+    pub fn run_message_loop(state: &Arc<AppState>) -> anyhow::Result<()> {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        // Queue first, then publish the thread id and inspect the actual mapping table.
+        // Reload/exit posts WM_NULL. There is no polling timer or idle mouse hook.
+        let mut msg = MSG::default();
         unsafe {
-            let mut msg = MSG::default();
             let _ = PeekMessageA(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+            state.mouse_listener_id.store(GetCurrentThreadId(), std::sync::atomic::Ordering::SeqCst);
         }
-
-        // Main thread message loop
-        unsafe {
-            let mut msg = MSG::default();
-            loop {
-                let result = GetMessageA(&mut msg, None, 0, 0);
-
-                if result.0 == 0 || result.0 == -1 {
-                    break;
+        let _listener = Listener(state);
+        let mut installed: Option<Self> = None;
+        while !state.should_exit() {
+            if state.needs_mouse_listener() {
+                if installed.is_none() {
+                    let hook_handle = unsafe { SetWindowsHookExA(WH_MOUSE_LL, Some(Self::mouse_proc), None, 0)? };
+                    installed = Some(Self { hook_handle });
                 }
-
+            } else {
+                installed = None; // Drop is the sole owner of UnhookWindowsHookEx.
+            }
+            unsafe {
+                let result = GetMessageA(&mut msg, None, 0, 0);
+                if result.0 == -1 { anyhow::bail!("mouse message loop failed"); }
+                if result.0 == 0 { break; }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageA(&msg);
             }
-            // Cleanup hook
-            let _ = UnhookWindowsHookEx(self.hook_handle);
         }
-
         Ok(())
     }
 
     unsafe extern "system" fn mouse_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
-        if unlikely(code < 0) {
+        if code < 0 || w_param.0 as u32 == WM_MOUSEMOVE {
             return unsafe { CallNextHookEx(None, code, w_param, l_param) };
         }
 

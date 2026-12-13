@@ -5,10 +5,10 @@ use crate::gui::{
     types::Page,
 };
 
-fn find_switch(shape: &egui::Shape) -> Option<egui::Pos2> {
+fn find_label(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
     match shape {
-        egui::Shape::Vec(v) => v.iter().find_map(find_switch),
-        egui::Shape::Text(t) if t.galley.text() == "新算法测试" => {
+        egui::Shape::Vec(v) => v.iter().find_map(|s| find_label(s, label)),
+        egui::Shape::Text(t) if t.galley.text() == label => {
             Some(t.pos + t.galley.size() * 0.5)
         }
         _ => None,
@@ -70,17 +70,27 @@ fn full_and_lite_offer_one_working_opt_in_per_enhanced_mode() {
             st
         });
         let enabled = |mode| backend.with_config(|c| c.audio_haptics.separation_test.enabled(mode));
-        for mode in [0, 1, 2, 3, 0, 1] {
+        for mode in [0, 1, 2, 3, 0, 1, 2] {
             backend.set_audio_algorithm_mode(mode);
             for _ in 0..3 {
                 frame(&mut app, &mut lite);
             }
             let out = frame(&mut app, &mut lite);
-            let buttons: Vec<_> = out
-                .shapes
-                .iter()
-                .filter_map(|s| find_switch(&s.shape))
-                .collect();
+            let positions = |label: &str| {
+                out.shapes
+                    .iter()
+                    .filter_map(|s| find_label(&s.shape, label))
+                    .collect::<Vec<_>>()
+            };
+            let buttons = positions("新算法测试");
+            let hints = positions(
+                "切换窗口的时候产生震动是正常的，是智能算法正在提取样本进行重新识别",
+            );
+            assert_eq!(
+                hints.len(),
+                usize::from(matches!(mode, 1 | 2)),
+                "切窗提示: mode {mode}, lite={is_lite}"
+            );
             assert_eq!(
                 buttons.len(),
                 usize::from(mode != 0),
@@ -91,6 +101,9 @@ fn full_and_lite_offer_one_working_opt_in_per_enhanced_mode() {
             }
             let was_on = enabled(mode);
             let pos = buttons[0];
+            if let Some(hint) = hints.first() {
+                assert!(hint.y < pos.y, "切窗提示应在新算法开关上方");
+            }
             assert!(
                 pos.y < app.headless.options().height,
                 "首屏看不到开关: {pos:?}"
@@ -109,7 +122,7 @@ fn full_and_lite_offer_one_working_opt_in_per_enhanced_mode() {
                 app.headless.shot(&out, &format!("{label}-{name}")).unwrap();
             }
         }
-        assert!(!enabled(0) && !enabled(1) && enabled(2) && enabled(3));
+        assert!(!enabled(0) && !enabled(1) && !enabled(2) && enabled(3));
         backend.flush_all();
         assert!(!backend.cfg.any_dirty());
     }

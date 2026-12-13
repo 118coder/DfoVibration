@@ -130,6 +130,11 @@ impl SorahkGui {
                 "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
             };
             ui.label(th.hint_text(one_liner));
+            if is_b || is_c {
+                ui.label(th.hint_text(
+                    "切换窗口的时候产生震动是正常的，是智能算法正在提取样本进行重新识别",
+                ));
+            }
             ui.add_space(SP_XS);
             if !is_a && !dirty {
                 let mut test = audio.separation_test.enabled(mode);

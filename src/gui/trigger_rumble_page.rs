@@ -47,6 +47,7 @@ impl SorahkGui {
             }
         };
         super::trigger_preset_dialog::preset_bar(ui, &th, &self.backend, status);
+        self.pad_brand_line(ui, &th);
         ui.add_space(SP_M);
         // ★音频反馈混合卡片紧跟「扳机配置」下方: 它属于扳机功能, 与预设/开关同屏,
         // 避免用户滚到页面底部才看到。

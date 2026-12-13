@@ -201,13 +201,9 @@ fn main() -> Result<()> {
     // Start mouse hook in a separate thread
     let mouse_state = app_state.clone();
     util::spawn_supervised("mouse_hook", move || {
-        let _ = match MouseHook::new(mouse_state.clone()) {
-            Ok(hook) => hook.run_message_loop(),
-            Err(e) => {
-                util::crash_log("MOUSE_HOOK_INIT", &e.to_string());
-                Err(e)
-            }
-        };
+        if let Err(e) = MouseHook::run_message_loop(&mouse_state) {
+            util::crash_log("MOUSE_HOOK_INIT", &e.to_string());
+        }
     });
 
     // Start input manager

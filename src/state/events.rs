@@ -3,6 +3,22 @@
 use super::*;
 
 impl AppState {
+    // Only physical mouse buttons used as triggers need a low-level listener.
+    // Mouse movement/click OUTPUT from a controller does not need this hook.
+    pub(crate) fn needs_mouse_listener(&self) -> bool {
+        use MouseButton::*;
+        [Left, Right, Middle, X1, X2].into_iter()
+            .any(|b| self.input_mappings.contains_sync(&InputDevice::Mouse(b)))
+    }
+
+    pub(super) fn wake_mouse_listener(&self) {
+        let id = self.mouse_listener_id.load(std::sync::atomic::Ordering::SeqCst);
+        if id != 0 {
+            unsafe {
+                let _ = PostThreadMessageA(id, WM_NULL, Default::default(), Default::default());
+            }
+        }
+    }
 
     #[allow(non_snake_case)]
     #[inline]
@@ -285,11 +301,10 @@ impl AppState {
             // 与键盘路径一致: 暂停/白名单外/注入冷却期间的按下事件透传
             // (旧实现漏了冷却检查 → 冷却期点击被拦截又未注入 = 凭空丢失);
             // 抬起事件始终派发, 否则注入的鼠标键悬空卡键。
-            let gated = self.is_paused()
-                || !self.is_process_whitelisted()
-                || injection_cooldown_active();
-            if (!gated || is_up)
-                && self.input_mappings.contains_sync(&device)
+            // 未映射的按键和抬起沿不查进程，避免在同步鼠标回调内做无关的窗口探测。
+            if self.input_mappings.contains_sync(&device)
+                && (is_up || (!self.is_paused() && !injection_cooldown_active()
+                    && self.is_process_whitelisted()))
                 && let Some(pool) = self.worker_pool.get()
             {
                 match message {

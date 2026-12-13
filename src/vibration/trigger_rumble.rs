@@ -6,7 +6,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 
 use super::direct_xbox::DirectXbox;
 use super::core::{invalidate_xinput_write_cache, send_vibration, send_vibration_force_zero};
-use super::force_trigger::{FORCE_FEEDBACK_ENABLED, force_levels, scan_betop};
+use super::force_trigger::{FORCE_FEEDBACK_ENABLED, force_levels};
 use crate::config::{ForceFeedbackTriggerConfig, TriggerCurve, TriggerMotorConfig, TriggerRumbleMode};
 use crate::state::AppState;
 use crate::ui_api::TriggerConnection;
@@ -125,12 +125,6 @@ pub(super) struct TriggerOutput {
     last_write: Option<Instant>,
     next_scan: Option<Instant>,
     apartment: Option<WinRt>,
-    /// ★北通识别: HID 扫描节流 (扳机震动或力反馈任一启用时才扫描)
-    betop_scan_at: Option<Instant>,
-    betop_detected: bool,
-    /// 识别到支持原生扳机震动的北通型号 (KP20/40/50/盘古等)
-    betop_linear_detected: bool,
-    force_detected: bool,
 }
 
 impl TriggerOutput {
@@ -155,45 +149,24 @@ impl TriggerOutput {
         let mix_w = state.trigger_audio_weight_pct.load(Relaxed).min(100);
         let mute_grip = state.trigger_mute_grip_on_press.load(Relaxed);
 
-        // ★北通识别: 扳机震动启用 (allowed) 或力反馈总开关打开时才做 HID 扫描
-        // (节流 500ms), 两者都关时零开销。一次扫描同时识别:
-        //   - 任意北通手柄 (any) → 扳机震动页走北通原生扳机震动逻辑;
-        //   - 北通70 力反馈型号 (force_trigger) → 力反馈扳机页。
+        // 独立扫描线程发布结果，输出路径只读原子标志。
         let mut force = *crate::util::read_guard(&state.force_feedback_config);
         // ★功能总闸: 未启用时强制关掉力反馈开关, 旧配置残留也不会输出。
         if !FORCE_FEEDBACK_ENABLED {
             force.enabled = false;
         }
         let now = Instant::now();
-        let need_scan = allowed || force.enabled;
-        if need_scan {
-            if self.betop_scan_at.is_none_or(|end| now >= end) {
-                self.betop_scan_at = Some(now + DEVICE_SCAN_INTERVAL);
-                let scan = scan_betop();
-                self.betop_detected = scan.any;
-                self.betop_linear_detected = scan.linear_trigger;
-                self.force_detected = scan.force_trigger;
-            }
-        } else {
-            self.betop_detected = false;
-            self.betop_linear_detected = false;
-            self.force_detected = false;
-            self.betop_scan_at = None;
-        }
-        state.force_trigger_detected.store(self.force_detected, Relaxed);
-        state.betop_detected.store(self.betop_detected, Relaxed);
-        state.betop_linear_detected.store(self.betop_linear_detected, Relaxed);
 
         let grip = [left, right];
         // 力反馈扳机只要总开关开 + 识别到力反馈型号, 就算"允许输出" —— 不必依赖
         // Xbox 扳机震动曲线开关 (它是独立功能, 有自己的原生/音频两路)。
-        let force_active = force.enabled && self.force_detected;
+        let force_active = force.enabled && state.force_trigger_detected.load(Relaxed);
         // 扳机震动: Xbox 曲线开关开 + 白名单通过即允许; 北通手柄由 write_xbox 内部
         // 通过 betop_detected 纳入候选 (走原生扳机震动行程逻辑)。
         let connection = if allowed || force_active {
             self.write_xbox(
                 grip, configs, audio, mix_on, mix_w, mute_grip, force, force_active,
-                self.betop_detected, now,
+                state.betop_detected.load(Relaxed), now,
             )
         } else {
             self.stop();

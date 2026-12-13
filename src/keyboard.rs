@@ -1563,6 +1563,12 @@ impl KeyboardHook {
         Self::send_movement_normalized(total_dx, total_dy, speed);
     }
 
+    // Casting truncates toward zero: (-1.0 + 0.5) as i32 used to be zero.
+    #[inline]
+    fn movement_pixels(component: f32, inv_mag: f32, speed: f32) -> i32 {
+        (component * inv_mag * speed).round() as i32
+    }
+
     /// Normalize and send mouse movement
     #[inline(always)]
     fn send_movement_normalized(dx: f32, dy: f32, speed: i32) {
@@ -1585,8 +1591,8 @@ impl KeyboardHook {
         let inv_mag = 1.0 / mag_sq.sqrt();
 
         // Normalize and scale
-        let final_dx = (dx * inv_mag * speed_f + 0.5) as i32;
-        let final_dy = (dy * inv_mag * speed_f + 0.5) as i32;
+        let final_dx = Self::movement_pixels(dx, inv_mag, speed_f);
+        let final_dy = Self::movement_pixels(dy, inv_mag, speed_f);
 
         if unlikely(final_dx == 0 && final_dy == 0) {
             return;
@@ -1631,6 +1637,15 @@ mod tests {
     use super::*;
     use crate::config::AppConfig;
     use crate::config::default_double_tap_gap_ms;
+
+    #[test]
+    fn mouse_speed_one_is_symmetric_even_diagonally() {
+        for component in [1.0, std::f32::consts::FRAC_1_SQRT_2] {
+            assert_eq!(KeyboardHook::movement_pixels(-component, 1.0, 1.0), -1);
+            assert_eq!(KeyboardHook::movement_pixels(component, 1.0, 1.0), 1);
+        }
+        assert_eq!(KeyboardHook::movement_pixels(0.0, 1.0, 5.0), 0);
+    }
 
     /// ★v24.37 回归 (用户实测 bug: 右摇杆无法模拟鼠标操作):
     /// 无 OS 自动重复的触发设备 (手柄/原始HID/鼠标键) 映射到鼠标移动时,

@@ -267,6 +267,7 @@ pub struct AppState {
     configured_worker_count: usize,
     /// Input mapping configuration (keyboard + mouse)
     input_mappings: scc::HashMap<InputDevice, InputMappingInfo>,
+    pub(crate) mouse_listener_id: std::sync::atomic::AtomicU32,
     /// Worker pool for event processing
     worker_pool: OnceLock<Arc<dyn EventDispatcher>>,
     /// Notification event sender
@@ -374,6 +375,8 @@ pub struct AppState {
     pub(crate) betop_detected: AtomicBool,
     /// ★北通原生扳机震动型号识别 (线性/共享扳机: KP20/40/50/盘古等)
     pub(crate) betop_linear_detected: AtomicBool,
+    /// 后台 HID 扫描的显示摘要，不用于判定映射、协议或设备归属。
+    pub(crate) pad_labels: RwLock<Arc<str>>,
     /// ★音频反馈混合模式运行态 (从 AudioHapticsConfig 镜像, 供输出线程无锁读)
     pub(crate) trigger_audio_mix_enabled: AtomicBool,
     pub(crate) trigger_audio_weight_pct: std::sync::atomic::AtomicU32,
@@ -727,6 +730,7 @@ impl AppState {
             vib_legacy_client: std::sync::atomic::AtomicBool::new(config.vib_legacy_client),
             configured_worker_count: config.worker_count,
             input_mappings,
+            mouse_listener_id: std::sync::atomic::AtomicU32::new(0),
             worker_pool: OnceLock::new(),
             notification_sender: std::sync::Mutex::new(None),
             cached_process_info: RwLock::new(
@@ -788,6 +792,7 @@ impl AppState {
             force_trigger_detected: AtomicBool::new(false),
             betop_detected: AtomicBool::new(false),
             betop_linear_detected: AtomicBool::new(false),
+            pad_labels: RwLock::new(Arc::from("")),
             vibration_font_hits: AtomicBool::new(true),
             vibration_connected: AtomicBool::new(false),
             vibration_events_received: std::sync::atomic::AtomicU64::new(0),
@@ -1148,6 +1153,7 @@ impl AppState {
         /* ★R2.12 (优化 2): 切换完成 —— 代次 +1 (Release: 保证上面的 store 都已落地)。
          * 排查时看日志里的 [CONFIG] 行就知道"新配置什么时候真正生效"。 */
         let epoch = self.config_epoch.fetch_add(1, Ordering::Release) + 1;
+        self.wake_mouse_listener();
         crate::vibration::vib_log(&format!(
             "[CONFIG] 配置已切换: 代次 -> {epoch}, 映射 {} 条, 切换键={}",
             config.mappings.len(),
@@ -1539,6 +1545,7 @@ impl AppState {
     /// Signals the application to exit.
     pub fn exit(&self) {
         self.should_exit.store(true, Ordering::Relaxed);
+        self.wake_mouse_listener();
         self.audio_hap.wake_engine();
     }
 

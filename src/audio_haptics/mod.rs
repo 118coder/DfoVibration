@@ -103,7 +103,6 @@ struct Loopback {
 /// autoconvert 让音频引擎负责格式/采样率转换, 采集侧永远拿到 f32。
 fn open_process_loopback(
     pid: u32,
-    include_tree: bool,
 ) -> Result<Loopback, String> {
     let format = wasapi::WaveFormat::new(
         32,
@@ -114,7 +113,8 @@ fn open_process_loopback(
         None,
     );
     let stream = capture::Shared::open(
-        || wasapi::AudioClient::new_application_loopback_client(pid, include_tree)
+        // WASAPI 的 false 是排除整个目标进程树，不是“仅主进程”。
+        || wasapi::AudioClient::new_application_loopback_client(pid, true)
             .map_err(|e| format!("进程环回客户端: {e}")),
         &format, true, 200_000, // 保留 20ms 缓冲容量；不必等缓冲区满才读。
     )?;
@@ -236,11 +236,10 @@ fn open_device_loopback(device_id: &str) -> Result<(Loopback, SampleKind), Strin
 /// 尚未建立音频流) 才回退输出设备全量环回, 并写一行日志明示降级。
 fn open_loopback(
     target_pid: Option<u32>,
-    include_tree: bool,
     device_id: &str,
 ) -> Result<(Loopback, &'static str), String> {
     if let Some(pid) = target_pid {
-        match open_process_loopback(pid, include_tree) {
+        match open_process_loopback(pid) {
             Ok(c) => return Ok((c, "进程环回")),
             Err(e) => {
                 crate::vibration::vib_log(&format!(
@@ -471,6 +470,7 @@ fn engine_loop(state: Arc<AppState>) {
                     )
                 };
                 let info = if entries.is_empty() { None } else { state.foreground_probe_cached() };
+                whitelist.set_simple(state.simple_game_match());
                 let pid_hit = whitelist.target(
                     &entries,
                     info.as_ref().map(|f| f.pid),
@@ -506,11 +506,12 @@ fn engine_loop(state: Arc<AppState>) {
                     t.wl_matched = whitelisted;
                     t.wl_error = note.clone();
                 }
-                let sig = format!("{source}|{}|{whitelisted}|{fg_text}", entries.len());
+                let policy = if state.simple_game_match() { "文件名" } else { "精细" };
+                let sig = format!("{source}|{policy}|{pid_hit:?}|{}|{whitelisted}|{fg_text}", entries.len());
                 if sig != wl_sig {
                     wl_sig = sig;
                     crate::vibration::vib_log(&format!(
-                        "[AUDIO] 白名单: 来源={source} 条目={} 前台={} 判定={}{}",
+                        "[AUDIO] 白名单: 来源={source} 匹配={policy} PID={pid_hit:?} 条目={} 前台={} 判定={}{}",
                         entries.len(),
                         if fg_text.is_empty() { "(未知)" } else { &fg_text },
                         if whitelisted { "通过" } else { "拦截" },
@@ -574,7 +575,6 @@ fn engine_loop(state: Arc<AppState>) {
             let device_id = ah.capture_device_id();
             match open_loopback(
                 wl_target_pid,
-                ah.whitelist_include_tree.load(Ordering::Relaxed),
                 &device_id,
             ) {
                 Ok((c, source)) => {

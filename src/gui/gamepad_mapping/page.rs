@@ -48,6 +48,7 @@ impl SorahkGui {
 
         /* ★v22.0: 顶部识别状态条 + 就近提示 + 步骤引导 (一步一步来) */
         self.render_gamepad_status_bar(ui, &th);
+        self.pad_brand_line(ui, &th);
 
         /* ★v24.8 排版重构: 两栏改用**显式宽度**约束。
          * 旧版右栏 `set_min_width(ui.available_width())` 在水平布局里会把整行撑破窗口 →

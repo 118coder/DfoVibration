@@ -60,6 +60,7 @@ fn full_and_lite_offer_one_working_opt_in_per_enhanced_mode() {
         let mut app = HeadlessGui::new(cfg, opts).unwrap();
         let backend = app.gui.backend.clone();
         assert!(backend.cfg.path().is_none());
+        *backend.app.pad_labels.write().unwrap() = "飞智 Flydigi、机械师 Machenike G5 Pro".into();
         assert!(!backend.with_config(|c| c.update.auto_check));
         app.gui.skip_first_run_for_shot();
         app.gui.set_prewarmed_textures(None, None, !is_lite);
@@ -82,6 +83,7 @@ fn full_and_lite_offer_one_working_opt_in_per_enhanced_mode() {
                     .filter_map(|s| find_label(&s.shape, label))
                     .collect::<Vec<_>>()
             };
+            assert_eq!(positions("检测到的手柄接口：飞智 Flydigi、机械师 Machenike G5 Pro").len(), 1);
             let buttons = positions("新算法测试");
             let hints = positions(
                 "切换窗口的时候产生震动是正常的，是智能算法正在提取样本进行重新识别",

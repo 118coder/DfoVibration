@@ -34,7 +34,7 @@ use serde_json::Value;
 /// tag 去掉 `R` 后比较: 主版本按整数、次版本按小数位 (见 [`cmp_versions`])。
 /// 次版本位数不设上限 —— `R2.11` / `R2.111` / `R2.1111` / `R2.1112` 都是合法档位,
 /// 而 `R2.2` 永远晚于 `R2.11` 这类两位编号。
-pub const APP_VERSION: &str = "R2.20";
+pub const APP_VERSION: &str = "R2.21";
 
 /// ★R2.21 当前构建的产品版本 (与主程序/Lite 两个 bin 对应)。
 /// 运行时由各自入口通过 [`set_edition`] 写入; 默认 Sorahk 以兼容任何忘记调用的路径。

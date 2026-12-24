@@ -839,6 +839,13 @@ mod tests {
         assert!(text.contains("dfo_smart_mode = true"), "未落盘 dfo_smart_mode");
         assert!(text.contains("hybrid_enabled = true"));
         assert!(text.contains("dll_blend_pct = 30"));
+        /* 模拟重启/刷新: 从磁盘重新读取仍保持一致（页签状态 + 默认参数） */
+        let loaded = AppConfig::load_from_file(&path).unwrap();
+        assert!(loaded.dfo_smart_mode, "重启后仍应处于 DFO智能震动模式");
+        assert!(loaded.audio_haptics.enabled, "重启后音频震动仍开");
+        assert!(loaded.audio_haptics.hybrid_enabled, "重启后混合震动仍开");
+        assert_eq!(loaded.audio_haptics.dll_blend_pct, 30, "重启后混合参数仍 30%");
+        assert_eq!(loaded.audio_haptics.smart_output_gain_pct, 100, "全局震动强度默认 100%");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

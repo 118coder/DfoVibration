@@ -63,15 +63,17 @@ impl SorahkGui {
                                 if !dfo
                                     && matches!(
                                         self.active_page,
-                                        Page::Vibration | Page::JobPresets
+                                        Page::Vibration | Page::JobPresets | Page::DfoSmart
                                     )
                                 {
                                     self.active_page = Page::Gamepad;
                                 }
-                                /* DFO 玩家 → 第 1.5 弹问客户端版本 (S1 ACT / S4+ 新版);
+                                /* ★R2.22 DFO 玩家 → 第 1.2 弹先问「是否会做专业参数调整」:
+                                 *   是 → 维持现有流程 (第 1.5 弹客户端版本 → 使用说明);
+                                 *   否 → 自动进 DFO智能震动 (跳过版本询问直接使用说明);
                                  * 非 DFO 玩家 → 直接进第 2 弹使用说明 (音频震动与连发可用) */
                                 if dfo {
-                                    self.show_edition_ask = true;
+                                    self.show_pro_ask = true;
                                     self.modal_defer = 1; /* 防同帧点击穿透 */
                                 } else {
                                     self.show_guide = true;
@@ -85,6 +87,105 @@ impl SorahkGui {
             });
     }
 
+
+    /// ★R2.22 首次运行 · 第 1.2 弹 (仅 DFO 玩家): 「您会进行专业的手柄参数调整吗?」
+    ///
+    /// - 选「是」: 维持现有流程（第 1.5 弹客户端版本 → 使用说明），显示「通用震动 / 全职业预设」；
+    /// - 选「否」: 进入 DFO智能震动 —— 隐藏上述两个专业页签，自动切 S1 ACT 老版本路线 +
+    ///   应用「ACT1 特供」预设 + 开启混合震动(30%) + 音频震动，跳过客户端版本询问。
+    pub(super) fn render_pro_ask_window(&mut self, ctx: &egui::Context) {
+        let th = self.theme();
+        egui::Window::new("pro_ask_window")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(500.0)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(th.card)
+                    .stroke(egui::Stroke::new(1.0, th.stroke))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(egui::Margin::same(24))
+                    .show(ui, |ui| {
+                        ui.set_min_width(440.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new("🛠️ 您会进行专业的手柄参数调整吗?")
+                                    .size(19.0)
+                                    .strong()
+                                    .family(Theme::font_bold())
+                                    .color(th.title),
+                            );
+                            ui.add_space(theme::SP_M);
+                        });
+                        ui.label(
+                            egui::RichText::new("🛠️ 选「是」· 专业参数模式")
+                                .size(13.0)
+                                .strong()
+                                .color(th.title),
+                        );
+                        ui.label(th.hint_text(
+                            "显示「通用震动」「全职业预设」，能按职业、逐项细调。\n适合：会调参数、想自己定手感的玩家。",
+                        ));
+                        ui.add_space(theme::SP_XS);
+                        ui.label(
+                            egui::RichText::new("✨ 选「否」· DFO智能震动")
+                                .size(13.0)
+                                .strong()
+                                .color(th.title),
+                        );
+                        ui.label(th.hint_text(
+                            "自动配好整套震动方案，震感跟着攻击有轻有重：\n· 鬼剑士巨剑命中：由重到轻\n· 血法师高速连击：粒粒分明（小蝙蝠轻震、猎犬重震）\n· 征战者重武器：一刀一顿、轻重分明\n· 怪物：BOSS 潜入地面会震；光之城主闪电随距离远近反馈不同\n自动套用 ACT1 特供 + 混合震动 30% + 音频震动，只留三个常用调节。\n适合：不想折腾、开箱即用的玩家。",
+                        ));
+                        ui.add_space(theme::SP_M);
+                        ui.vertical_centered(|ui| {
+                            let yes = ui.add_sized(
+                                [280.0, 34.0],
+                                th.primary_button("🛠️ 选「是」"),
+                            );
+                            ui.add_space(theme::SP_XS);
+                            let no = ui.add_sized(
+                                [280.0, 34.0],
+                                th.secondary_button("✨ 选「否」· 用 DFO智能震动"),
+                            );
+                            if yes.clicked() || no.clicked() {
+                                if yes.clicked() {
+                                    /* 专业参数模式: 维持现有流程 (版本询问 → 使用说明) */
+                                    let _ = self.backend.update_config(
+                                        crate::ui_api::Commit::Save,
+                                        |c| c.dfo_smart_mode = false,
+                                    );
+                                    self.show_pro_ask = false;
+                                    self.show_edition_ask = true;
+                                    self.modal_defer = 1;
+                                } else {
+                                    self.enter_dfo_smart_mode();
+                                }
+                            }
+                            ui.add_space(theme::SP_XS);
+                            ui.label(th.hint_text(
+                                "选完会记住；以后想换，点标题栏「?」重新走一遍向导就行",
+                            ));
+                        });
+                    });
+            });
+    }
+
+    /// ★R2.22 选「否」: 打开 DFO智能震动 —— 持久化智能模式并写入默认联动参数。
+    fn enter_dfo_smart_mode(&mut self) {
+        /* ① 自动切 S1 ACT 老版本路线 + 应用「ACT1 特供」(默认方案固定) */
+        let from = self.backend.with_config(|c| c.vib_legacy_client);
+        self.switch_vibration_edition(from, true);
+        let _ = self.backend.apply_vibration_preset_by_name("ACT1 特供");
+        /* ② 自动联动: 音频震动 + 混合震动开启, 混合震动参数 (DLL 权重) 默认 30%
+         *    + 持久化智能模式标记 (跳过客户端版本询问), 走 backend 单一写路径 */
+        let _ = self.backend.apply_dfo_smart_defaults();
+        self.show_pro_ask = false;
+        self.show_edition_ask = false;
+        self.show_guide = true;
+        self.modal_defer = 1;
+    }
 
     /// 首次运行 · 第 1.5 弹 (仅 DFO 玩家): 询问客户端版本, 决定震动引擎路线。
     /// S1 ACT → 老方案 (配老版 DLL 的事件语义); S4+ 新版 → 现行新方案。设置里可随时切换。

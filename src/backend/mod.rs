@@ -822,6 +822,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    /// ★R2.22 DFO智能震动「否」分支默认联动: 音频震动开 + 混合震动开 + DLL 权重 30%，
+    /// 智能模式持久化，并确实落盘（重启后选项卡与参数一致）。
+    #[test]
+    fn apply_dfo_smart_defaults_persists_and_mirrors() {
+        let (b, path) = temp_backend("dfo_smart");
+        b.apply_dfo_smart_defaults().unwrap();
+        b.cfg.with_config(|c| {
+            assert!(c.dfo_smart_mode, "智能模式必须持久化标记");
+            assert!(c.vib_edition_asked, "跳过版本询问标记");
+            assert!(c.audio_haptics.enabled, "音频震动打开");
+            assert!(c.audio_haptics.hybrid_enabled, "混合震动模式打开");
+            assert_eq!(c.audio_haptics.dll_blend_pct, 30, "混合震动参数默认 30%");
+        });
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("dfo_smart_mode = true"), "未落盘 dfo_smart_mode");
+        assert!(text.contains("hybrid_enabled = true"));
+        assert!(text.contains("dll_blend_pct = 30"));
+        /* 模拟重启/刷新: 从磁盘重新读取仍保持一致（页签状态 + 默认参数） */
+        let loaded = AppConfig::load_from_file(&path).unwrap();
+        assert!(loaded.dfo_smart_mode, "重启后仍应处于 DFO智能震动模式");
+        assert!(loaded.audio_haptics.enabled, "重启后音频震动仍开");
+        assert!(loaded.audio_haptics.hybrid_enabled, "重启后混合震动仍开");
+        assert_eq!(loaded.audio_haptics.dll_blend_pct, 30, "重启后混合参数仍 30%");
+        assert_eq!(loaded.audio_haptics.smart_output_gain_pct, 100, "全局震动强度默认 100%");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn debounced_mark_and_flush() {
         let (b, path) = temp_backend("deb");

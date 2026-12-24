@@ -211,7 +211,7 @@ const EXPECTED_VIBRATION_KEYS: &[&str] = &[
 
 const EXPECTED_APP_KEYS: &[&str] = &[
     "always_on_top", "audio_haptics", "chord_exclusive_keys", "classic_mode", "combo_key_gap_ms",
-    "current_preset", "dark_mode", "device_api_preferences", "dfo_player",
+    "current_preset", "dark_mode", "device_api_preferences", "dfo_player", "dfo_smart_mode",
     "event_duration", "force_feedback_trigger", "guide_seen", "hid_baselines", "hid_slot_usages",
     "input_timeout", "interval", "language", "mappings", "minimal_mode",
     "minimal_vib_preset_job", "native_haptics", "presets", "process_whitelist",

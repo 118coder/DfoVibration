@@ -427,6 +427,64 @@ impl SorahkGui {
         let _ = ctx; // 状态点呼吸动画已负责请求重绘
     }
 
+    /// ★R2.22 DFO智能震动页 (「非专业参数调整」分支专属):
+    /// 默认方案固定 ACT1 特供；极简只留三件套 —— 全局震动强度 / 混合震动模式 / 音频震动。
+    pub(super) fn render_dfo_smart_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let th = self.theme();
+        let thv = &th;
+        let audio = self.backend.audio_frame();
+
+        th.card_with_actions(
+            ui,
+            Some("DFO智能震动"),
+            |ui| {
+                th.badge(ui, "ACT1 特供", th.good, th.good_soft);
+            },
+            |ui| {
+                ui.label(th.hint_text(
+                    "已按「ACT1 特供」方案配好：混合震动（DLL 权重 30%）+ 音频震动。\n\
+                     这里只保留最常用的调节，其余专业参数由智能方案自动处理。",
+                ));
+            },
+        );
+
+        let mut dirty = false;
+        th.card(ui, Some("常用调节"), |ui| {
+            dirty |= audio_slider!(
+                self, ui, thv, audio, smart_output_gain_pct, 0..=150u32, 1.0, "%",
+                ic::SPEAKER_HIGH, "全局震动强度",
+                "综合最终输出的震动强度：0 = 不震，100 = 原始强度",
+                "音频震动与 DLL 震动混合（相加）之后的最终输出整体缩放：调大整体更猛，调小更温柔，100% 为原始强度。"
+            );
+            ui.add_space(SP_XS);
+            dirty |= audio_check!(
+                self, ui, thv, audio, hybrid_enabled,
+                "混合震动模式",
+                "开：DLL 事件决定何时震，音频塑形 + DLL 按权重混合；关：两路各自独立",
+                "混合模式专给 DFO 玩家：DLL 事件门控 + 音频信号塑形。关闭后回到两路取大的老行为。"
+            );
+            if audio.hybrid_enabled {
+                ui.add_space(SP_XS);
+                dirty |= audio_slider!(
+                    self, ui, thv, audio, dll_blend_pct, 0..=100u32, 1.0, "%",
+                    ic::SLIDERS, "混合震动参数（DLL 权重）",
+                    "0 纯音频 / 100 纯 DLL · 中间按比例混合",
+                    "滑块决定 DLL 占多少权重：0% 纯音频（全职业/通用预设不参与混合），100% 以 DLL 震动为主，中间按比例补足。"
+                );
+            }
+            ui.add_space(SP_XS);
+            dirty |= audio_check!(
+                self, ui, thv, audio, enabled,
+                "音频震动",
+                "开：按游戏声音驱动手柄；关：不采集声音",
+                "音频震动总开关。混合震动需要它提供声音的节奏与轻重。"
+            );
+        });
+        if dirty {
+            ctx.request_repaint();
+        }
+    }
+
     /// 品牌只读展示，不把枚举到的设备当成当前震动目标。
     pub(super) fn pad_brand_line(&self, ui: &mut egui::Ui, th: &Theme) {
         let labels = self.backend.pad_labels();

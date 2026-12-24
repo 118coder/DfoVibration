@@ -1634,6 +1634,10 @@ pub struct AudioHapticsConfig {
     /// 100 = 纯 DLL 震动; 中间线性混合。仅 hybrid_enabled 下生效。
     #[serde(default)]
     pub dll_blend_pct: u32,
+    /// ★R2.22 DFO智能震动「全局震动强度」% (0..=150, 默认 100):
+    /// 对混合/合成后的最终输出帧整体缩放 (音频 + DLL 相加之后再乘)，默认 100 不变。
+    #[serde(default = "default_ah_smart_output_gain")]
+    pub smart_output_gain_pct: u32,
     /// ★AI 智能增强总开关 = A/B 模式 (false=A 经典 / true=B AI 智能)。
     /// 默认关 → 输出与旧版逐字节一致; 所有新字段 serde default, 旧 Config.toml 不改也能开。
     #[serde(default)]
@@ -1726,6 +1730,7 @@ impl Default for AudioHapticsConfig {
             capture_device_id: String::new(),
             hybrid_enabled: false,
             dll_blend_pct: 0,
+            smart_output_gain_pct: 100,
             smart_enabled: false,
             smart_strength_pct: default_ah_smart_strength(),
             smart_duration_pct: default_ah_smart_duration(),
@@ -1888,6 +1893,7 @@ fn default_ah_whitelist_mode() -> String { "process".to_string() }
 /// 老用户 Config.toml 里已写死 false 的不受影响（尊重既有选择）。
 fn default_ah_whitelist_enabled() -> bool { true }
 fn default_ah_whitelist_tree() -> bool { true }
+fn default_ah_smart_output_gain() -> u32 { 100 }
 fn default_ah_smart_strength() -> u32 { 70 }
 fn default_ah_smart_duration() -> u32 { 70 }
 /* ★C 模式默认值 (设计文档 §4.12: 升级强度 70 / 持续层抑制 90 / 筛选开) */
@@ -2003,6 +2009,12 @@ pub struct AppConfig {    /// Display tray icon
     /// 可随时在设置中改回; serde default true = 老用户行为不变)
     #[serde(default = "default_dfo_player")]
     pub dfo_player: bool,
+    /// ★R2.22 DFO智能震动模式 (仅 dfo_player=true 时有意义):
+    /// 首次引导「您会进行专业的手柄参数调整吗?」选「否」时置 true —— 隐藏
+    /// 「通用震动 / 全职业预设」两个专业页签, 改为「DFO智能震动」页签;
+    /// 默认 false = 专业参数模式 (既有行为)。仅首次引导写入, 设置里不再提供切换。
+    #[serde(default)]
+    pub dfo_smart_mode: bool,
     /// 震动引擎路线: true = S1 ACT1 老方案 (配老版 DLL 的事件语义, 通道拆分/
     /// 合成式输出/量纲归一/重映射前置), false = S4+ 新方案 (默认, 现行引擎)。
     /// 仅 dfo_player=true 时有意义; 首启第三段弹窗询问, 设置里可随时切换。
@@ -2401,6 +2413,7 @@ impl Default for AppConfig {
             classic_mode: default_classic_mode(),
             minimal_vib_preset_job: false,
             dfo_player: default_dfo_player(),
+            dfo_smart_mode: false,
             vib_legacy_client: false,
             combo_key_gap_ms: 40,
             chord_exclusive_keys: Vec::new(),

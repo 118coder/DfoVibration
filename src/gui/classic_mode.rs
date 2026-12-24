@@ -124,6 +124,7 @@ impl SorahkGui {
                 {
                     self.first_run_rerun = true;
                     self.dfo_ask_answered = false;
+                    self.show_pro_ask = false;
                     self.show_edition_ask = false;
                     self.show_guide = false;
                     self.modal_defer = 0;

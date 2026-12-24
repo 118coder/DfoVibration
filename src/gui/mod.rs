@@ -146,6 +146,10 @@ pub struct SorahkGui {
     /// 标题栏「?」触发的首次流程重跑 (旁路 guide_seen, 让玩家重选 DFO/版本;
     /// 会话内瞬态, 使用说明「开始使用」后清除)
     pub first_run_rerun: bool,
+    /// 首次运行 · 第 1.2 弹「您会进行专业的手柄参数调整吗?」(仅 DFO 玩家):
+    /// 选「是」→ config.dfo_smart_mode=false + 进现有客户端版本询问;
+    /// 选「否」→ config.dfo_smart_mode=true + 自动套 S1/ACT1特供/混合震动30%/音频震动, 跳过版本询问
+    pub show_pro_ask: bool,
     /// 首次运行 · 第 1.5 弹「客户端版本」询问窗 (仅 DFO 玩家; 选完写入
     /// config.vib_legacy_client / vib_edition_asked 并进使用说明)
     pub show_edition_ask: bool,
@@ -450,6 +454,7 @@ impl SorahkGui {
             show_guide: false,
             dfo_ask_answered: false,
             first_run_rerun: false,
+            show_pro_ask: false,
             show_edition_ask: false,
             modal_defer: 0,
             new_whitelist_name: String::new(),
@@ -822,6 +827,7 @@ impl SorahkGui {
         });
         self.dfo_ask_answered = true;
         self.show_guide = false;
+        self.show_pro_ask = false;
         self.show_edition_ask = false;
         self.first_run_rerun = false;
         self.modal_defer = 0;

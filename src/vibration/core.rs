@@ -19,8 +19,8 @@ fn native_haptics() -> Option<&'static crate::native_haptics::NativeHaptics> {
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
 use super::output::{
-    mix_hybrid, Contribution, Epoch, OutputSink, OutputState, SubmitKind, SubmitOutcome,
-    DEFAULT_REFRESH_MS,
+    apply_output_gain, mix_hybrid, Contribution, Epoch, OutputSink, OutputState, SubmitKind,
+    SubmitOutcome, DEFAULT_REFRESH_MS,
 };
 use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XINPUT_VIBRATION};
 
@@ -505,13 +505,13 @@ impl OutputArbiter {
         self.sink = sink;
     }
 
-    /// ★混合模式开关 + DLL 接收强度 %。同锁更新并立即按新策略重算一帧
+    /// ★混合模式开关 + DLL 接收强度 % + 综合输出强度 %。同锁更新并立即按新策略重算一帧
     /// （否则切换后要等下一次音频/游戏提交才生效，体验上有延迟）。
-    pub fn set_hybrid(&self, enabled: bool, dll_blend_pct: u32) {
+    pub fn set_hybrid(&self, enabled: bool, dll_blend_pct: u32, smart_gain_pct: u32) {
         let now = now_ms_u64();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.sync_external_write(&mut state);
-        state.set_hybrid(enabled, dll_blend_pct);
+        state.set_hybrid(enabled, dll_blend_pct, smart_gain_pct);
         let _ = state.dispatch(false, now, DEFAULT_REFRESH_MS, &*self.sink);
     }
 
@@ -651,11 +651,12 @@ impl OutputArbiter {
     /// 当前按模式合成后的电平 (供 UI 显示, 与实际写出策略一致)。
     pub fn mixed_level(&self) -> Contribution {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.hybrid_enabled {
+        let mixed = if state.hybrid_enabled {
             mix_hybrid(state.audio, state.game, state.dll_blend_pct)
         } else {
             state.audio.max_with(state.game)
-        }
+        };
+        apply_output_gain(mixed, state.smart_gain_pct)
     }
 
     /// 音频 idle 发布（不 bump epoch、不清 game）: 普通空包每 tick 调用也只会被去重。

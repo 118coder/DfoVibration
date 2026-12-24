@@ -744,6 +744,14 @@ impl SorahkGui {
         {
             self.render_dfo_ask_window(ctx);
         }
+        if self.show_pro_ask {
+            /* ★R2.22: 第 1.2 弹「您会进行专业的手柄参数调整吗?」(延迟一帧防穿透) */
+            if self.modal_defer > 0 {
+                self.modal_defer -= 1;
+            } else {
+                self.render_pro_ask_window(ctx);
+            }
+        }
         if self.show_edition_ask {
             /* ★v19: 延迟一帧渲染 —— 防 DFO 询问的同一次点击穿透到版本按钮 */
             if self.modal_defer > 0 {
@@ -972,11 +980,16 @@ impl SorahkGui {
             .show(ctx, |ui| {
                 widgets::paint_top_glow(ui, &th);
                 widgets::page_header(ui, &th, self.active_page.title(), self.active_page.hint());
-                // DFO 功能关闭时震动页不可达: 当前页落在其上则回手柄映射
-                // ★R2.14: dfo_player 从 backend 读
-                let dfo_player = self.backend.with_config(|c| c.dfo_player);
-                if !dfo_player && matches!(self.active_page, Page::Vibration | Page::JobPresets) {
-                    self.active_page = Page::Gamepad;
+                // DFO 功能关闭/智能模式时不可达页签回退（与导航过滤同一判定）
+                let (dfo_player, smart_mode) = self
+                    .backend
+                    .with_config(|c| (c.dfo_player, c.dfo_smart_mode));
+                if !self.active_page.visible_for(dfo_player, smart_mode) {
+                    self.active_page = if dfo_player && smart_mode {
+                        Page::DfoSmart
+                    } else {
+                        Page::Gamepad
+                    };
                 }
                 match self.active_page {
                     Page::Gamepad => {
@@ -1024,6 +1037,14 @@ impl SorahkGui {
                             .auto_shrink([false; 2])
                             .show(ui, |ui| {
                                 self.render_audio_haptics_page(ui, ctx);
+                                ui.add_space(12.0);
+                            });
+                    }
+                    Page::DfoSmart => {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                self.render_dfo_smart_page(ui, ctx);
                                 ui.add_space(12.0);
                             });
                     }
@@ -1135,6 +1156,7 @@ impl SorahkGui {
         {
             self.first_run_rerun = true;
             self.dfo_ask_answered = false;
+            self.show_pro_ask = false;
             self.show_edition_ask = false;
             self.show_guide = false;
             self.modal_defer = 0;
@@ -1332,10 +1354,11 @@ impl SorahkGui {
         ui.add_space(theme::SP_XS);
 
         for page in Page::TABS {
-            // DFO 非玩家: 隐藏「通用震动」「全职业预设」两个入口 (设置中可开启)
-            // ★R2.14: dfo_player 从 backend 读
-            let dfo_player = self.backend.with_config(|c| c.dfo_player);
-            if !dfo_player && matches!(page, Page::Vibration | Page::JobPresets) {
+            // DFO 非玩家隐藏两个专业页; 专业/智能模式互换「通用震动+全职业预设」与「DFO智能震动」
+            let (dfo_player, smart_mode) = self
+                .backend
+                .with_config(|c| (c.dfo_player, c.dfo_smart_mode));
+            if !page.visible_for(dfo_player, smart_mode) {
                 continue;
             }
             let icon = page.icon();

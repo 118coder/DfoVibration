@@ -163,7 +163,9 @@ fn gui_dependency_allowlist() {
 /// ── 3: config 是叶子 (只许依赖 i18n + util) ──────────────────────────────
 #[test]
 fn config_stays_leaf() {
-    const ALLOWED: &[&str] = &["i18n", "util"];
+    /* ★R2.23: 允许 "pack" —— DfoVibration.pack 单文件存储层:
+     * config 通过它读写压缩单文件 (含旧 toml 迁移), pack 只管存储格式, 不碰 GUI。 */
+    const ALLOWED: &[&str] = &["i18n", "util", "pack"];
     let text = fs::read_to_string(src_dir().join("config.rs")).unwrap();
     let deps = crate_modules(&text);
     let unexpected: Vec<_> = deps.iter().filter(|m| !ALLOWED.contains(&m.as_str())).collect();

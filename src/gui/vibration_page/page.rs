@@ -236,7 +236,7 @@ impl SorahkGui {
                 ui.add_space(theme::SP_S);
                 ui.label(
                     egui::RichText::new(if job_mode {
-                        "所有滑块实时生效；修改自动保存到 JobVibration.toml"
+                        "所有滑块实时生效；修改自动保存到 DfoVibration.pack"
                     } else {
                         "所有滑块拖动即生效，松手约 1 秒后自动保存（重启不丢）。连发功能在「连发映射」页。"
                     })
@@ -484,7 +484,7 @@ impl SorahkGui {
                 ui.add_space(theme::SP_L);
                 if ui
                     .add(th.secondary_button("保存当前"))
-                    .on_hover_text("把当前滑块参数写入 [vibration] 并保存 Config.toml")
+                    .on_hover_text("把当前滑块参数写入配置并保存到 DfoVibration.pack")
                     .clicked()
                 {
                     let _ = self.backend.save_vib_runtime_to_config();

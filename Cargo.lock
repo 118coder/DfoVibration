@@ -2202,6 +2202,7 @@ dependencies = [
  "eframe",
  "egui-phosphor",
  "embed-resource",
+ "flate2",
  "hidapi",
  "ico",
  "memmap2",

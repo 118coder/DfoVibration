@@ -66,6 +66,9 @@ windows = { version = "0.62.2", features = [
     "Win32_Networking_WinHttp",
 ] }
 serde = { version = "1.0.228", features = ["derive"] }
+# ★R2.23 单文件配置打包 (DfoVibration.pack): gzip 压缩/解压。
+# flate2 早已在依赖树内 (zip 的 deflate 后端), 这里只是提升为直接依赖, 不新增下载。
+flate2 = "1.1"
 # ★v24.55 检查更新: 解析更新清单 (GitHub Releases API / 自建 update.json)。
 # 该 crate 早已在依赖树内 (tract 传递依赖), 此地只是提升为直接依赖, 不新增下载。
 serde_json = "1.0.154"

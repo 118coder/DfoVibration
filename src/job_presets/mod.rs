@@ -138,54 +138,46 @@ pub struct JobVibrationConfig {
 
 /// JobVibration.toml 路径 (与程序同目录 = 游戏目录旁)
 pub fn job_vibration_path() -> std::path::PathBuf {
-    std::path::Path::new("JobVibration.toml").to_path_buf()
+    /* ★R2.23 单文件模式: 全职业快照收进 DfoVibration.pack 的 [job_vibration] 段 */
+    std::path::PathBuf::from(crate::pack::PACK_FILE)
 }
 
-/// 保存职业预设配置到 JobVibration.toml
+/// 保存职业预设配置到打包文件 ([job_vibration] 段)
 pub fn save_job_vibration(cfg: &JobVibrationConfig) {
-    use std::io::Write;
-    let mut result = String::new();
-    result.push_str("# ═══════════════════════════════════════════════════════\n");
-    result.push_str("#  Sorahk Job Vibration Settings (全职业预设独立文件) \n");
-    result.push_str("# ═══════════════════════════════════════════════════════\n");
-    result.push_str("# 独立于 Config.toml / Vibration.toml, 与全职业预设模块\n");
-    result.push_str("# (src/job_presets/) 对应。params 为用户微调后的快照。\n\n");
-    result.push_str(&format!(
-        "base_job = {:?}\nclass_name = {:?}\napplied = {}\n",
-        cfg.base_job, cfg.class_name, cfg.applied
-    ));
-    result.push_str("params = [");
-    for (i, v) in cfg.params.iter().enumerate() {
-        if i > 0 {
-            result.push_str(", ");
-        }
-        result.push_str(&v.to_string());
-    }
-    result.push_str("]\n");
-    result.push_str(&format!(
-        "rank_duration = {}\nrank_level_gain = {}\n",
-        cfg.rank_duration, cfg.rank_level_gain
-    ));
-    if let Some(parent) = job_vibration_path().parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    match std::fs::File::create(job_vibration_path()) {
-        Ok(mut f) => {
-            let _ = f.write_all(result.as_bytes());
-            let _ = f.flush();
-        }
-        Err(_) => {}
+    if let Err(e) = save_job_vibration_to(&job_vibration_path(), cfg) {
+        eprintln!("job_vibration: save failed: {e}");
     }
 }
 
-/// 从 JobVibration.toml 读取职业预设配置
+/// 保存到指定打包文件 (测试可用)
+pub fn save_job_vibration_to(
+    path: &std::path::Path,
+    cfg: &JobVibrationConfig,
+) -> anyhow::Result<()> {
+    let val = crate::pack::to_value(cfg)?;
+    crate::pack::set_section(path, crate::pack::SEC_JOB, val)
+}
+
+/// 从打包文件读取职业预设配置
 pub fn load_job_vibration() -> Option<JobVibrationConfig> {
-    let content = std::fs::read_to_string(job_vibration_path()).ok()?;
-    let cfg: JobVibrationConfig = toml::from_str(&content).ok()?;
+    load_job_vibration_from(&job_vibration_path()).ok().flatten()
+}
+
+/// 从指定打包文件读取职业预设配置
+pub fn load_job_vibration_from(
+    path: &std::path::Path,
+) -> anyhow::Result<Option<JobVibrationConfig>> {
+    let Some(doc) = crate::pack::read_doc(path)? else {
+        return Ok(None);
+    };
+    let Some(sec) = crate::pack::section(&doc, crate::pack::SEC_JOB) else {
+        return Ok(None);
+    };
+    let cfg: JobVibrationConfig = crate::pack::from_value(sec)?;
     if cfg.base_job.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some(cfg)
+    Ok(Some(cfg))
 }
 
 /// 按名字查找职业, 返回 (基础职业索引, 转职索引, 克隆)。

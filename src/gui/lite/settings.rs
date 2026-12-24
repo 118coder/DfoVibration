@@ -89,7 +89,7 @@ impl SorahkGui {
                 ));
                 ui.add_space(SP_XS);
                 ui.label(th.hint_text(
-                    "与完整版共用同一份 Config.toml（白名单 / 预设 / 手感参数互通），\
+                    "与完整版共用同一份 DfoVibration.pack（白名单 / 预设 / 手感参数互通），\
                      但两个版本不要同时运行。",
                 ));
                 ui.add_space(SP_S);

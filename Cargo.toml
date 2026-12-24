@@ -18,11 +18,6 @@ path = "src/main.rs"
 name = "sorahk-lite"
 path = "src/lite_main.rs"
 
-# 独立原版 Xbox 路线测试程序：不启动宿主引擎、注入或连发线程。
-[[bin]]
-name = "haptics-xbox"
-path = "src/haptics_xbox_main.rs"
-
 # ★R2.21 只读诊断工具: 列出全部输出设备 + 标出默认设备 + 验证按 id 精确选中。
 [[bin]]
 name = "audio-device-probe"

@@ -138,7 +138,6 @@ fn gui_dependency_allowlist() {
         "i18n", "util", "job_presets", "sequence",
         "hid_layout",   // 键名映射纯函数
         "audio_haptics",// 音频状态名/模式常量/预设表 (纯展示词汇)
-        "haptics_xbox", // 独立测试程序的配置与Controller门面；GUI不直接调用XInput/WASAPI
         "pad_identity", // ★R2.24: VID/PID→手柄身份的纯数据层 (无 hidapi/系统依赖); GUI 图形切换只用它
         "update",       // 更新快照类型/版本常量 (操作走 backend)
     ];

@@ -144,7 +144,14 @@ pub fn job_vibration_path() -> std::path::PathBuf {
 
 /// 保存职业预设配置到打包文件 ([job_vibration] 段)
 pub fn save_job_vibration(cfg: &JobVibrationConfig) {
-    if let Err(e) = save_job_vibration_to(&job_vibration_path(), cfg) {
+    let pack = job_vibration_path();
+    let legacy = std::path::Path::new("JobVibration.toml");
+    /* 旧布局兜底: 没有 pack 但仍存在旧 JobVibration.toml 时, 继续写旧文件 (老版兼容) */
+    if !pack.exists() && legacy.exists() {
+        save_job_vibration_legacy_file(cfg);
+        return;
+    }
+    if let Err(e) = save_job_vibration_to(&pack, cfg) {
         eprintln!("job_vibration: save failed: {e}");
     }
 }
@@ -160,7 +167,51 @@ pub fn save_job_vibration_to(
 
 /// 从打包文件读取职业预设配置
 pub fn load_job_vibration() -> Option<JobVibrationConfig> {
-    load_job_vibration_from(&job_vibration_path()).ok().flatten()
+    let pack = job_vibration_path();
+    if let Ok(Some(cfg)) = load_job_vibration_from(&pack) {
+        return Some(cfg);
+    }
+    /* 旧布局兜底: 没有 pack 时才读旧 JobVibration.toml */
+    if !pack.exists() {
+        return load_job_vibration_legacy_file();
+    }
+    None
+}
+
+/// 旧文件 JobVibration.toml 写入 (仅老布局兜底用)
+fn save_job_vibration_legacy_file(cfg: &JobVibrationConfig) {
+    use std::io::Write;
+    let mut result = String::new();
+    result.push_str(&format!(
+        "base_job = {:?}\nclass_name = {:?}\napplied = {}\n",
+        cfg.base_job, cfg.class_name, cfg.applied
+    ));
+    result.push_str("params = [");
+    for (i, v) in cfg.params.iter().enumerate() {
+        if i > 0 {
+            result.push_str(", ");
+        }
+        result.push_str(&v.to_string());
+    }
+    result.push_str("]\n");
+    result.push_str(&format!(
+        "rank_duration = {}\nrank_level_gain = {}\n",
+        cfg.rank_duration, cfg.rank_level_gain
+    ));
+    if let Ok(mut f) = std::fs::File::create("JobVibration.toml") {
+        let _ = f.write_all(result.as_bytes());
+        let _ = f.flush();
+    }
+}
+
+/// 旧文件 JobVibration.toml 读取 (仅老布局兜底用)
+fn load_job_vibration_legacy_file() -> Option<JobVibrationConfig> {
+    let content = std::fs::read_to_string("JobVibration.toml").ok()?;
+    let cfg: JobVibrationConfig = toml::from_str(&content).ok()?;
+    if cfg.base_job.is_empty() {
+        return None;
+    }
+    Some(cfg)
 }
 
 /// 从指定打包文件读取职业预设配置

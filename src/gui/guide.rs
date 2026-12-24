@@ -119,23 +119,35 @@ impl SorahkGui {
                             );
                             ui.add_space(theme::SP_M);
                         });
+                        ui.label(
+                            egui::RichText::new("🛠️ 选「是」· 专业参数模式")
+                                .size(13.0)
+                                .strong()
+                                .color(th.title),
+                        );
                         ui.label(th.hint_text(
-                            "选「是」: 开启「通用震动」与「全职业预设」两个专业选项卡 —— 可逐个职业、\n逐项参数细调手柄震动。",
+                            "显示「通用震动」「全职业预设」，能按职业、逐项细调。\n适合：会调参数、想自己定手感的玩家。",
                         ));
                         ui.add_space(theme::SP_XS);
+                        ui.label(
+                            egui::RichText::new("✨ 选「否」· DFO智能震动")
+                                .size(13.0)
+                                .strong()
+                                .color(th.title),
+                        );
                         ui.label(th.hint_text(
-                            "选「否」: 隐藏上述两个专业选项卡, 改为「DFO智能震动」—— 自动套用\n「ACT1 特供」方案 + 混合震动(30%) + 音频震动, 只保留最常用的调节。",
+                            "自动配好整套震动方案，震感跟着攻击有轻有重：\n· 鬼剑士巨剑命中：由重到轻\n· 血法师高速连击：粒粒分明（小蝙蝠轻震、猎犬重震）\n· 征战者重武器：一刀一顿、轻重分明\n· 怪物：BOSS 潜入地面会震；光之城主闪电随距离远近反馈不同\n自动套用 ACT1 特供 + 混合震动 30% + 音频震动，只留三个常用调节。\n适合：不想折腾、开箱即用的玩家。",
                         ));
                         ui.add_space(theme::SP_M);
                         ui.vertical_centered(|ui| {
                             let yes = ui.add_sized(
                                 [280.0, 34.0],
-                                th.primary_button("🛠️ 是, 我会调整专业参数"),
+                                th.primary_button("🛠️ 选「是」"),
                             );
                             ui.add_space(theme::SP_XS);
                             let no = ui.add_sized(
                                 [280.0, 34.0],
-                                th.secondary_button("✨ 否, 用 DFO智能震动就好"),
+                                th.secondary_button("✨ 选「否」· 用 DFO智能震动"),
                             );
                             if yes.clicked() || no.clicked() {
                                 if yes.clicked() {
@@ -153,7 +165,7 @@ impl SorahkGui {
                             }
                             ui.add_space(theme::SP_XS);
                             ui.label(th.hint_text(
-                                "该选择会记住; 之后可点标题栏「?」重新运行向导修改",
+                                "选完会记住；以后想换，点标题栏「?」重新走一遍向导就行",
                             ));
                         });
                     });

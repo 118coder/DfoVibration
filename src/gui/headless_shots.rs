@@ -315,6 +315,7 @@ fn page_slug(page: Page) -> &'static str {
         Page::Vibration => "vibration",
         Page::JobPresets => "jobs",
         Page::AudioHaptics => "audio_haptics",
+        Page::DfoSmart => "dfo_smart",
         Page::TriggerRumble => "trigger_rumble",
         Page::ForceFeedback => "force_feedback",
     }

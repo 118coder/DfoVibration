@@ -132,6 +132,22 @@ impl BackendService {
         })
     }
 
+    /// ★R2.22 DFO智能震动引导「否」分支的默认联动：
+    /// 打开音频震动 + 混合震动模式，混合震动参数（DLL 权重）默认 30%，
+    /// 并持久化 `dfo_smart_mode = true`（跳过客户端版本询问标记同步置位）。
+    pub fn apply_dfo_smart_defaults(&self) -> anyhow::Result<()> {
+        self.update_audio_config(|a| {
+            a.enabled = true;
+            a.hybrid_enabled = true;
+            a.dll_blend_pct = 30;
+        });
+        self.update_config(crate::ui_api::Commit::Save, |c| {
+            c.dfo_smart_mode = true;
+            c.vib_edition_asked = true;
+        })?;
+        Ok(())
+    }
+
     /// A/B/C/D 算法选择的唯一写入口：同步 `smart_enabled` + `audio_algorithm_mode`
     /// 双字段（A = false/"a"，B = true/"b"，C = true/"c"，D = true/"d"），避免两个字段各写一半
     /// 导致界面显示与引擎实际模式不一致。

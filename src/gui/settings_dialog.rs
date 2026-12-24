@@ -337,6 +337,8 @@ impl SorahkGui {
                 temp_config.device_api_preferences = live.device_api_preferences.clone();
                 temp_config.guide_seen = live.guide_seen;
                 temp_config.vib_edition_asked = live.vib_edition_asked;
+                /* ★R2.22 智能模式只由首次引导决定 (设置里不提供开关), 弹窗保存不得把它回滚 */
+                temp_config.dfo_smart_mode = live.dfo_smart_mode;
                 temp_config.window_rect_normal = live.window_rect_normal;
                 temp_config.window_rect_minimal = live.window_rect_minimal;
                 temp_config.minimal_mode = live.minimal_mode;
@@ -397,7 +399,9 @@ impl SorahkGui {
                             .dispatch(crate::ui_api::UiCommand::SetVibrationEnabled(false));
                         if matches!(
                             self.active_page,
-                            crate::gui::types::Page::Vibration | crate::gui::types::Page::JobPresets
+                            crate::gui::types::Page::Vibration
+                                | crate::gui::types::Page::JobPresets
+                                | crate::gui::types::Page::DfoSmart
                         ) {
                             self.active_page = crate::gui::types::Page::Gamepad;
                         }

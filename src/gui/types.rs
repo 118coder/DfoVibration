@@ -20,6 +20,9 @@ pub enum Page {
     JobPresets,
     /// ★v24.50 音频震动 (独立可选模式, 任何游戏; 默认关)
     AudioHaptics,
+    /// ★R2.22 DFO智能震动 (首次引导「不进行专业参数调整」分支专属; 默认 ACT1 特供 + 混合震动 30%)
+    DfoSmart,
+
     /// ★扳机震动 (Xbox LT/RT 独立曲线 + 音频反馈混合)
     TriggerRumble,
     /// ★力反馈扳机 (北通70 系列, 原生行程 / 音频驱动)
@@ -32,7 +35,19 @@ impl Page {
     /// ★扳机震动紧随其后, 同样向非 DFO 玩家开放。
     // ★力反馈扳机暂不启用（将来要恢复：把下面注释掉的 Page::ForceFeedback 加回数组末尾即可）。
     // 功能代码（配置/检测/输出/卡片）全部保留, 只是不进导航, 用户看不到也进不去。
-    pub const TABS: &'static [Page] = &[Page::Gamepad, Page::Turbo, Page::Whitelist, Page::Vibration, Page::JobPresets, Page::AudioHaptics, Page::TriggerRumble /* , Page::ForceFeedback */];
+    pub const TABS: &'static [Page] = &[Page::Gamepad, Page::Turbo, Page::Whitelist, Page::Vibration, Page::JobPresets, Page::DfoSmart, Page::AudioHaptics, Page::TriggerRumble /* , Page::ForceFeedback */];
+
+    /// ★R2.22 当前玩家类型/模式是否显示该页签（导航与页面回退共用同一判定）。
+    /// - 非 DFO 玩家: 三个震动专业/智能页都不显示;
+    /// - 专业模式 (DFO 玩家): 显示 通用震动/全职业预设, 不显示 DFO智能震动;
+    /// - 智能模式 (DFO 玩家): 隐藏两个专业页, 只显示 DFO智能震动。
+    pub fn visible_for(self, dfo_player: bool, smart_mode: bool) -> bool {
+        match self {
+            Page::Vibration | Page::JobPresets => dfo_player && !smart_mode,
+            Page::DfoSmart => dfo_player && smart_mode,
+            _ => true,
+        }
+    }
 
     /// 导航文案 (左侧选项卡; 2026-09-08 用户定稿: 除手柄映射外带「修改」后缀)。
     pub fn label(self) -> &'static str {
@@ -43,6 +58,7 @@ impl Page {
             Page::Vibration => "通用震动修改",
             Page::JobPresets => "全职业预设修改",
             Page::AudioHaptics => "音频震动",
+            Page::DfoSmart => "DFO智能震动",
             Page::TriggerRumble => "扳机震动修改",
             Page::ForceFeedback => "力反馈扳机修改",
         }
@@ -57,6 +73,7 @@ impl Page {
             Page::Vibration => "通用震动",
             Page::JobPresets => "全职业预设",
             Page::AudioHaptics => "音频震动",
+            Page::DfoSmart => "DFO智能震动",
             Page::TriggerRumble => "扳机震动",
             Page::ForceFeedback => "力反馈扳机",
         }
@@ -71,6 +88,7 @@ impl Page {
             Page::Vibration => crate::gui::widgets::Icon::Wave,
             Page::JobPresets => crate::gui::widgets::Icon::Wand,
             Page::AudioHaptics => crate::gui::widgets::Icon::SoundWave,
+            Page::DfoSmart => crate::gui::widgets::Icon::Wand,
             Page::TriggerRumble => crate::gui::widgets::Icon::Wave,
             Page::ForceFeedback => crate::gui::widgets::Icon::Gamepad,
         }
@@ -85,6 +103,7 @@ impl Page {
             Page::Vibration => "震动参数实时生效, 进图自动驱动",
             Page::JobPresets => "按职业加载震动预设, 滑块修改自动保存到 JobVibration.toml",
             Page::AudioHaptics => "听游戏声音自动震手柄 (免注入, 任何游戏); 独立开关, 不影响连发与 DLL 震动",
+            Page::DfoSmart => "默认 ACT1 特供 方案 + 混合震动(30%) + 音频震动; 只保留最常用的调节",
             Page::TriggerRumble => "Xbox LT/RT 独立震动曲线; 可叠加音频反馈混合, 让扳机跟着音量节奏震",
             Page::ForceFeedback => "北通70 力反馈扳机: 原生行程出力 / 音频实时驱动, 仅按下扳机时触发",
         }
@@ -372,6 +391,23 @@ impl GpFlow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ★R2.22 页签可见性矩阵：专业模式 ↔ 智能模式互换两个专业页与 DFO智能震动。
+    #[test]
+    fn smart_mode_tab_visibility_matrix() {
+        assert!(Page::Vibration.visible_for(true, false));
+        assert!(Page::JobPresets.visible_for(true, false));
+        assert!(!Page::DfoSmart.visible_for(true, false));
+        assert!(!Page::Vibration.visible_for(true, true));
+        assert!(!Page::JobPresets.visible_for(true, true));
+        assert!(Page::DfoSmart.visible_for(true, true));
+        for p in [Page::Vibration, Page::JobPresets, Page::DfoSmart] {
+            assert!(!p.visible_for(false, false), "{p:?}");
+            assert!(!p.visible_for(false, true), "{p:?}");
+        }
+        assert!(Page::Gamepad.visible_for(false, false));
+        assert!(Page::AudioHaptics.visible_for(false, true));
+    }
 
     #[test]
     fn test_key_capture_mode_pattern_matching() {

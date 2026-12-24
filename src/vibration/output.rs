@@ -137,6 +137,22 @@ pub fn mix_hybrid(audio: Contribution, game: Contribution, blend_pct: u32) -> Co
     }
 }
 
+/// ★R2.22 综合最终输出强度 % (0..=150, 默认 100): 对合成后的最终帧整体缩放。
+///
+/// 含义 = 音频震动与 DLL 震动混合（相加）之后的最终输出强度；100 原样返回。
+/// 左右马达独立按同一比例缩放，结果截断到 0..=65535。
+pub fn apply_output_gain(frame: Contribution, gain_pct: u32) -> Contribution {
+    let pct = gain_pct.min(150);
+    if pct == 100 {
+        return frame;
+    }
+    let g = pct as f32 / 100.0;
+    Contribution {
+        left: (frame.left as f32 * g).clamp(0.0, 65535.0) as u16,
+        right: (frame.right as f32 * g).clamp(0.0, 65535.0) as u16,
+    }
+}
+
 /// 纯仲裁状态。`OutputArbiter` 用 Mutex 包住它；离线驱动可直接构造。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputState {
@@ -155,6 +171,8 @@ pub struct OutputState {
     pub hybrid_enabled: bool,
     /// ★DLL 震动接收强度 % (0..=100): 0=纯音频优先, 100=纯 DLL。仅 hybrid 下生效。
     pub dll_blend_pct: u32,
+    /// ★R2.22 综合最终输出强度 % (0..=150, 默认 100): 对合成后的最终帧整体缩放。
+    pub smart_gain_pct: u32,
 }
 
 impl Default for OutputState {
@@ -175,13 +193,15 @@ impl OutputState {
             last_sent_at_ms: 0,
             hybrid_enabled: false,
             dll_blend_pct: 0,
+            smart_gain_pct: 100,
         }
     }
 
     /// ★设置混合模式。切换时清「上次发送」确保下一帧按新策略重算并写出。
-    pub fn set_hybrid(&mut self, enabled: bool, dll_blend_pct: u32) {
+    pub fn set_hybrid(&mut self, enabled: bool, dll_blend_pct: u32, smart_gain_pct: u32) {
         self.hybrid_enabled = enabled;
         self.dll_blend_pct = dll_blend_pct.clamp(0, 100);
+        self.smart_gain_pct = smart_gain_pct.clamp(0, 150);
         self.forget_last_sent();
     }
 
@@ -333,11 +353,13 @@ impl OutputState {
         }
         /* ★混合模式: DLL 事件门控 + 音频塑形 + DLL 接收强度滑杆;
          * 关闭时走原 max 合成 —— 老行为逐字节不变。 */
-        let frame = if self.hybrid_enabled {
+        let mixed = if self.hybrid_enabled {
             mix_hybrid(self.audio, self.game, self.dll_blend_pct)
         } else {
             self.audio.max_with(self.game)
         };
+        /* ★R2.22 DFO智能震动「全局震动强度」: 混合/合成后的最终帧整体缩放。 */
+        let frame = apply_output_gain(mixed, self.smart_gain_pct);
         let elapsed = now_ms.saturating_sub(self.last_sent_at_ms);
         if !should_send(self.last_sent, frame, force, elapsed, refresh_ms) {
             return SubmitOutcome::Suppressed;
@@ -641,6 +663,17 @@ mod hybrid_tests {
         assert_eq!(mix_hybrid(a, g, 0), a);
     }
 
+    /// ★R2.22 综合最终输出强度: 对合成后的最终帧整体缩放, 100 = 原样。
+    #[test]
+    fn output_gain_scales_final_frame() {
+        let f = c(40000, 20000);
+        assert_eq!(apply_output_gain(f, 100), f, "100% 必须原样");
+        assert_eq!(apply_output_gain(f, 50), c(20000, 10000), "50% 整体减半");
+        assert_eq!(apply_output_gain(f, 0), Contribution::ZERO, "0% 不震");
+        assert_eq!(apply_output_gain(c(60000, 60000), 150), c(65535, 65535), "150% 截断到满量程");
+        assert_eq!(apply_output_gain(f, 999), apply_output_gain(f, 150), "越界钳到 150");
+    }
+
     /// 仲裁状态: hybrid 关闭走 max(老行为); 开启且 game=0 时音频被门控为零。
     #[test]
     fn dispatch_hybrid_gates_audio() {
@@ -651,12 +684,29 @@ mod hybrid_tests {
         // 关 hybrid: 音频单独可写 (老行为)
         assert_eq!(s.submit_audio(ae, c(30000, 30000), true, 0, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
         // 开 hybrid, game 仍为零: 音频提交被合成成零 → should_send 首次零不写
-        s.set_hybrid(true, 0);
+        s.set_hybrid(true, 0, 100);
         let n = sink.rows().len();
         assert_eq!(s.submit_audio(ae, c(30000, 30000), true, 1, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Suppressed);
         assert_eq!(sink.rows().len(), n, "混合模式 game=0 时音频不得写出");
         // game 有事件: 0% 用音频强度写出
         assert_eq!(s.submit_game(ge, c(1000, 1000), true, false, 2, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
         assert_eq!(sink.rows().last().unwrap().0, c(30000, 30000), "0% 应输出音频强度");
+    }
+
+    /// ★R2.22 DFO智能震动「全局震动强度」生效：合成后的最终帧再整体缩放写出。
+    #[test]
+    fn dispatch_applies_smart_output_gain() {
+        let sink = RecordingSink::default();
+        let mut s = OutputState::new();
+        s.audio = c(30000, 10000);
+        s.game = c(1000, 1000);
+        // 混合 0% = 纯音频 (30000,10000)，综合强度 50% -> (15000,5000)
+        s.set_hybrid(true, 0, 50);
+        assert_eq!(s.dispatch(true, 1, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(sink.rows().last().unwrap().0, c(15000, 5000));
+        // 混合 30% -> (30000*.7+1000*.3=21300, 10000*.7+1000*.3=7300)，综合 50% -> (10650,3650)
+        s.set_hybrid(true, 30, 50);
+        assert_eq!(s.dispatch(true, 2, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(sink.rows().last().unwrap().0, c(10650, 3650));
     }
 }

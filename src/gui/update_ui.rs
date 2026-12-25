@@ -525,7 +525,7 @@ impl SorahkGui {
                                     });
                                     if !crate::update::installer::can_auto_upgrade() {
                                         ui.label(th.hint_text(
-                                            "程序目录不可写（可能装在 Program Files），请手动解压替换 exe。Config.toml / Vibration.toml 不用动。",
+                                            "程序目录不可写（可能装在 Program Files），请手动解压替换 exe。DfoVibration.pack 不用动。",
                                         ));
                                     }
                                 });

@@ -4,8 +4,6 @@
 //! It is not intended for external use as a library.
 
 pub mod audio_haptics;
-/// 独立 Xbox 音频处理、配置和事件驱动运行时。
-pub mod haptics_xbox;
 pub mod config;
 pub mod gui;
 pub mod hid_layout;
@@ -23,6 +21,8 @@ pub mod ui_api;
 pub mod backend;
 pub mod native_haptics;
 pub mod pad_identity;
+/// ★R2.23 单文件配置打包 (DfoVibration.pack: gzip TOML + 旧 toml 自动迁移)
+pub mod pack;
 pub mod input_manager;
 pub mod input_ownership;
 pub mod job_presets;

@@ -75,8 +75,9 @@ pub fn run() -> anyhow::Result<()> {
         crate::util::crash_log("PANIC", &format!("{}{loc}", info));
     }));
 
-    let existing_config = std::path::Path::new("Config.toml").exists();
-    let mut config = match AppConfig::load_or_create("Config.toml") {
+    let existing_config = std::path::Path::new(crate::pack::PACK_FILE).exists()
+        || std::path::Path::new("Config.toml").exists();
+    let mut config = match AppConfig::load_or_create(crate::pack::PACK_FILE) {
         Ok(cfg) => cfg,
         Err(e) => return show_error(&format!("Failed to load configuration: {e}")),
     };
@@ -93,7 +94,7 @@ pub fn run() -> anyhow::Result<()> {
     crate::native_haptics::set_enabled(config.native_haptics.enabled);
     crate::native_haptics::set_bluetooth(config.native_haptics.bluetooth);
     if !existing_config {
-        config.save_config_only("Config.toml")?;
+        config.save_config_only(crate::pack::PACK_FILE)?;
     }
 
     let (language, always_on_top) = (config.language, config.always_on_top);
@@ -132,7 +133,11 @@ pub fn run() -> anyhow::Result<()> {
         });
     }
 
-    let backend: Backend = Arc::new(BackendService::new(state, config, "Config.toml"));
+    let backend: Backend = Arc::new(BackendService::new(
+        state,
+        config,
+        crate::pack::PACK_FILE,
+    ));
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1000.0, 760.0])

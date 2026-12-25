@@ -2512,14 +2512,35 @@ impl AppConfig {
     ///
     /// Returns an error if file operations fail.
     pub fn load_or_create<P: AsRef<Path>>(path: P) -> anyhow::Result<Self> {
-        let mut config = if !path.as_ref().exists() {
+        let path = path.as_ref();
+        if crate::pack::is_pack_path(path) {
+            /* ★R2.23 单文件模式: 先把旧的散装 toml 打包迁移, 再按包读写 */
+            let dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            crate::pack::migrate_legacy_if_needed(dir)?;
+            let mut config = if !path.exists() {
+                let default_config = Self::default();
+                default_config.save_to_file(path)?;
+                default_config
+            } else {
+                Self::load_from_file(path)?
+            };
+            if !config.load_vibration_tolerantly(path) {
+                config.vibration = VibrationConfig::default();
+                config.vibration_presets = default_vibration_presets();
+            }
+            return Ok(config);
+        }
+        let mut config = if !path.exists() {
             let default_config = Self::default();
-            default_config.save_to_file(&path)?;
+            default_config.save_to_file(path)?;
             default_config
         } else {
-            Self::load_from_file(&path)?
+            Self::load_from_file(path)?
         };
-        let vib_path = Self::vibration_path_for(&path);
+        let vib_path = Self::vibration_path_for(path);
         config.migrate_legacy_vibration_file(&vib_path);
         /* ★v24.15: 容错载入 —— 损坏/半截的震动文件绝不能阻断启动 (v23.1 纪律:
          * 单条脏数据不得让程序起不来)。坏文件挪成 .bad 留档, 按出厂默认继续跑。 */
@@ -2537,6 +2558,10 @@ impl AppConfig {
     /// 注意: 这是**基路径**, 实际读写在 `vibration_route_path_for` 按路线换算。
     pub fn vibration_path_for<P: AsRef<Path>>(path: P) -> std::path::PathBuf {
         let p = path.as_ref();
+        /* ★R2.23 单文件模式: 包本身就是震动设定的"基路径", 不再有旁边文件 */
+        if crate::pack::is_pack_path(p) {
+            return p.to_path_buf();
+        }
         let dir = p.parent().unwrap_or_else(|| std::path::Path::new("."));
         dir.join(VIBRATION_FILE)
     }
@@ -2548,6 +2573,10 @@ impl AppConfig {
     /// 漏进 S4 手感 / S4 调参污染 ACT"这条互相干扰的老问题。
     pub fn vibration_route_path_for<P: AsRef<Path>>(path: P, legacy: bool) -> std::path::PathBuf {
         let p = path.as_ref();
+        /* ★R2.23 单文件模式: 两条路线都在同一个包里, 由子表名区分, 路径不换算 */
+        if crate::pack::is_pack_path(p) {
+            return p.to_path_buf();
+        }
         if legacy {
             p.with_file_name(VIBRATION_FILE_ACT)
         } else {
@@ -2602,9 +2631,26 @@ impl AppConfig {
     ///
     /// Returns an error if the file cannot be read or parsed.
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> anyhow::Result<Self> {
-        let content = fs::read_to_string(&path)?;
-        let mut config: AppConfig = toml::from_str(&content)?;
+        let path = path.as_ref();
+        if crate::pack::is_pack_path(path) {
+            let doc = crate::pack::read_doc(path)?;
+            let config: AppConfig = match doc
+                .as_ref()
+                .and_then(|d| crate::pack::section(d, crate::pack::SEC_CONFIG))
+            {
+                Some(sec) => crate::pack::from_value(sec)
+                    .map_err(|e| anyhow::anyhow!("打包文件 [config] 段解析失败: {e}"))?,
+                None => AppConfig::default(),
+            };
+            return Ok(Self::normalize_loaded(config));
+        }
+        let content = fs::read_to_string(path)?;
+        let config: AppConfig = toml::from_str(&content)?;
+        Ok(Self::normalize_loaded(config))
+    }
 
+    /// 加载后的统一归一化 (旧 Config.toml 与打包 [config] 段共用)。
+    fn normalize_loaded(mut config: Self) -> Self {
         // Validate configuration
         if config.input_timeout < 2 {
             config.input_timeout = 2;
@@ -2633,7 +2679,7 @@ impl AppConfig {
         // 会把磁盘上的 Vibration.toml 整体覆盖成默认 (用户自建预设/调参清空),
         // 且用户手动关闭的双击每次启动都被改回。双击现在完全由 GUI/配置文件决定。
 
-        Ok(config)
+        config
     }
 
     /// Saves configuration to a TOML file.
@@ -2642,10 +2688,21 @@ impl AppConfig {
     ///
     /// Returns an error if the file cannot be written or serialized.
     pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> anyhow::Result<()> {
-        self.save_config_only(&path)?;
+        let path = path.as_ref();
+        if crate::pack::is_pack_path(path) {
+            let config_val = self.config_save_value()?;
+            let vib_val = self.vibration_section_value()?;
+            let route = crate::pack::route_section(self.vib_legacy_client);
+            crate::pack::set_sections(
+                path,
+                &[(crate::pack::SEC_CONFIG, config_val), (route, vib_val)],
+            )?;
+            return Ok(());
+        }
+        self.save_config_only(path)?;
         // Vibration settings go to the current route's own file
         // (S1 → Vibration-ACT.toml; S4+ → Vibration.toml), see save_vibration_to_file.
-        let vib_path = Self::vibration_path_for(&path);
+        let vib_path = Self::vibration_path_for(path);
         self.save_vibration_to_file(vib_path)?;
         Ok(())
     }
@@ -2661,6 +2718,12 @@ impl AppConfig {
     ///
     /// Returns an error if the file cannot be written or serialized.
     pub fn save_config_only<P: AsRef<Path>>(&self, path: P) -> anyhow::Result<()> {
+        let path = path.as_ref();
+        if crate::pack::is_pack_path(path) {
+            let config_val = self.config_save_value()?;
+            crate::pack::set_section(path, crate::pack::SEC_CONFIG, config_val)?;
+            return Ok(());
+        }
         // 纯 serde 序列化: 字段清单以 AppConfig 结构体为唯一事实来源,
         // 杜绝手工模板漏行 (此前 rawinput_capture_mode 与预设 double_tap_*
         // 曾静默丢失; 用户输入引号未转义、current_preset 归错节同源)。
@@ -2687,7 +2750,7 @@ impl AppConfig {
         let mut snapshot = self.clone();
         snapshot.audio_haptics.capture_active_mode();
         let body = toml::to_string_pretty(&snapshot)?;
-        write_atomic(path.as_ref(), &format!("{header}{body}"))?;
+        write_atomic(path, &format!("{header}{body}"))?;
         Ok(())
     }
     /// Saves vibration settings + presets to the **current route's** vibration file.
@@ -2699,6 +2762,11 @@ impl AppConfig {
     ///
     /// Returns an error if the file cannot be written.
     pub fn save_vibration_to_file<P: AsRef<Path>>(&self, path: P) -> anyhow::Result<()> {
+        let path = path.as_ref();
+        if crate::pack::is_pack_path(path) {
+            let legacy = self.vib_legacy_client;
+            return self.save_vibration_pack_route(path, legacy);
+        }
         let target = Self::vibration_route_path_for(path, self.vib_legacy_client);
         self.save_vibration_exact_file(target)
     }
@@ -2709,6 +2777,10 @@ impl AppConfig {
     ///
     /// Returns an error if the file cannot be written.
     pub fn save_vibration_exact_file<P: AsRef<Path>>(&self, path: P) -> anyhow::Result<()> {
+        if crate::pack::is_pack_path(path.as_ref()) {
+            let legacy = self.vib_legacy_client;
+            return self.save_vibration_pack_route(path.as_ref(), legacy);
+        }
         #[derive(Serialize)]
         struct VibrationFile<'a> {
             vibration: &'a VibrationConfig,
@@ -2741,6 +2813,11 @@ impl AppConfig {
     ///
     /// Returns an error if the file exists but cannot be parsed.
     pub fn load_vibration_from_file<P: AsRef<Path>>(&mut self, path: P) -> anyhow::Result<bool> {
+        let path = path.as_ref();
+        if crate::pack::is_pack_path(path) {
+            let legacy = self.vib_legacy_client;
+            return self.load_vibration_pack_route(path, legacy, false);
+        }
         let target = Self::vibration_route_path_for(path, self.vib_legacy_client);
         self.load_vibration_exact_file(target, false)
     }
@@ -2750,7 +2827,21 @@ impl AppConfig {
     /// 修的是"震动文件坏掉 → 程序完全起不来"(与 v23.1 修坏触发键同一类纪律:
     /// 单条脏数据绝不阻断启动)。返回该路线文件是否存在且已载入。
     pub fn load_vibration_tolerantly<P: AsRef<Path>>(&mut self, base: P) -> bool {
-        let target = Self::vibration_route_path_for(base.as_ref(), self.vib_legacy_client);
+        let base = base.as_ref();
+        if crate::pack::is_pack_path(base) {
+            let legacy = self.vib_legacy_client;
+            return match self.load_vibration_pack_route(base, legacy, false) {
+                Ok(exists) => exists,
+                Err(e) => {
+                    eprintln!(
+                        "vibration(pack): {} read error ({e}); using defaults",
+                        base.display()
+                    );
+                    false
+                }
+            };
+        }
+        let target = Self::vibration_route_path_for(base, self.vib_legacy_client);
         match self.load_vibration_exact_file(&target, false) {
             Ok(exists) => exists,
             Err(e) => {
@@ -2780,6 +2871,10 @@ impl AppConfig {
         force: bool,
     ) -> anyhow::Result<bool> {
         let path = path.as_ref();
+        if crate::pack::is_pack_path(path) {
+            let legacy = self.vib_legacy_client;
+            return self.load_vibration_pack_route(path, legacy, force);
+        }
         if !path.exists() {
             return Ok(false);
         }
@@ -2815,6 +2910,83 @@ impl AppConfig {
         Ok(true)
     }
 
+    /// ★R2.23: 保存用配置快照 (捕获活跃音频投影) 序列化为 TOML 值。
+    fn config_save_value(&self) -> anyhow::Result<toml::Value> {
+        let mut snapshot = self.clone();
+        snapshot.audio_haptics.capture_active_mode();
+        crate::pack::to_value(&snapshot)
+    }
+
+    /// ★R2.23: 当前路线震动设定 (参数 + 预设) 序列化为 TOML 值。
+    fn vibration_section_value(&self) -> anyhow::Result<toml::Value> {
+        #[derive(Serialize)]
+        struct VibrationSection<'a> {
+            vibration: &'a VibrationConfig,
+            vibration_presets: &'a [VibrationPreset],
+        }
+        crate::pack::to_value(&VibrationSection {
+            vibration: &self.vibration,
+            vibration_presets: &self.vibration_presets,
+        })
+    }
+
+    /// ★R2.23: 把当前震动设定写进包里的指定路线子表。
+    fn save_vibration_pack_route(&self, path: &Path, legacy: bool) -> anyhow::Result<()> {
+        let val = self.vibration_section_value()?;
+        crate::pack::set_section(path, crate::pack::route_section(legacy), val)
+    }
+
+    /// ★R2.23: 从包里的指定路线子表读震动设定 (返回该段是否存在)。
+    fn load_vibration_pack_route(
+        &mut self,
+        path: &Path,
+        legacy: bool,
+        force: bool,
+    ) -> anyhow::Result<bool> {
+        let doc = match crate::pack::read_doc(path)? {
+            Some(doc) => doc,
+            None => return Ok(false),
+        };
+        let sec = match crate::pack::section(&doc, crate::pack::route_section(legacy)) {
+            Some(sec) => sec,
+            None => return Ok(false),
+        };
+        self.apply_vibration_section(sec, force)?;
+        Ok(true)
+    }
+
+    /// ★R2.23: 把包里 [vibration_*] 子表应用到内存 (与旧文件载入同语义)。
+    fn apply_vibration_section(&mut self, sec: &toml::Value, force: bool) -> anyhow::Result<()> {
+        #[derive(Deserialize)]
+        struct VibFile {
+            #[serde(default)]
+            vibration: VibrationConfig,
+            #[serde(default)]
+            vibration_presets: Vec<VibrationPreset>,
+        }
+        let file: VibFile = crate::pack::from_value(sec)?;
+        let pristine = file.vibration.attack_gain == 0
+            && file.vibration.master_gain == 0
+            && !file.vibration.advanced_enabled
+            && file.vibration_presets.is_empty();
+        if force {
+            self.vibration = file.vibration;
+            self.vibration_presets = if file.vibration_presets.is_empty() {
+                default_vibration_presets()
+            } else {
+                file.vibration_presets
+            };
+        } else {
+            if !pristine {
+                self.vibration = file.vibration;
+            }
+            if !file.vibration_presets.is_empty() {
+                self.vibration_presets = file.vibration_presets;
+            }
+        }
+        Ok(())
+    }
+
     /// ★v24.14: 切换客户端路线 (S1/S4) —— 两条路线各自读写独立文件, 互不干预。
     ///
     /// 步骤: ① 当前这套参数先落进**它所属**路线的文件;
@@ -2834,6 +3006,18 @@ impl AppConfig {
             return true;
         }
         let base = base.as_ref();
+        if crate::pack::is_pack_path(base) {
+            let _ = self.save_vibration_pack_route(base, from_legacy);
+            self.vib_legacy_client = to_legacy;
+            return match self.load_vibration_pack_route(base, to_legacy, true) {
+                Ok(true) => true,
+                _ => {
+                    self.vibration = VibrationConfig::default();
+                    self.vibration_presets = default_vibration_presets();
+                    false
+                }
+            };
+        }
         /* ① 当前这套先落盘到旧路线的文件 */
         let _ = self.save_vibration_exact_file(Self::vibration_route_path_for(base, from_legacy));
         /* ② 换路线标记 */

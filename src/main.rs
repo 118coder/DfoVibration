@@ -10,8 +10,6 @@
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod audio_haptics;
-/// 独立 Xbox 音频处理/运行时（与 lib.rs 同步声明；主版不启动它）。
-mod haptics_xbox;
 /// ★R2.14 前后端分离: 后端服务门面 (与 lib.rs 同步声明)
 mod backend;
 mod config;
@@ -23,6 +21,8 @@ mod i18n;
 /// ★R2.22 原生手柄震动 (与 lib.rs 同步声明; bin 各自编译一份模块树)
 mod native_haptics;
 mod pad_identity;
+/// ★R2.23 单文件配置打包 (与 lib.rs 同步声明)
+mod pack;
 mod input_manager;
 mod input_ownership;
 mod job_presets;
@@ -103,7 +103,13 @@ fn preview_never_creates_repairs_or_migrates_user_files() {
 
 /// `--headless-shots` 的实现: 读配置 → 批量渲染导出 → 打印清单后退出。
 fn run_headless_shots(plan: &gui::headless_shots::ShotPlan) -> Result<()> {
-    let config = read_headless_config(std::path::Path::new("Config.toml"));
+    let pack_path = std::path::Path::new(crate::pack::PACK_FILE);
+    let cfg_path = if pack_path.exists() {
+        pack_path
+    } else {
+        std::path::Path::new("Config.toml")
+    };
+    let config = read_headless_config(cfg_path);
 
     println!(
         "[headless] 输出目录: {} · 尺寸 {}x{} @{}x · 主题 {:?}",
@@ -149,7 +155,7 @@ fn main() -> Result<()> {
     safety::start_emergency_hotkey();
 
     // Load config or create default if not exists
-    let mut config = match AppConfig::load_or_create("Config.toml") {
+    let mut config = match AppConfig::load_or_create(crate::pack::PACK_FILE) {
         Ok(cfg) => cfg,
         Err(e) => {
             let error_msg = format!("Failed to load configuration: {}", e);
@@ -168,7 +174,7 @@ fn main() -> Result<()> {
      * 移到装配处、AppState 构造前 —— 保证运行态镜像的就是修正后的配置)。 */
     if !config.dfo_player && config.vibration.enabled {
         config.vibration.enabled = false;
-        let _ = config.save_vibration_to_file(AppConfig::vibration_path_for("Config.toml"));
+        let _ = config.save_vibration_to_file(AppConfig::vibration_path_for(crate::pack::PACK_FILE));
     }
 
     /* ★R2.12: 手改 Config.toml / 导入配置都绕过了 GUI 建键时的组合键校验,
@@ -253,8 +259,11 @@ fn main() -> Result<()> {
 
     /* ★R2.14 前后端分离: 后端服务门面 —— 配置权威/保存调度/命令分派全归它。
      * AppState/钩子/引擎的接线保持不变 (app_state 照旧共享)。 */
-    let backend =
-        std::sync::Arc::new(backend::BackendService::new(app_state.clone(), config, "Config.toml"));
+    let backend = std::sync::Arc::new(backend::BackendService::new(
+        app_state.clone(),
+        config,
+        crate::pack::PACK_FILE,
+    ));
 
     let gui_result = SorahkGui::run(backend);
 

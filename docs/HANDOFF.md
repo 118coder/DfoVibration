@@ -1,5 +1,14 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-28：原生手柄与扳机路由修复（未发布）
+
+- 基线 main `a276a19`，保留 #53 与 R2.21 版本号。无新依赖，无配置迁移，不修改音频算法、打包、发布或工作流。完整版和 Lite 共用输出，RawInput / 校准仅完整版。当前仍选一台原生 HID，优先 USB；蓝牙 `native_haptics.bluetooth` 默认关。被 Steam Input 等软件占用时不抢设备，不切换 Valve 键鼠模式。
+- PS5 `054C:0CE6/0DF2`：feature 20 的 44..46 小端固件，按 SDL 0224 门槛，读取失败回兼容模式，Edge 恒 V2；蓝牙 31 保留 A2 前缀校验。NS Pro **仅** `057E:2009`：USB 默认波特率握手、保持 USB、两种传输均用 48 01 并检查应答；10 的两侧数据从偏移 2、6 开始。未改灯、IMU 或请求切换输入模式，不涵盖 Joy-Con 或 Switch 2。
+- Valve `28DE`：1102/1142 用 8F 短脉冲（每批 ≤32ms，停震不续发），1205 仍用 EB，1302–1305 用 80，接收器另做连接确认。初代触觉不是双马达。Windows 现有 Steam Input 输入路径保留，不新增厂商私有按键映射。XInput 仍可同时输出；Xbox 360 走握把，不承诺独立扳机。北通是否接通以 Windows 实际返回的设备 ID 和输出通道为准，阻力功能保持关闭。
+- writer 单槽合并，500ms 无请求自动停震；退出锁外最多等 350ms，不保证挂死的驱动或进程被强杀时一定归零。新旧协议切换按保存基线投影稳定按键，不修改磁盘配置。原先误录入摇杆漂移、计数器和传感器位的绑定无法保证自动识别，按键异常时只重新校对受影响项目。
+- 验证：`cargo test --profile iter --lib native_haptics`、`cargo test --profile iter --lib pad_identity`、`cargo test --profile iter --test native_haptics_transport_tests`，再跑 CI 全量门禁与高压测试。传输测试为内存 HID。真机仍需分别在无 Xbox、混接 Xbox 下冷启动，B/C 模式验证单左、单右、持续、静音、切窗、禁用、退出、重连；再测 USB/蓝牙开关与 Steam Input 开关，确认十字八向、右摇杆和扳机互不串键。
+- 依据：核对 [Linux HID 驱动](https://github.com/torvalds/linux/tree/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/hid)、[SDL HIDAPI](https://github.com/libsdl-org/SDL/tree/2393dcee672cf28def3c79a86e5c68bd99a0a67a/src/joystick/hidapi)、[Switch 报告说明](https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering/tree/b354f21ae81f7b0d1d060b2b61e66ad0d9bc1756)、[DualSense 样本](https://github.com/nondebug/dualsense/tree/02338358b6b4be2d64dbf661ae2a47842156cfcf) 和 [Valve Steam Input](https://partner.steamgames.com/doc/api/ISteamInput)。依据字段独立实现，未引入这些项目的驱动代码。
+
 ## 2026-12-27：#52 Steam Deck（未发布）
 
 1. Windows 仅筛选 28DE:1205 的震动接口，避免打开同一台 Deck 的键鼠。原 0xEB 命令格式不变，hidapi 2.6.7 windows-native 会按 FeatureReportByteLength 补零。切勿给全部 Valve 设备硬编码长度或接口。回归入口：`cargo test --lib native_haptics`；待 Windows 构建与真机验收。

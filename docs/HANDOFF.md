@@ -1,5 +1,9 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-27：#52 Steam Deck（未发布）
+
+1. Windows 仅筛选 28DE:1205 的震动接口，避免打开同一台 Deck 的键鼠。原 0xEB 命令格式不变，hidapi 2.6.7 windows-native 会按 FeatureReportByteLength 补零。切勿给全部 Valve 设备硬编码长度或接口。回归入口：`cargo test --lib native_haptics`；待 Windows 构建与真机验收。
+
 ## 2026-12-07：R2.20 正式发版
 
 - 版本号 `src/update/mod.rs` 的 `APP_VERSION` 由 R2.19 → **R2.20**（CI 产物名、tag、Release 均从该常量读取，只改这一处）。
@@ -193,6 +197,8 @@
 ---
 
 ## ⚡ 下一位 AI 快速接手卡 (先读这一节, 5 分钟上手)
+
+- #52：核对 Deck 接口和报告时见文首；Windows 验收需同时检查原生 HID 不可用时的 XInput 输出。
 
 ---
 

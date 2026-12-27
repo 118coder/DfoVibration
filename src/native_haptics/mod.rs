@@ -173,7 +173,15 @@ impl OpenPad {
     }
 }
 
-/// 枚举并打开一台 PS5/NS 手柄。优先 USB; 蓝牙需开关打开。
+/// #52 (kamjin3086): Deck 28DE:1205 的 USB 接口 2 才承载 0xEB；同 VID/PID
+/// 的键鼠接口也能打开。hidapi windows-native 读不到 MI_ 时可能返回 -1/0。
+fn rumble_interface(vid: u16, pid: u16, interface: i32, usage_page: u16) -> bool {
+    (vid, pid) != (report::VALVE, report::STEAM_DECK)
+        || interface == 2
+        || (matches!(interface, -1 | 0) && usage_page >= 0xff00)
+}
+
+/// 枚举并打开一台原生手柄。蓝牙需开关打开。
 fn open_pad(api: &HidApi) -> Option<OpenPad> {
     let bt_allowed = bluetooth_enabled();
     let mut bt_candidate: Option<(hidapi::DeviceInfo, NativePad)> = None;
@@ -181,6 +189,9 @@ fn open_pad(api: &HidApi) -> Option<OpenPad> {
     for info in api.device_list() {
         let vid = info.vendor_id();
         let pid = info.product_id();
+        if !rumble_interface(vid, pid, info.interface_number(), info.usage_page()) {
+            continue;
+        }
         // ★R2.24: 身份判定统一走纯数据层 pad_identity, 与 GUI 图形切换同源,
         // 避免"显示成 A 手柄却按 B 协议震动"的漂移。
         let kind = match crate::pad_identity::detect(vid, pid) {
@@ -309,4 +320,47 @@ fn writer_loop(rx: mpsc::Receiver<Frame>, stop: Arc<AtomicBool>) {
         p.release();
     }
     ACTIVE_PAD.store(0, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pad_identity::{STEAM_CONTROLLER, STEAM_CONTROLLER_IBEX, STEAM_DECK, VALVE};
+
+    #[test]
+    fn deck_composite_device_skips_keyboard_and_mouse() {
+        let deck = |interface, page| rumble_interface(VALVE, STEAM_DECK, interface, page);
+        assert!(!deck(0, 1));
+        assert!(!deck(1, 1));
+        assert!(deck(2, 0xffff));
+        assert!(deck(2, 0));
+        assert!(!deck(3, 0xffff));
+        // Windows 上 MI_ 缺失时 hidapi 可能给出 -1 或 0，只信任厂商用途页。
+        for missing in [-1, 0] {
+            assert!(deck(missing, 0xff00));
+            assert!(!deck(missing, 0));
+            assert!(!deck(missing, 1));
+        }
+    }
+
+    #[test]
+    fn deck_filter_does_not_narrow_other_pads() {
+        for (vid, pid) in [
+            (VALVE, STEAM_CONTROLLER),
+            (VALVE, STEAM_CONTROLLER_IBEX),
+            (0x054c, 0x0ce6),
+            (0x057e, 0x2009),
+            (0x045e, STEAM_DECK),
+        ] {
+            assert!(rumble_interface(vid, pid, 0, 1));
+        }
+    }
+
+    #[test]
+    fn deck_feature_prefix_matches_issue_52_probe() {
+        assert_eq!(
+            report::steam_legacy_rumble(30000, 15000),
+            [0, 0xeb, 9, 0, 0, 0, 0x30, 0x75, 0x98, 0x3a, 2, 0]
+        );
+    }
 }

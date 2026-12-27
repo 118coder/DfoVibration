@@ -152,6 +152,11 @@ fn position_for(layout: PadLayout, id: usize, default: (f32, f32)) -> (f32, f32)
     xy
 }
 
+/// 仅替换显示文字。查找和保存配置始终用原始槽位，不改变旧映射标识。
+pub(super) fn label(layout: PadLayout, slot: &GamepadSlot) -> &'static str {
+    relabel(layout, slot.id, slot.short, slot.label).1
+}
+
 /// 按手柄系列替换按键标签; 未在表内的槽位沿用原版标签。
 fn relabel(
     layout: PadLayout,
@@ -176,8 +181,8 @@ fn relabel(
         (PadLayout::SwitchPro, 1) => ("L", "L 肩键"),
         (PadLayout::SwitchPro, 2) => ("ZR", "ZR 扳机"),
         (PadLayout::SwitchPro, 3) => ("R", "R 肩键"),
-        (PadLayout::SwitchPro, 16) => ("X", "X 键"),
-        (PadLayout::SwitchPro, 17) => ("Y", "Y 键"),
+        (PadLayout::SwitchPro, 16) => ("Y", "Y 键"),
+        (PadLayout::SwitchPro, 17) => ("X", "X 键"),
         (PadLayout::SwitchPro, 18) => ("A", "A 键"),
         (PadLayout::SwitchPro, 19) => ("B", "B 键"),
         (PadLayout::SwitchPro, 20) => ("−", "Minus"),
@@ -243,6 +248,13 @@ mod tests {
                 assert!(s.pos.1 >= 0.0 && s.pos.1 <= 1.0, "y 越界: {}", s.pos.1);
             }
         }
+    }
+
+    #[test]
+    fn switch_labels_follow_left_top_right_bottom() {
+        let slots = slots_for(PadLayout::SwitchPro);
+        assert_eq!([16, 17, 18, 19].map(|i| slots[i].short), ["Y", "X", "A", "B"]);
+        assert_eq!(label(PadLayout::SwitchPro, &slots[16]), "Y 键");
     }
 
     #[test]

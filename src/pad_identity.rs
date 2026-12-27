@@ -13,6 +13,7 @@
 
 /// 只用于界面名称。不能用品牌推断 XInput 槽位、扳机能力或写入协议。
 pub mod brands;
+pub(crate) mod input;
 
 /// Sony (PS5 DualSense)
 pub const SONY: u16 = 0x054c;

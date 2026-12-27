@@ -67,7 +67,7 @@ impl SorahkGui {
     /// 提示用户可以继续按其他手柄键 (监听态已在 [`Self::gp_confirm_capture`] 里重新打开),
     /// 或用【编辑本映射】回到本键的第 1 步继续调整。
     pub(super) fn render_slot_map_done(&mut self, ui: &mut egui::Ui, th: &Theme, slot_id: usize) {
-        let label = get_slot(slot_id).map(|s| s.label).unwrap_or("?");
+        let label = get_slot(slot_id).map(|s| layout::label(self.gamepad_layout, s)).unwrap_or("?");
         let mut edit_again = false;
         th.panel(ui, None, |ui| {
             ui.add_space(8.0);
@@ -110,7 +110,7 @@ impl SorahkGui {
         let current_slot = calibration_slot(step);
         let current_label = current_slot
             .and_then(get_slot)
-            .map(|s| s.label)
+            .map(|s| layout::label(self.gamepad_layout, s))
             .unwrap_or("?");
         th.panel(ui, None, |ui| {
             ui.horizontal(|ui| {
@@ -152,7 +152,10 @@ impl SorahkGui {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = ui.available_width();
             for (i, id) in CALIBRATION_ORDER.iter().enumerate() {
-                let label = calibration_short_label(*id);
+                let label = match *id {
+                    0..=3 | 16..=21 => layout::label(self.gamepad_layout, &SLOTS[*id]),
+                    _ => calibration_short_label(*id),
+                };
                 let (text, color) = if i < step {
                     /* ★v24.2: 已完成项直接显示"记下的触发键简称" —— 串键 / 串进 045E 命名一眼可见,
                      * 不用再跑去连发映射区逐条核对。
@@ -225,7 +228,7 @@ impl SorahkGui {
         let uncalibrated = !mapped;
 
         th.panel(ui, None, |ui| {
-            step_header(ui, th, 1, &slot.label);
+            step_header(ui, th, 1, &layout::label(self.gamepad_layout, slot));
             ui.add_space(4.0);
             let (r, g, b) = slot.kind.base_rgb();
             th.badge(
@@ -238,14 +241,14 @@ impl SorahkGui {
 
             /* 一句话结论 (新手最先看这行) */
             let summary = if targets.is_empty() {
-                egui::RichText::new(format!("{} 键  →  还没设键盘键", slot.label))
+                egui::RichText::new(format!("{} 键  →  还没设键盘键", layout::label(self.gamepad_layout, slot)))
                     .size(15.0)
                     .strong()
                     .color(th.warn)
             } else {
                 egui::RichText::new(format!(
                     "{} 键  →  键盘 {}",
-                    slot.label,
+                    layout::label(self.gamepad_layout, slot),
                     targets.join(" + ")
                 ))
                 .size(15.0)
@@ -411,7 +414,7 @@ impl SorahkGui {
                 ui,
                 th,
                 2,
-                &format!("{}: 按键盘上你想让它代替的那个键", slot.label),
+                &format!("{}: 按键盘上你想让它代替的那个键", layout::label(self.gamepad_layout, slot)),
             );
             ui.add_space(8.0);
             if !keys.is_empty() {
@@ -439,7 +442,7 @@ impl SorahkGui {
         let Some(slot) = get_slot(slot_id) else { return };
         let identified = self.backend.live_hid_pad().is_some();
         th.panel(ui, None, |ui| {
-            step_header(ui, th, 2, &format!("{}: 请按手柄上的一个键", slot.label));
+            step_header(ui, th, 2, &format!("{}: 请按手柄上的一个键", layout::label(self.gamepad_layout, slot)));
             ui.add_space(8.0);
             ui.label(th.hint_text(
                 "按一下手柄上的这个键**再松开** (扳机也照扣一次), 然后点「确认」。\n\
@@ -518,7 +521,7 @@ impl SorahkGui {
         let Some(slot) = get_slot(slot_id) else { return };
         th.panel(ui, None, |ui| {
             ui.label(
-                egui::RichText::new(format!("确定删除「{}」的映射?", slot.label))
+                egui::RichText::new(format!("确定删除「{}」的映射?", layout::label(self.gamepad_layout, slot)))
                     .size(15.0)
                     .strong()
                     .color(th.warn),
@@ -746,7 +749,7 @@ impl SorahkGui {
                     .update_config(crate::ui_api::Commit::Reload, |c| {
                         set_slot_trigger(c, slot, value.clone());
                     });
-                self.set_gamepad_toast(format!("已校对: {} 键", slot.label));
+                self.set_gamepad_toast(format!("已校对: {} 键", layout::label(self.gamepad_layout, slot)));
             }
             GpCaptureKind::Target => {
                 let mapped = self
@@ -764,7 +767,7 @@ impl SorahkGui {
                     .update_config(crate::ui_api::Commit::Reload, |c| {
                         set_slot_targets(c, slot, value.clone());
                     });
-                self.set_gamepad_toast(format!("已设置: {} → {}", slot.label, value));
+                self.set_gamepad_toast(format!("已设置: {} → {}", layout::label(self.gamepad_layout, slot), value));
             }
         }
         self.gp_flow = self.gp_flow.transition(GpEvent::ConfirmCapture);
@@ -797,7 +800,7 @@ impl SorahkGui {
             .update_config(crate::ui_api::Commit::Reload, |c| {
                 remove_slot_mapping(c, slot);
             });
-        self.set_gamepad_toast(format!("已删除: {}", slot.label));
+        self.set_gamepad_toast(format!("已删除: {}", layout::label(self.gamepad_layout, slot)));
         self.gp_flow = self.gp_flow.transition(GpEvent::ConfirmDelete);
     }
 

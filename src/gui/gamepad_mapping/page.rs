@@ -128,7 +128,7 @@ impl SorahkGui {
                     th.badge(ui, "鼠标映射", th.accent_text, th.accent_soft);
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new(slot.label)
+                        egui::RichText::new(layout::label(self.gamepad_layout, slot))
                             .size(15.0)
                             .strong()
                             .color(th.title),
@@ -243,7 +243,7 @@ impl SorahkGui {
                     .update_config(crate::ui_api::Commit::Reload, |c| {
                         crate::gui::gamepad_mapping::add_slot_target(c, slot, key.to_string());
                     });
-                self.set_gamepad_toast(format!("已设置: {} → {key}", slot.label));
+                self.set_gamepad_toast(format!("已设置: {} → {key}", layout::label(self.gamepad_layout, slot)));
             } else {
                 self.set_gamepad_warn("这个键还没校对 — 请先点「快速校对手柄按键」");
             }
@@ -394,7 +394,7 @@ impl SorahkGui {
                     if c.mappings[i].target_keys.is_empty() {
                         pending_target += 1;
                     } else {
-                        configured.push((s.id, s.label, c.mappings[i].target_keys.join("+")));
+                        configured.push((s.id, layout::label(self.gamepad_layout, s), c.mappings[i].target_keys.join("+")));
                     }
                 }
             }

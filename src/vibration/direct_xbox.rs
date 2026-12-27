@@ -142,7 +142,7 @@ fn is_usb_xbox_id(id: &str) -> bool {
 fn is_xbox_ble_path(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     path.contains(BLE_HID_SERVICE)
-        && ["0b13", "0b05", "0b22", "0b20", "02fd", "0b21"]
+        && ["0b13", "0b05", "0b22", "0b20", "02fd"]
             .iter()
             .any(|pid| path.contains(&format!("vid_045e&pid_{pid}&")))
 }
@@ -188,6 +188,8 @@ mod tests {
         assert!(!is_usb_xbox_id(r"USB\VID_045E&PID_028E\xbox-360"));
         assert!(!is_usb_xbox_id(r"BTHLEDEVICE\VID_045E&PID_0B12\wireless"));
         assert!(unique([1, 2].into_iter()).is_err());
+        assert!(is_xbox_ble_path(&format!("{BLE_HID_SERVICE}#vid_045e&pid_0b13&")));
+        assert!(!is_xbox_ble_path(&format!("{BLE_HID_SERVICE}#vid_045e&pid_0b21&")));
     }
 
     #[test]

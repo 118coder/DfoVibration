@@ -161,12 +161,11 @@ impl TriggerOutput {
         // 力反馈扳机只要总开关开 + 识别到力反馈型号, 就算"允许输出" —— 不必依赖
         // Xbox 扳机震动曲线开关 (它是独立功能, 有自己的原生/音频两路)。
         let force_active = force.enabled && state.force_trigger_detected.load(Relaxed);
-        // 扳机震动: Xbox 曲线开关开 + 白名单通过即允许; 北通手柄由 write_xbox 内部
-        // 通过 betop_detected 纳入候选 (走原生扳机震动行程逻辑)。
+        // 扳机候选按本台控制器的硬件 ID 判断，不能拿整机的北通扫描结果替另一台授权。
         let connection = if allowed || force_active {
             self.write_xbox(
                 grip, configs, audio, mix_on, mix_w, mute_grip, force, force_active,
-                state.betop_detected.load(Relaxed), now,
+                now,
             )
         } else {
             self.stop();
@@ -189,7 +188,6 @@ impl TriggerOutput {
         mute_grip: bool,
         force: ForceFeedbackTriggerConfig,
         force_active: bool,
-        betop_detected: bool,
         now: Instant,
     ) -> TriggerConnection {
         if self.direct.is_none() && self.next_direct_scan.is_none_or(|end| now >= end) {
@@ -230,13 +228,11 @@ impl TriggerOutput {
                 let mut first = None;
                 for index in 0..pads.Size().ok()? {
                     let Ok(pad) = pads.GetAt(index) else { continue };
+                    if !trigger_candidate(&pad) { continue; }
                     if self.pad.as_ref() == Some(&pad) {
                         return Some(pad);
                     }
-                    // ★北通手柄在 XInput 下露出为普通手柄。识别到北通 (扳机震动)
-                    // 或力反馈激活时一并纳入候选, 走原生扳机震动行程逻辑;
-                    // 两条都没开时只认微软 VID (保持旧行为)。
-                    if first.is_none() && (is_xbox(&pad) || betop_detected || force_active) {
+                    if first.is_none() {
                         first = Some(pad);
                     }
                 }
@@ -327,10 +323,12 @@ fn trigger_levels(
     force_active: bool,
 ) -> [u16; 4] {
     let mut levels = [0u16; 4];
-    let pressed = [
-        positions[0] > REST_THRESHOLD && configs[0].travel_start as f64 / 100.0 <= positions[0],
-        positions[1] > REST_THRESHOLD && configs[1].travel_start as f64 / 100.0 <= positions[1],
-    ];
+    // 与行程曲线使用同一个起点；已关闭的一侧不能混入音频，也不能误屏蔽握把。
+    let pressed = [0, 1].map(|i| {
+        let position = positions[i];
+        configs[i].has_feedback() && position.is_finite() && position > REST_THRESHOLD
+            && position >= TriggerCurve::new(configs[i].points()).points[0].travel_pct / 100.0
+    });
     for side in 0..2 {
         let travel = motors[side].level(now, positions[side], configs[side]);
         let level = if mix_on && pressed[side] {
@@ -364,10 +362,22 @@ fn trigger_levels(
     levels
 }
 
-fn is_xbox(pad: &Gamepad) -> bool {
-    RawGameController::FromGameController(pad)
-        .and_then(|controller| controller.HardwareVendorId())
-        .is_ok_and(|vendor| vendor == MICROSOFT_VENDOR_ID)
+fn trigger_candidate(pad: &Gamepad) -> bool {
+    let Ok(raw) = RawGameController::FromGameController(pad) else { return false };
+    match (raw.HardwareVendorId(), raw.HardwareProductId()) {
+        (Ok(vid), Ok(pid)) => supports_trigger_output(vid, pid),
+        _ => false,
+    }
+}
+
+fn supports_trigger_output(vid: u16, pid: u16) -> bool {
+    use crate::pad_identity::{BetopTriggerCapability, betop_trigger_capability};
+    if vid == MICROSOFT_VENDOR_ID {
+        // 360（含虚拟 360）只有握把。02FF 为 Windows XboxGIP 逻辑接口。
+        return matches!(pid, 0x02d1 | 0x02d9 | 0x02dd | 0x02e0 | 0x02e3 | 0x02ea | 0x02fd
+            | 0x02ff | 0x0b00 | 0x0b05 | 0x0b12 | 0x0b13 | 0x0b20 | 0x0b22);
+    }
+    betop_trigger_capability(vid, pid) != BetopTriggerCapability::None
 }
 
 fn vibration([left, right, lt, rt]: [u16; 4]) -> GamepadVibration {
@@ -499,6 +509,29 @@ mod tests {
         assert_eq!(mix_trigger_level(10_000, 40_000, 50), 25_000);
         // 音量 0 时混合结果趋向行程值, 不会凭空震动。
         assert_eq!(mix_trigger_level(12_000, 0, 50), 6_000);
+    }
+
+    #[test]
+    fn trigger_routes_use_the_selected_device_not_global_brand_presence() {
+        for (vid, pid) in [(0x045e, 0x028e), (0x045e, 0x0719), (0x20bc, 0x9999),
+                           (0x054c, 0x0ce6), (0x057e, 0x2009), (0x28de, 0x1205)] {
+            assert!(!supports_trigger_output(vid, pid));
+        }
+        assert!(supports_trigger_output(0x20bc, 0x5159));
+        assert!(supports_trigger_output(0x045e, 0x0b12));
+        assert!(supports_trigger_output(0x045e, 0x02ff));
+    }
+
+    #[test]
+    fn muted_trigger_cannot_steal_audio_or_silence_the_grip() {
+        let off = TriggerMotorConfig { enabled: false, ..example_range() };
+        let mut motors = Default::default();
+        for (configs, positions) in [([off, example_range()], [1.0, 0.0]),
+                                     ([example_range(), off], [0.0, 1.0])] {
+            let levels = trigger_levels(&mut motors, Instant::now(), [12, 34], positions,
+                configs, [50000, 60000], true, 100, true, Default::default(), false);
+            assert_eq!(levels, [12, 34, 0, 0]);
+        }
     }
 
     #[test]

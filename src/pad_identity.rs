@@ -83,7 +83,7 @@ pub enum PadIdentity {
     DualSense,
     /// Nintendo Switch Pro
     SwitchPro,
-    /// Steam Controller 2015 / Steam Deck: feature report 0xEB
+    /// Steam Controller 2015 / Steam Deck: 同组界面，分别用 0x8F / 0xEB
     SteamLegacy,
     /// Steam Controller 2 (Ibex 系): output report 0x80
     SteamIbex,
@@ -92,7 +92,8 @@ pub enum PadIdentity {
 /// Steam 手柄的报告风格。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteamStyle {
-    Legacy,
+    Pulse, // 初代触控板，非双马达
+    Legacy, // Deck
     Ibex,
 }
 
@@ -157,6 +158,7 @@ pub fn is_steam(vendor: u16, product: u16) -> bool {
 #[inline]
 pub fn steam_style(product: u16) -> SteamStyle {
     match product {
+        STEAM_CONTROLLER | STEAM_CONTROLLER_WIRELESS => SteamStyle::Pulse,
         STEAM_CONTROLLER_IBEX | STEAM_CONTROLLER_IBEX_BLE
         | STEAM_CONTROLLER_PROTEUS | STEAM_CONTROLLER_NEREID => SteamStyle::Ibex,
         _ => SteamStyle::Legacy,

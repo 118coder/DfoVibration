@@ -10,15 +10,16 @@
 //! - 独立 writer 线程: HID 写可能阻塞, 绝不在震动回调线程里直接写;
 //! - 禁用、重新启用和退出：writer 归零并释放旧设备，旧帧不得跨代写出。
 //!
-//! Steam: 内核 hid-steam.c 协议 (feature 0xEB / output 0x80), 尽力而为;
+//! Steam: 内核 hid-steam.c 协议 (feature 0x8F、0xEB / output 0x80), 尽力而为;
 //!   Windows 上 Steam 客户端会独占 HID, 打不开就静默降级。
 //! 参考: LionSpacer/horizon (MIT) 的 horizon-dualsense, dekuNukem NS 逆向笔记, Linux hid-steam.c。
 
 pub mod report;
+mod steam;
+mod switch;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
@@ -29,7 +30,7 @@ pub enum NativePad {
     None,
     DualSense,
     SwitchPro,
-    /// Steam Controller 2015 / Steam Deck (feature report 0xEB)
+    /// Steam Controller 2015 / Steam Deck (feature 0x8F / 0xEB)
     SteamLegacy,
     /// Steam Controller 2 / Ibex 系 (output report 0x80)
     SteamIbex,
@@ -45,9 +46,11 @@ impl OutputGate {
     }
 
     fn set(&self, on: bool) {
-        let _ = self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            ((n & 1 == 0) != on).then(|| n.wrapping_add(1))
-        });
+        let _ = self
+            .0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                ((n & 1 == 0) != on).then(|| n.wrapping_add(1))
+            });
     }
 
     /// 每次唤醒都执行（含无帧超时）。新一代第一帧不丢，旧帧也不用于触发枚举。
@@ -81,7 +84,9 @@ pub fn is_enabled() -> bool {
     OUTPUT.epoch().is_some()
 }
 pub fn set_bluetooth(on: bool) {
-    BLUETOOTH.store(on, Ordering::Relaxed);
+    if BLUETOOTH.swap(on, Ordering::AcqRel) != on {
+        OUTPUT.0.fetch_add(2, Ordering::AcqRel); // 旧连接归零，保持总开关奇偶位
+    }
 }
 pub fn bluetooth_enabled() -> bool {
     BLUETOOTH.load(Ordering::Relaxed)
@@ -103,281 +108,333 @@ pub fn active_pad() -> NativePad {
 #[derive(Debug, Clone, Copy)]
 struct Frame {
     epoch: u64,
+    at: Instant,
     left: u16,
     right: u16,
 }
 
-/// 原生震动句柄。持有一个 channel 发送端; drop 时通知 writer 退出。
+/// 单槽邮箱：音频线程只替换最新值，绝不持锁读写 HID。握手期间收到的停震覆盖旧音频。
+#[derive(Default)]
+struct Mailbox {
+    latest: Mutex<Option<Frame>>,
+    stop: AtomicBool,
+}
+
+impl Mailbox {
+    fn current(&self) -> Option<Frame> {
+        *self.latest.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 pub struct NativeHaptics {
-    tx: Option<Sender<Frame>>,
-    stop: Arc<AtomicBool>,
+    mailbox: Arc<Mailbox>,
+    worker: std::thread::JoinHandle<()>,
 }
 
 impl NativeHaptics {
-    /// 启动后台 writer 线程。失败时返回 None (降级为"没有原生震动"), 主流程不受影响。
     pub fn start() -> Option<Self> {
-        let (tx, rx) = mpsc::channel::<Frame>();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_clone = Arc::clone(&stop);
-        let spawned = std::thread::Builder::new()
+        let mailbox = Arc::new(Mailbox::default());
+        let reader = Arc::clone(&mailbox);
+        let worker = std::thread::Builder::new()
             .name("native-haptics".into())
-            .spawn(move || writer_loop(rx, stop_clone));
-        match spawned {
-            Ok(_) => Some(Self { tx: Some(tx), stop }),
-            Err(_) => None,
-        }
+            .spawn(move || writer_loop(&reader))
+            .ok()?;
+        Some(Self { mailbox, worker })
     }
 
-    /// 提交一帧 Xbox 左右强度；不等待 HID 写入，禁用或通道关闭时静默丢弃。
-    pub fn write(&self, left: u16, right: u16) {
-        let Some(epoch) = OUTPUT.epoch() else { return };
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Frame { epoch, left, right });
+    /// true 只表示已投递，不能据此声称硬件实际震动。零帧同样需要记账。
+    pub fn write(&self, left: u16, right: u16) -> bool {
+        let mut latest = self
+            .mailbox
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(epoch) = OUTPUT.epoch() else {
+            return false;
+        };
+        if self.mailbox.stop.load(Ordering::Acquire) || self.worker.is_finished() {
+            return false;
+        }
+        *latest = Some(Frame {
+            epoch,
+            left,
+            right,
+            at: Instant::now(),
+        });
+        drop(latest);
+        self.worker.thread().unpark();
+        true
+    }
+
+    /// 静态 OnceLock 不会自动析构。仅在永久退出、且仲裁锁已释放后调用。
+    pub(crate) fn shutdown(&self) {
+        self.mailbox.stop.store(true, Ordering::Release);
+        self.worker.thread().unpark();
+        let deadline = Instant::now() + Duration::from_millis(350);
+        while !self.worker.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
 
 impl Drop for NativeHaptics {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.tx = None; // 关闭通道 → writer 收到 Disconnected 后归零退出
+        self.shutdown();
     }
 }
 
-/* ═══════════════ 后台 writer ═══════════════ */
+impl Frame {
+    /// 仲裁层正常每 250 ms 至少刷新一次。上游失联不能让保活无限续震。
+    fn levels(self) -> (u16, u16) {
+        if self.at.elapsed() >= Duration::from_millis(500) {
+            (0, 0)
+        } else {
+            (self.left, self.right)
+        }
+    }
+}
 
 struct OpenPad {
     kind: NativePad,
+    pid: u16,
     device: HidDevice,
     bluetooth: bool,
     seq: u8,
-    timing: u8,
+    switch: switch::Session,
     vibration: report::Vibration,
     last_sent: Option<(u16, u16)>,
+    last_write: Instant,
 }
 
 impl OpenPad {
-    /// 写一帧 (左右为 Xbox u16 0..65535)。相同强度去重; 失败返回 Err 交上层处理。
-    /// Steam 手柄用 u16 原值 (内核 strong/weak magnitude 语义), PS5/NS 用 u8。
+    fn pulse(&self) -> bool {
+        self.kind == NativePad::SteamLegacy
+            && report::steam_style(self.pid) == report::SteamStyle::Pulse
+    }
+
+    fn due(&self, target: (u16, u16)) -> bool {
+        if target == (0, 0) {
+            return self.last_sent.is_some_and(|prev| prev != target);
+        }
+        let elapsed = self.last_write.elapsed().as_millis();
+        if self.last_sent == Some(target) {
+            return elapsed
+                >= match self.kind {
+                    NativePad::SteamIbex => 40,
+                    NativePad::SteamLegacy if self.pulse() => 32,
+                    NativePad::SwitchPro | NativePad::SteamLegacy => 50,
+                    _ => 250,
+                };
+        }
+        // 只限非零更新频率；停震永远优先。下一次 tick 取最新请求，不积压。
+        self.last_sent.is_none()
+            || elapsed
+                >= match self.kind {
+                    NativePad::SwitchPro => 30,
+                    NativePad::SteamLegacy if self.pulse() => 32,
+                    _ => 0,
+                }
+    }
+
     fn send(&mut self, left: u16, right: u16) -> Result<(), hidapi::HidError> {
-        if self.last_sent == Some((left, right)) {
+        if !self.due((left, right)) {
             return Ok(());
         }
+        let (l, r) = (report::xbox_to_byte(left), report::xbox_to_byte(right));
         match self.kind {
             NativePad::DualSense => {
-                let l = report::xbox_to_byte(left);
-                let r = report::xbox_to_byte(right);
                 if self.bluetooth {
-                    let frame = report::ds_bluetooth(l, r, self.vibration, true, self.seq);
-                    self.device.write(&frame)?;
-                    self.seq = self.seq.wrapping_add(1) & 0x0f;
+                    self.device.write(&report::ds_bluetooth(
+                        l,
+                        r,
+                        self.vibration,
+                        true,
+                        self.seq,
+                    ))?;
                 } else {
-                    let frame = report::ds_usb(l, r, self.vibration, true);
-                    self.device.write(&frame)?;
+                    self.device
+                        .write(&report::ds_usb(l, r, self.vibration, true))?;
                 }
             }
             NativePad::SwitchPro => {
-                let l = report::xbox_to_byte(left);
-                let r = report::xbox_to_byte(right);
-                let frame = report::ns_rumble(l, r, self.seq, self.timing);
-                self.device.write(&frame)?;
-                self.seq = self.seq.wrapping_add(1) & 0x0f;
-                self.timing = self.timing.wrapping_add(1);
+                self.device.write(&report::ns_rumble(l, r, self.seq))?;
+            }
+            NativePad::SteamLegacy if self.pulse() => {
+                for (side, level) in [(true, left), (false, right)] {
+                    if let Some(frame) = report::steam_pulse(side, level, self.bluetooth) {
+                        self.device.send_feature_report(&frame)?;
+                    }
+                }
             }
             NativePad::SteamLegacy => {
-                // feature report: hidapi 首字节为 report id (0), 后面 11 字节 payload
-                let frame = report::steam_legacy_rumble(left, right);
-                self.device.send_feature_report(&frame)?;
+                self.device
+                    .send_feature_report(&report::steam_legacy_rumble(left, right))?;
             }
             NativePad::SteamIbex => {
-                // output report 0x80: hidapi 首字节为 report id
-                let frame = report::steam_ibex_rumble(left, right);
-                self.device.write(&frame)?;
+                self.device.write(&report::steam_ibex_rumble(left, right))?;
             }
             NativePad::None => {}
         }
+        self.seq = (self.seq + 1) & 15;
         self.last_sent = Some((left, right));
+        self.last_write = Instant::now();
         Ok(())
     }
+}
 
-    fn release(&mut self) {
-        // 不干扰本会话从未写过的设备；已归零时 send 内部也会去重。
-        if self.last_sent.is_some() {
-            let _ = self.send(0, 0);
-        }
+impl Drop for OpenPad {
+    fn drop(&mut self) {
+        let _ = self.send(0, 0);
+        self.switch.release(&self.device);
+        ACTIVE_PAD.store(0, Ordering::Relaxed);
     }
 }
 
-/// #52 (kamjin3086): Deck 28DE:1205 的 USB 接口 2 才承载 0xEB；同 VID/PID
-/// 的键鼠接口也能打开。hidapi windows-native 读不到 MI_ 时可能返回 -1/0。
-fn rumble_interface(vid: u16, pid: u16, interface: i32, usage_page: u16) -> bool {
-    (vid, pid) != (report::VALVE, report::STEAM_DECK)
-        || interface == 2
-        || (matches!(interface, -1 | 0) && usage_page >= 0xff00)
+fn rumble_interface(vid: u16, pid: u16, interface: i32, usage_page: u16, usage: u16) -> bool {
+    vid != report::VALVE || steam::interface(pid, interface, usage_page, usage)
 }
 
-/// 枚举并打开一台原生手柄。蓝牙需开关打开。
-fn open_pad(api: &HidApi) -> Option<OpenPad> {
-    let bt_allowed = bluetooth_enabled();
-    let mut bt_candidate: Option<(hidapi::DeviceInfo, NativePad)> = None;
-
-    for info in api.device_list() {
-        let vid = info.vendor_id();
-        let pid = info.product_id();
-        if !rumble_interface(vid, pid, info.interface_number(), info.usage_page()) {
-            continue;
+/// USB 优先；禁用蓝牙时连 feature 查询也不发，以免 DualSense 因此切换输入模式。
+fn open_pad(api: &HidApi, active: impl Fn() -> bool) -> Option<OpenPad> {
+    use crate::pad_identity::{PadIdentity, detect};
+    for bluetooth in [false, true] {
+        if bluetooth && !bluetooth_enabled() {
+            break;
         }
-        // ★R2.24: 身份判定统一走纯数据层 pad_identity, 与 GUI 图形切换同源,
-        // 避免"显示成 A 手柄却按 B 协议震动"的漂移。
-        let kind = match crate::pad_identity::detect(vid, pid) {
-            crate::pad_identity::PadIdentity::DualSense => NativePad::DualSense,
-            crate::pad_identity::PadIdentity::SwitchPro => NativePad::SwitchPro,
-            // Steam 手柄: Steam 客户端运行时会独占 HID, 打不开就静默跳过 (尽力而为)
-            crate::pad_identity::PadIdentity::SteamLegacy => NativePad::SteamLegacy,
-            crate::pad_identity::PadIdentity::SteamIbex => NativePad::SteamIbex,
-            crate::pad_identity::PadIdentity::Unknown => continue,
-        };
-        let bluetooth = matches!(info.bus_type(), hidapi::BusType::Bluetooth);
-        if bluetooth && !bt_allowed {
-            if bt_candidate.is_none() {
-                bt_candidate = Some((info.clone(), kind));
+        for info in api.device_list() {
+            let (vid, pid) = (info.vendor_id(), info.product_id());
+            let kind = match detect(vid, pid) {
+                PadIdentity::DualSense => NativePad::DualSense,
+                PadIdentity::SwitchPro => NativePad::SwitchPro,
+                PadIdentity::SteamLegacy => NativePad::SteamLegacy,
+                PadIdentity::SteamIbex => NativePad::SteamIbex,
+                PadIdentity::Unknown => continue,
+            };
+            let wireless = matches!(info.bus_type(), hidapi::BusType::Bluetooth)
+                || (vid == report::VALVE && pid == report::STEAM_CONTROLLER_IBEX_BLE);
+            if wireless != bluetooth
+                || !rumble_interface(
+                    vid,
+                    pid,
+                    info.interface_number(),
+                    info.usage_page(),
+                    info.usage(),
+                )
+            {
+                continue;
             }
-            continue;
-        }
-        let device = match info.open_device(api) {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-        let vibration = if kind == NativePad::DualSense {
-            report::ds_vibration(pid, None)
-        } else {
-            report::Vibration::V2 // NS / Steam 不用此字段
-        };
-        return Some(OpenPad {
-            kind,
-            device,
-            bluetooth,
-            seq: 0,
-            timing: 0,
-            vibration,
-            last_sent: None,
-        });
-    }
-
-    // 蓝牙开关打开时, 才回退到蓝牙候选
-    if bt_allowed {
-        if let Some((info, kind)) = bt_candidate {
-            if let Ok(device) = info.open_device(api) {
-                let vibration = if kind == NativePad::DualSense {
-                    report::ds_vibration(info.product_id(), None)
-                } else {
-                    report::Vibration::V2
-                };
-                return Some(OpenPad {
-                    kind,
-                    device,
-                    bluetooth: true,
-                    seq: 0,
-                    timing: 0,
-                    vibration,
-                    last_sent: None,
-                });
+            if !active() {
+                return None;
             }
+            let Ok(device) = info.open_device(api) else {
+                continue;
+            };
+            if !active() {
+                return None;
+            }
+            if vid == report::VALVE && !steam::connected(pid, &device) {
+                continue;
+            }
+            let mut feature = [0; 64];
+            feature[0] = 0x20;
+            let version = if kind == NativePad::DualSense && pid == report::DUALSENSE {
+                device
+                    .get_feature_report(&mut feature)
+                    .ok()
+                    .and_then(|n| report::ds_update_version(&feature[..n.min(64)]))
+            } else {
+                None
+            };
+            let mut pad = OpenPad {
+                kind,
+                pid,
+                device,
+                bluetooth,
+                seq: 0,
+                switch: switch::Session::default(),
+                vibration: report::ds_vibration(pid, version),
+                last_sent: None,
+                last_write: Instant::now(),
+            };
+            if kind == NativePad::SwitchPro {
+                if !active() || !pad.switch.enable(&pad.device, bluetooth, &active) {
+                    continue;
+                }
+                pad.seq = 1; // 启震命令占用了序号 0
+            }
+            return Some(pad);
         }
     }
     None
 }
 
-fn writer_loop(rx: mpsc::Receiver<Frame>, stop: Arc<AtomicBool>) {
-    let mut api = match HidApi::new() {
-        Ok(a) => a,
-        Err(_) => return, // 无 HID 支持 → 静默降级
-    };
+fn writer_loop(mail: &Mailbox) {
+    let Ok(mut api) = HidApi::new() else { return };
     let mut pad: Option<OpenPad> = None;
     let mut session = OUTPUT.epoch();
     let mut last_scan: Option<Instant> = None;
     let mut last_error_log = Instant::now() - Duration::from_secs(10);
-
     loop {
-        if stop.load(Ordering::Relaxed) {
+        let running = pad
+            .as_ref()
+            .is_some_and(|p| p.last_sent.is_some_and(|v| v != (0, 0)));
+        std::thread::park_timeout(Duration::from_millis(if running { 8 } else { 50 }));
+        if mail.stop.load(Ordering::Acquire) {
             break;
         }
-        let frame = match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(f) => Some(f),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-
+        let frame = mail.current();
         if !OUTPUT.allow_tick(&mut session, frame, || {
-            ACTIVE_PAD.store(0, Ordering::Relaxed);
-            if let Some(mut old) = pad.take() {
-                old.release();
-            }
-            last_scan = None; // 重开不用等上一次的 5s 冷却
+            pad = None;
+            last_scan = None;
         }) {
             continue;
         }
-
-        // 空闲时按 5s 间隔重试；枚举失败不使用旧设备列表。
-        if pad.is_none() && last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+        let Some(request) = frame else { continue };
+        let active = || OUTPUT.epoch() == Some(request.epoch) && !mail.stop.load(Ordering::Acquire);
+        if pad.is_none() {
+            if request.levels() == (0, 0)
+                || last_scan.is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+            {
+                continue;
+            }
             last_scan = Some(Instant::now());
             if api.refresh_devices().is_err() {
                 continue;
             }
-            let candidate = open_pad(&api);
-            if OUTPUT.epoch() != session || stop.load(Ordering::Relaxed) {
+            let Some(device) = open_pad(&api, active) else {
+                continue;
+            };
+            if !active() {
                 continue;
             }
-            pad = candidate;
-            ACTIVE_PAD.store(
-                match pad.as_ref().map(|p| p.kind) {
-                    Some(NativePad::DualSense) => 1,
-                    Some(NativePad::SwitchPro) => 2,
-                    Some(NativePad::SteamLegacy) => 3,
-                    Some(NativePad::SteamIbex) => 4,
-                    _ => 0,
-                },
-                Ordering::Relaxed,
-            );
+            ACTIVE_PAD.store(device.kind as u8, Ordering::Relaxed);
+            pad = Some(device);
         }
-
-        let Some(frame) = frame else { continue };
-        // 枚举/打开可能阻塞；发出前再次检查，不能把旧帧发给刚打开的设备。
-        if OUTPUT.epoch() != Some(frame.epoch) || stop.load(Ordering::Relaxed) {
+        // 枚举、读固件或握手期间，可能已经静音、禁用、切换蓝牙或退出。
+        let Some(latest) = mail.current() else {
+            continue;
+        };
+        if latest.epoch != request.epoch || !active() {
             continue;
         }
-        // 直接传 u16 原值: send() 内部按设备类型决定用 u8 (PS5/NS) 还是 u16 (Steam)
+        let (left, right) = latest.levels();
         if let Some(p) = pad.as_mut() {
-            if let Err(e) = p.send(frame.left, frame.right) {
-                // 写失败: 丢弃会话, 下轮重新枚举
+            if let Err(e) = p.send(left, right) {
                 if last_error_log.elapsed() >= Duration::from_secs(10) {
                     last_error_log = Instant::now();
-                    /* ★R2.24 DEBUG: 这里保留对 vibration::vib_log 的单向函数调用。
-                     * 表面上与 vibration/core → native_haptics 构成模块级环,
-                     * 但 vib_log 只用独立 OnceLock (VIB_LOG_PATH/MIN) 写日志,
-                     * 不回调震动层、无状态反写, 运行期不存在初始化死锁。
-                     * 强行剥离需重写日志注入链路, 风险大于收益 —— 有意为之。 */
                     crate::vibration::vib_log(&format!("[NATIVE] HID 写失败: {e} (将重扫)"));
                 }
-                // 上次输出还在震动时尽力停一次；拔出则丢弃句柄，不重放失败帧。
-                p.release();
-                pad = None;
-                ACTIVE_PAD.store(0, Ordering::Relaxed);
+                pad = None; // Drop 只释放本会话写过的非零输出
+                last_scan = Some(Instant::now());
             }
         }
     }
-
-    // 退出归零
-    if let Some(p) = pad.as_mut() {
-        p.release();
-    }
-    ACTIVE_PAD.store(0, Ordering::Relaxed);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pad_identity::{STEAM_CONTROLLER, STEAM_CONTROLLER_IBEX, STEAM_DECK, VALVE};
+    use crate::pad_identity::{STEAM_CONTROLLER_IBEX, STEAM_DECK, VALVE};
 
     #[test]
     fn disable_without_another_frame_releases_once_and_skips_scanning() {
@@ -385,7 +442,7 @@ mod tests {
         let mut session = gate.epoch();
         let mut pad = Some((16000, 4000));
         gate.set(false);
-        // recv_timeout 返回 None 的同一条路径：先停震并关闭，再跳过枚举。
+        // 等待超时且 None 的同一条路径：先停震并关闭，再跳过枚举。
         assert!(!gate.allow_tick(&mut session, None, || {
             assert_eq!(pad.take(), Some((16000, 4000)));
         }));
@@ -398,7 +455,12 @@ mod tests {
     fn fast_reenable_rejects_queued_frames_but_keeps_the_first_new_one() {
         let gate = OutputGate(AtomicU64::new(0));
         let mut session = gate.epoch();
-        let old = Frame { left: 1, right: 2, epoch: session.unwrap() };
+        let old = Frame {
+            at: Instant::now(),
+            left: 1,
+            right: 2,
+            epoch: session.unwrap(),
+        };
         gate.set(true);
         assert!(gate.allow_tick(&mut session, Some(old), || panic!("同值设置不打断输出")));
         gate.set(false);
@@ -407,19 +469,25 @@ mod tests {
         assert!(!gate.allow_tick(&mut session, Some(old), || resets += 1));
         assert_eq!(resets, 1);
         assert!(!gate.allow_tick(&mut session, Some(old), || panic!("旧帧不应重复重置")));
-        let new = Frame { epoch: gate.epoch().unwrap(), ..old };
+        let new = Frame {
+            epoch: gate.epoch().unwrap(),
+            ..old
+        };
         assert!(gate.allow_tick(&mut session, Some(new), || panic!("同一代正常写入")));
         gate.set(false);
         assert!(!gate.allow_tick(&mut session, Some(new), || resets += 1));
         gate.set(true);
-        let first = Frame { epoch: gate.epoch().unwrap(), ..old };
+        let first = Frame {
+            epoch: gate.epoch().unwrap(),
+            ..old
+        };
         assert!(gate.allow_tick(&mut session, Some(first), || resets += 1));
         assert_eq!(resets, 3);
     }
 
     #[test]
     fn deck_composite_device_skips_keyboard_and_mouse() {
-        let deck = |interface, page| rumble_interface(VALVE, STEAM_DECK, interface, page);
+        let deck = |interface, page| rumble_interface(VALVE, STEAM_DECK, interface, page, 0);
         assert!(!deck(0, 1));
         assert!(!deck(1, 1));
         assert!(deck(2, 0xffff));
@@ -436,13 +504,13 @@ mod tests {
     #[test]
     fn deck_filter_does_not_narrow_other_pads() {
         for (vid, pid) in [
-            (VALVE, STEAM_CONTROLLER),
+            (VALVE, report::STEAM_CONTROLLER_IBEX_BLE),
             (VALVE, STEAM_CONTROLLER_IBEX),
             (0x054c, 0x0ce6),
             (0x057e, 0x2009),
             (0x045e, STEAM_DECK),
         ] {
-            assert!(rumble_interface(vid, pid, 0, 1));
+            assert!(rumble_interface(vid, pid, 0, 1, 5));
         }
     }
 

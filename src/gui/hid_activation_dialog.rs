@@ -402,6 +402,22 @@ impl HidActivationDialog {
     /// Handle incoming HID data during activation
     #[inline]
     pub fn handle_hid_data(&mut self, data: &[u8]) {
+        if let Some(pad) = crate::pad_identity::input::decode(self.vid, self.pid, data) {
+            // 已知型号有明确的中立态。无需静止帧作参照，序号和陀螺仪变化不能冒充按键。
+            let idle = pad.keys(data) == crate::pad_identity::input::IDLE;
+            match self.state {
+                ActivationState::WaitingForPress if !idle => {
+                    self.pressed_data = Some(data.to_vec());
+                    self.state = ActivationState::WaitingForRelease;
+                }
+                ActivationState::WaitingForRelease if idle => {
+                    self.released_data = Some(data.to_vec());
+                    self.state = ActivationState::Success;
+                }
+                _ => {}
+            }
+            return;
+        }
         const MAX_CHANGE_BITS: u32 = 24; // 单个按键 + 少量噪声/扳机漂移容差
         match self.state {
             ActivationState::WaitingForPress => {
@@ -462,6 +478,26 @@ fn xor_diff_bits(data1: &[u8], data2: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_pad_activation_requires_real_control_then_neutral() {
+        let mut dlg = HidActivationDialog::new("PS5".into(), 1, 0x054c, 0x0ce6, 1, 5);
+        let mut usb = [0; 64];
+        usb[..9].copy_from_slice(&[1, 128, 127, 131, 127, 0, 0, 0, 8]);
+        dlg.handle_hid_data(&usb);
+        usb[7] = 19;
+        usb[14] = 1;
+        dlg.handle_hid_data(&usb);
+        assert_eq!(dlg.state, ActivationState::WaitingForPress);
+        usb[8] = 0x28;
+        dlg.handle_hid_data(&usb);
+        usb[7] = 20;
+        dlg.handle_hid_data(&usb);
+        assert_eq!(dlg.state, ActivationState::WaitingForRelease);
+        usb[8] = 8;
+        dlg.handle_hid_data(&usb);
+        assert_eq!(dlg.get_baseline().as_deref(), Some(&usb[..]));
+    }
 
     /// 回归: Xbox HID 报告按钮位在 byte 1~2, 旧实现跳过前 5 字节导致按 A 键差分恒为 0。
     #[test]

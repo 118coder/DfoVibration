@@ -20,21 +20,11 @@ impl SorahkGui {
         let enabled = self.backend.with_config(|c| {
             [c.trigger_rumble.left, c.trigger_rumble.right].into_iter().any(TriggerMotorConfig::has_feedback)
         });
-        // ★北通手柄原生扳机震动识别: 按能力分级显示状态。
-        //   - 力反馈型号(KP70) → 提示去力反馈扳机页;
-        //   - 线性/共享扳机型号(KP20/40/50/盘古等) → 原生扳机震动可用;
-        //   - 其它北通手柄 → 仅识别到, 无原生扳机震动。
-        // 不再只显示 Xbox 连接状态 (否则插着北通手柄也一直显示"等待 Xbox")。
         let betop = self.backend.betop_detected();
         let linear = self.backend.betop_linear_detected();
         let force_model = self.backend.force_trigger_detected();
-        let status = if force_model {
-            "已检测到北通70 力反馈扳机 · 原生扳机震动可用"
-        } else if linear {
-            "已检测到北通手柄 · 原生扳机震动可用"
-        } else if betop {
-            "已检测到北通手柄 · 该型号无原生扳机震动"
-        } else if !enabled {
+        // 扫到 HID 型号 ≠ 已连接到实际扳机输出通道。先显示当前开关和白名单状态。
+        let status = if !enabled {
             "左右扳机当前无震动输出"
         } else if self.backend.trigger_rumble_waiting_game() {
             "等待白名单游戏进入前台"
@@ -42,8 +32,10 @@ impl SorahkGui {
             match self.backend.trigger_rumble_connection() {
                 TriggerConnection::Usb => "已检测到 Xbox 手柄 · USB 直连",
                 TriggerConnection::Bluetooth => "已检测到 Xbox 手柄 · 蓝牙",
-                TriggerConnection::Windows => "已检测到 Xbox 手柄 · Windows 通用接口",
-                TriggerConnection::None => "等待 Xbox 手柄连接",
+                TriggerConnection::Windows => "已连接手柄 · Windows 通用接口",
+                TriggerConnection::None if force_model || linear => "已识别北通型号 · 等待扳机通道连接",
+                TriggerConnection::None if betop => "已检测到北通手柄 · 该型号未确认扳机震动支持",
+                TriggerConnection::None => "等待支持扳机震动的手柄连接",
             }
         };
         super::trigger_preset_dialog::preset_bar(ui, &th, &self.backend, status);

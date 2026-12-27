@@ -28,6 +28,7 @@
 //! The `WM_INPUT_DEVICE_CHANGE` removal event triggers cleanup of all associated
 //! cache entries, including device info, HID states, and capture states.
 
+use crate::pad_identity::input::{self as pad_input, Pad};
 use smallvec::SmallVec;
 use std::cell::UnsafeCell;
 use std::sync::{Arc, OnceLock, atomic::Ordering};
@@ -679,6 +680,7 @@ impl RawInputHandler {
     pub fn reset_device_states_to_baseline(&self) {
         self.device_states.retain_sync(|_handle, state| {
             if state.baseline_ready {
+                state.last_button_id = None;
                 // 自适应拷贝: 报文长度漂移时不再 panic(基线 15B vs 运行 45B
                 // 曾触发 copy_from_slice panic, 每帧靠 FFI 兜底丢输入)
                 if state.last_data.len() == state.baseline_data.len() {
@@ -1090,8 +1092,6 @@ impl RawInputHandler {
                 return false;
             }
 
-            let is_capturing = self.state.is_raw_input_capture_active();
-
             let data_ptr = hid.bRawData.as_ptr();
             // 绝对稳定: bRawData 是 RAWINPUT 内的可变长字段, 设备/驱动可能上报异常元数据
             // (dwSizeHid*dwCount 乘积远大于实际缓冲) —— 构建切片前必须与真实缓冲容量比对,
@@ -1103,202 +1103,218 @@ impl RawInputHandler {
             if unlikely(claimed > max_avail) {
                 return false;
             }
-            let data_slice = std::slice::from_raw_parts(data_ptr, claimed);
-
-            // === CAPTURE MODE ===
-            if unlikely(is_capturing) {
-                return self.handle_capture_mode(handle_key, device_info, data_slice);
+            let data = std::slice::from_raw_parts(data_ptr, claimed);
+            // dwCount 是报告数量：一条消息可同时含按下和松开，不能拼成一个超长按键。
+            let mut handled = false;
+            for report in data.chunks_exact(raw_data_size) {
+                handled |= self.process_hid_report(device_handle, &device_info, report);
             }
+            handled
+        }
+    }
 
-            // === NORMAL MODE - Detect button changes and dispatch events ===
+    fn process_hid_report(&self, device_handle: HANDLE, device_info: &CachedDeviceInfo, data_slice: &[u8]) -> bool {
+        let handle_key = device_handle.0 as isize;
+        let (vid, pid) = (device_info.vendor_id, device_info.product_id);
+        let pad = pad_input::decode(vid, pid, data_slice);
+        if pad.is_none() && (crate::pad_identity::is_switch_pro(vid, pid)
+            || crate::pad_identity::is_dualsense(vid, pid)) {
+            return false; // 握手、子命令应答或截断包不能用作按键，也不能替换基线
+        }
+        // === CAPTURE MODE ===
+        if unlikely(self.state.is_raw_input_capture_active()) {
+            return self.handle_capture_mode(handle_key, device_info, data_slice, pad);
+        }
 
-            // Generate device identifier (needed for both activation and normal processing)
-            let stable_device_id = Self::generate_stable_device_id(&device_info);
+        // === NORMAL MODE - Detect button changes and dispatch events ===
 
-            Self::update_device_display_info(stable_device_id, &device_info);
+        // Generate device identifier (needed for both activation and normal processing)
+        let stable_device_id = Self::generate_stable_device_id(device_info);
 
-            // Check if device is activated (has baseline)
-            // This check MUST be before paused check to allow activation even when paused
-            let has_baseline = if let Some(baseline_ready) = self
-                .device_states
-                .read_sync(&handle_key, |_, state| state.baseline_ready)
+        Self::update_device_display_info(stable_device_id, device_info);
+
+        // Check if device is activated (has baseline)
+        // This check MUST be before paused check to allow activation even when paused
+        let has_baseline = if let Some(baseline_ready) = self
+            .device_states
+            .read_sync(&handle_key, |_, state| state.baseline_ready)
+        {
+            baseline_ready
+        } else {
+            // New device detected - try to load baseline from config
+            if let Some(baseline) = self
+                .config_baselines
+                .read_sync(&stable_device_id, |_, v| v.clone())
             {
-                baseline_ready
-            } else {
-                // New device detected - try to load baseline from config
-                if let Some(baseline) = self
-                    .config_baselines
-                    .read_sync(&stable_device_id, |_, v| v.clone())
-                {
-                    // Found baseline in config - load it
-                    let _ = self
-                        .device_states
-                        .insert_sync(handle_key, DeviceHidState::with_baseline(baseline));
-                    true
-                } else {
-                    false
-                }
-            };
-
-            if unlikely(!has_baseline) {
-                /* ★修复: 激活弹窗一旦弹出, 该设备每一帧都必须先喂给弹窗。
-                 * 原顺序把"官方 Xbox PID / 全局 XInput 已连接"放在 is_device_activating
-                 * 之前, 而弹窗恰恰是在 XInput 握手完成前弹出的 —— 握手一完成,
-                 * any_connected_static() 翻 true, 数据就被这两条分支吞掉, 弹窗永久卡在
-                 * "请按下一个按键"。这个全局标记是"系统里有没有任意一只 XInput 手柄",
-                 * 并不是"这只手柄已被认领", 插别的手柄也会误伤。 */
-                if likely(self.state.is_device_activating(handle_key)) {
-                    // Send HID data to activation dialog
-                    let pooled_data =
-                        HID_DATA_POOL.with(|pool| (*pool.get()).copy_to_vec(data_slice));
-                    self.state.send_hid_activation_data(handle_key, pooled_data);
-                    return false;
-                }
-
-                /* 官方 Xbox 手柄(VID 045E + 官方 PID 清单): RawInput 完全忽略,
-                 * 由 XInput 独占处理(先连后开也稳定, 无激活弹窗)。
-                 * 注意: 只按官方 PID 清单判定——不少国产手柄会冒用 045E VID,
-                 * 但它们不是 XInput 设备, 必须走 RawInput 激活流程才能被识别。 */
-                if device_info.vendor_id == 0x045E
-                    && device_info.usage_page == 0x01
-                    && crate::xinput::is_genuine_xbox_pid(device_info.product_id)
-                {
-                    let _ = self.device_states.insert_sync(
-                        handle_key,
-                        DeviceHidState::with_baseline(data_slice.to_vec()),
-                    );
-                    return false;
-                }
-
-                /* 若 XInput 当前已连接手柄: 该 RawInput 设备通常就是同一只手柄的 HID 接口
-                 * (物理 VID:PID 与 XInput 身份 045E:xxxx 不一致, 无法直接比对所有权)。
-                 * 跳过激活弹窗, 交由 XInput 独占处理 —— 避免国产 X360 兼容手柄
-                 * 在\"明明 Xbox 模式可用\"时弹出永远无法成功激活的对话框。
-                 * 注意: 该判断放在 is_device_activating 之后, 只影响"弹窗尚未弹出"的场景。 */
-                if crate::xinput::any_connected_static() {
-                    let _ = self.device_states.insert_sync(
-                        handle_key,
-                        DeviceHidState::with_baseline(data_slice.to_vec()),
-                    );
-                    return false;
-                }
-
-                // Request activation for first time
-                self.request_device_activation(handle_key, &device_info);
-                return false;
-            }
-
-            // Detect button changes using baseline comparison
-            let mut changes = self.detect_hid_changes(
-                handle_key,
-                data_slice,
-                stable_device_id,
-                device_info.device_type,
-            );
-
-            /* ★v22.4: 发布原始位组合哈希 (与连发同编码) —— 即使语义通道没在跑,
-             * 已校准的槽位也能点亮。仅对识别目标手柄生效 (内部已过滤)。 */
-            if self.state.live_hid_pad().is_some() {
-                let pos = self
+                // Found baseline in config - load it
+                let _ = self
                     .device_states
-                    .read_sync(&handle_key, |_, s| s.last_button_id)
-                    .flatten()
-                    .map(|id| id as u32)
-                    .unwrap_or(0);
-                self.state.publish_live_raw(
-                    device_info.vendor_id,
-                    device_info.product_id,
-                    pos,
-                );
-            }
-
-            /* ★v22.7: 校准向导进行中 → 只保留实时状态 (上面已发布), 不响应切换键/预设切换,
-             * 也不派发任何映射 —— 否则校对按键会被注入游戏或被别的功能抢走。 */
-            let calibrating = self.state.is_gp_calibrating();
-
-            // Check switch key first (before paused check)
-            if likely(!changes.is_empty()) && !calibrating {
-                let switch_button_id = self
-                    .state
-                    .switch_key_cache
-                    .generic_button_id
-                    .load(Ordering::Relaxed);
-
-                // Check for switch key toggle
-                if unlikely(switch_button_id != 0) {
-                    for (button_id, is_pressed) in &changes {
-                        if *button_id == switch_button_id && *is_pressed {
-                            self.state.handle_switch_key_toggle();
-                            return true;
-                        }
-                    }
-                }
-
-                /* ★v21.7 预设切换键 (原始 HID 手柄): button_id 高 32 位即设备指纹,
-                 * 精确比对即可定位"同一只设备的同一个按键组合"。命中即请求切换
-                 * (GUI 线程执行落盘+热重载); 同时把该按键从映射派发里剔除, 保证
-                 * 切换键优先 —— 即使用户把它同时绑成了普通映射也不会双触发。 */
-                let mut switched_ids: SmallVec<[u64; 4]> = SmallVec::new();
-                if unlikely(!self.state.preset_switch_bindings_is_empty()) {
-                    let bindings = self.state.preset_switch_bindings_snapshot();
-                    for b in &bindings {
-                        if let InputDevice::GenericDevice { button_id, .. } = &b.device {
-                            for (changed_id, is_pressed) in &changes {
-                                if *is_pressed && *changed_id == *button_id {
-                                    self.state.request_preset_switch(&b.preset_name);
-                                    switched_ids.push(*changed_id);
-                                }
-                            }
-                        }
-                    }
-                }
-                if !switched_ids.is_empty() {
-                    changes.retain(|(id, _)| !switched_ids.contains(id));
-                }
-            }
-
-            // Fast paused check (only for activated devices)
-            if unlikely(self.state.is_paused()) {
-                return false;
-            }
-
-            /* ★v21.7 方案A: 语义翻译 —— 配置含语义 HID 触发键, 或 GUI 正在实时识别某手柄
-             * (SVG 按下即亮) 时启用。两条通道命名空间独立, 各匹配各的映射, 互不干扰。 */
-            if self.state.has_semantic_hid_mappings() || self.state.live_hid_pad().is_some() {
-                self.dispatch_semantic_inputs(
-                    device_handle,
-                    handle_key,
-                    &device_info,
-                    stable_device_id,
-                    data_slice,
-                );
-            }
-
-            // Dispatch events for each button change
-            if likely(!changes.is_empty())
-                && !calibrating
-                && let Some(pool) = self.state.get_worker_pool()
-            {
-                for (button_id, is_pressed) in changes {
-                    let device = InputDevice::GenericDevice {
-                        device_type: device_info.device_type,
-                        button_id,
-                    };
-
-                    // Only dispatch if mapping exists
-                    if likely(self.state.get_input_mapping(&device).is_some()) {
-                        let event = if is_pressed {
-                            InputEvent::Pressed(device)
-                        } else {
-                            InputEvent::Released(device)
-                        };
-                        pool.dispatch(event);
-                    }
-                }
+                    .insert_sync(handle_key, DeviceHidState::with_baseline(baseline));
                 true
             } else {
                 false
             }
+        };
+
+        if unlikely(!has_baseline) {
+            /* ★修复: 激活弹窗一旦弹出, 该设备每一帧都必须先喂给弹窗。
+             * 原顺序把"官方 Xbox PID / 全局 XInput 已连接"放在 is_device_activating
+             * 之前, 而弹窗恰恰是在 XInput 握手完成前弹出的 —— 握手一完成,
+             * any_connected_static() 翻 true, 数据就被这两条分支吞掉, 弹窗永久卡在
+             * "请按下一个按键"。这个全局标记是"系统里有没有任意一只 XInput 手柄",
+             * 并不是"这只手柄已被认领", 插别的手柄也会误伤。 */
+            if likely(self.state.is_device_activating(handle_key)) {
+                // Send HID data to activation dialog
+                let pooled_data =
+                    unsafe { HID_DATA_POOL.with(|pool| (*pool.get()).copy_to_vec(data_slice)) };
+                self.state.send_hid_activation_data(handle_key, pooled_data);
+                return false;
+            }
+
+            /* 官方 Xbox 手柄(VID 045E + 官方 PID 清单): RawInput 完全忽略,
+             * 由 XInput 独占处理(先连后开也稳定, 无激活弹窗)。
+             * 注意: 只按官方 PID 清单判定——不少国产手柄会冒用 045E VID,
+             * 但它们不是 XInput 设备, 必须走 RawInput 激活流程才能被识别。 */
+            if device_info.vendor_id == 0x045E
+                && device_info.usage_page == 0x01
+                && crate::xinput::is_genuine_xbox_pid(device_info.product_id)
+            {
+                let _ = self.device_states.insert_sync(
+                    handle_key,
+                    DeviceHidState::with_baseline(data_slice.to_vec()),
+                );
+                return false;
+            }
+
+            /* 若 XInput 当前已连接手柄: 该 RawInput 设备通常就是同一只手柄的 HID 接口
+             * (物理 VID:PID 与 XInput 身份 045E:xxxx 不一致, 无法直接比对所有权)。
+             * 跳过激活弹窗, 交由 XInput 独占处理 —— 避免国产 X360 兼容手柄
+             * 在\"明明 Xbox 模式可用\"时弹出永远无法成功激活的对话框。
+             * 注意: 该判断放在 is_device_activating 之后, 只影响"弹窗尚未弹出"的场景。 */
+            if pad.is_none() && crate::xinput::any_connected_static() {
+                let _ = self.device_states.insert_sync(
+                    handle_key,
+                    DeviceHidState::with_baseline(data_slice.to_vec()),
+                );
+                return false;
+            }
+
+            // Request activation for first time
+            self.request_device_activation(handle_key, device_info);
+            return false;
+        }
+
+        // Detect button changes using baseline comparison
+        let mut changes = self.detect_hid_changes(
+            handle_key,
+            data_slice,
+            stable_device_id,
+            pad,
+        );
+
+        /* ★v22.4: 发布原始位组合哈希 (与连发同编码) —— 即使语义通道没在跑,
+         * 已校准的槽位也能点亮。仅对识别目标手柄生效 (内部已过滤)。 */
+        if self.state.live_hid_pad().is_some() {
+            let pos = self
+                .device_states
+                .read_sync(&handle_key, |_, s| s.last_button_id)
+                .flatten()
+                .map(|id| id as u32)
+                .unwrap_or(0);
+            self.state.publish_live_raw(
+                device_info.vendor_id,
+                device_info.product_id,
+                pos,
+            );
+        }
+
+        /* ★v22.7: 校准向导进行中 → 只保留实时状态 (上面已发布), 不响应切换键/预设切换,
+         * 也不派发任何映射 —— 否则校对按键会被注入游戏或被别的功能抢走。 */
+        let calibrating = self.state.is_gp_calibrating();
+
+        // Check switch key first (before paused check)
+        if likely(!changes.is_empty()) && !calibrating {
+            let switch_button_id = self
+                .state
+                .switch_key_cache
+                .generic_button_id
+                .load(Ordering::Relaxed);
+
+            // Check for switch key toggle
+            if unlikely(switch_button_id != 0) {
+                for (button_id, is_pressed) in &changes {
+                    if *button_id == switch_button_id && *is_pressed {
+                        self.state.handle_switch_key_toggle();
+                        return true;
+                    }
+                }
+            }
+
+            /* ★v21.7 预设切换键 (原始 HID 手柄): button_id 高 32 位即设备指纹,
+             * 精确比对即可定位"同一只设备的同一个按键组合"。命中即请求切换
+             * (GUI 线程执行落盘+热重载); 同时把该按键从映射派发里剔除, 保证
+             * 切换键优先 —— 即使用户把它同时绑成了普通映射也不会双触发。 */
+            let mut switched_ids: SmallVec<[u64; 4]> = SmallVec::new();
+            if unlikely(!self.state.preset_switch_bindings_is_empty()) {
+                let bindings = self.state.preset_switch_bindings_snapshot();
+                for b in &bindings {
+                    if let InputDevice::GenericDevice { button_id, .. } = &b.device {
+                        for (changed_id, is_pressed) in &changes {
+                            if *is_pressed && *changed_id == *button_id {
+                                self.state.request_preset_switch(&b.preset_name);
+                                switched_ids.push(*changed_id);
+                            }
+                        }
+                    }
+                }
+            }
+            if !switched_ids.is_empty() {
+                changes.retain(|(id, _)| !switched_ids.contains(id));
+            }
+        }
+
+        // Fast paused check (only for activated devices)
+        if unlikely(self.state.is_paused()) {
+            return false;
+        }
+
+        /* ★v21.7 方案A: 语义翻译 —— 配置含语义 HID 触发键, 或 GUI 正在实时识别某手柄
+         * (SVG 按下即亮) 时启用。两条通道命名空间独立, 各匹配各的映射, 互不干扰。 */
+        if self.state.has_semantic_hid_mappings() || self.state.live_hid_pad().is_some() {
+            self.dispatch_semantic_inputs(
+                device_handle,
+                handle_key,
+                device_info,
+                stable_device_id,
+                data_slice,
+                pad,
+            );
+        }
+
+        // Dispatch events for each button change
+        if likely(!changes.is_empty())
+            && !calibrating
+            && let Some(pool) = self.state.get_worker_pool()
+        {
+            for (button_id, is_pressed) in changes {
+                let device = InputDevice::GenericDevice {
+                    device_type: device_info.device_type,
+                    button_id,
+                };
+
+                // Only dispatch if mapping exists
+                if likely(self.state.get_input_mapping(&device).is_some()) {
+                    let event = if is_pressed {
+                        InputEvent::Pressed(device)
+                    } else {
+                        InputEvent::Released(device)
+                    };
+                    pool.dispatch(event);
+                }
+            }
+            true
+        } else {
+            false
         }
     }
 
@@ -1308,8 +1324,9 @@ impl RawInputHandler {
     fn handle_capture_mode(
         &self,
         handle_key: isize,
-        device_info: CachedDeviceInfo,
+        device_info: &CachedDeviceInfo,
         current_data: &[u8],
+        pad: Option<Pad>,
     ) -> bool {
         // Check if device baseline is established
         let has_baseline = self
@@ -1327,23 +1344,23 @@ impl RawInputHandler {
                 return false;
             } else {
                 // Request activation for first time
-                self.request_device_activation(handle_key, &device_info);
+                self.request_device_activation(handle_key, device_info);
                 return false;
             }
         }
 
-        let stable_device_id = Self::generate_stable_device_id(&device_info);
-        Self::update_device_display_info(stable_device_id, &device_info);
+        let stable_device_id = Self::generate_stable_device_id(device_info);
+        Self::update_device_display_info(stable_device_id, device_info);
 
-        // Compare current data with baseline
-        let is_baseline = if let Some(baseline) = self
-            .device_states
-            .read_sync(&handle_key, |_, state| state.baseline_data.clone())
-        {
-            DeviceCaptureState::is_equal_fast(current_data, &baseline)
-        } else {
-            false
+        let Some(saved) = self.device_states.read_sync(&handle_key, |_, s| s.baseline_data.clone()) else {
+            return false;
         };
+        let keys = pad.map(|p| p.keys(&saved));
+        let (current_data, baseline): (&[u8], &[u8]) = match &keys {
+            Some(key) => (key, &pad_input::IDLE),
+            None => (current_data, &saved),
+        };
+        let is_baseline = DeviceCaptureState::is_equal_fast(current_data, baseline);
 
         if unlikely(is_baseline) {
             // All buttons released - finalize capture if we have frames
@@ -1356,26 +1373,10 @@ impl RawInputHandler {
                 // Get best frame based on capture mode
                 let capture_mode = self.state.get_rawinput_capture_mode();
 
-                if let Some((best_data, baseline_data)) = self
-                    .device_states
-                    .read_sync(&handle_key, |_, state| state.baseline_data.clone())
-                    .and_then(|baseline| {
-                        self.capture_states
-                            .read_sync(&handle_key, |_, state| {
-                                state
-                                    .get_best_frame(&baseline, capture_mode)
-                                    .map(|slice| slice.to_vec())
-                            })
-                            .flatten()
-                            .map(|best| (best, baseline))
-                    })
-                {
-                    // Hash all changed bit positions to uniquely identify this input pattern
-                    let button_id = Self::hash_changed_bit_pattern(
-                        &best_data,
-                        &baseline_data,
-                        stable_device_id,
-                    );
+                if let Some(best_data) = self.capture_states.read_sync(&handle_key, |_, state| {
+                    state.get_best_frame(baseline, capture_mode).map(|slice| slice.to_vec())
+                }).flatten() {
+                    let button_id = Self::hash_changed_bit_pattern(&best_data, baseline, stable_device_id);
 
                     let device = InputDevice::GenericDevice {
                         device_type: device_info.device_type,
@@ -1670,13 +1671,27 @@ impl RawInputHandler {
         handle_key: isize,
         current_data: &[u8],
         stable_device_id: u64,
-        _device_type: crate::state::DeviceType,
+        pad: Option<Pad>,
     ) -> SmallVec<[(u64, bool); 8]> {
         let mut changes = SmallVec::new();
 
         if let Some(result_changes) = self.device_states.update_sync(&handle_key, |_, state| {
             let mut temp_changes: SmallVec<[(u64, bool); 8]> = SmallVec::new();
 
+            if let Some(pad) = pad {
+                // 不与传感器或滚动计数器比较。使用与手动捕获完全相同的键位与 hash。
+                let keys = pad.keys(&state.baseline_data);
+                let next = (keys != pad_input::IDLE).then(|| {
+                    Self::hash_changed_bit_pattern(&keys, &pad_input::IDLE, stable_device_id)
+                });
+                if next != state.last_button_id {
+                    if let Some(old) = state.last_button_id { temp_changes.push((old, false)); }
+                    if let Some(id) = next { temp_changes.push((id, true)); }
+                    state.last_button_id = next;
+                }
+                state.last_update = Instant::now();
+                return temp_changes;
+            }
             if unlikely(current_data.len() <= SKIP_BYTES) {
                 return temp_changes;
             }
@@ -1823,15 +1838,19 @@ impl RawInputHandler {
         device_info: &CachedDeviceInfo,
         stable_device_id: u64,
         data: &[u8],
+        pad: Option<Pad>,
     ) {
         use windows::Win32::Devices::HumanInterfaceDevice as hid;
 
         /* 首次见到该设备: 取 preparsed 数据并缓存 + 轴规格 */
         if self.semantic_states.read_sync(&handle_key, |_, _| ()).is_none() {
-            let Some(mut blob) = read_preparsed_blob(device_handle) else {
-                return;
+            let (blob, axis_specs) = if pad.is_some() {
+                (Vec::new(), Vec::new())
+            } else {
+                let Some(mut blob) = read_preparsed_blob(device_handle) else { return };
+                let specs = axis_specs_from_preparsed(&mut blob);
+                (blob, specs)
             };
-            let axis_specs = axis_specs_from_preparsed(&mut blob);
             let _ = self.semantic_states.insert_sync(
                 handle_key,
                 SemanticDeviceState {
@@ -1862,7 +1881,11 @@ impl RawInputHandler {
         };
         let _ = self.semantic_states.update_sync(&handle_key, |_, st| {
             let mut button_mask: u32 = 0;
-            let now: SmallVec<[u16; 16]> = unsafe {
+            let now: SmallVec<[u16; 16]> = if let Some(p) = pad {
+                (1..=20u16).filter(|u| p.buttons & (1 << (*u - 1)) != 0).collect()
+            } else if st.preparsed.is_empty() {
+                return;
+            } else { unsafe {
                 let pp = hid::PHIDP_PREPARSED_DATA(st.preparsed.as_mut_ptr() as isize);
                 let mut list = [0u16; 32];
                 let mut len = list.len() as u32;
@@ -1887,7 +1910,7 @@ impl RawInputHandler {
                         .copied()
                         .collect()
                 }
-            };
+            }};
             for &u in &now {
                 if (u as u32) < 32 {
                     button_mask |= 1u32 << u;
@@ -1905,8 +1928,13 @@ impl RawInputHandler {
             live.buttons = button_mask;
 
             /* 十字键 (Hat switch): 绝对方向值 1..8 (顺时针自"上"), 0/失败 = 中 */
-            let specs = st.axis_specs.clone();
-            unsafe {
+            let (lt_now, rt_now) = if let Some(p) = pad {
+                live.dpad = p.dpad;
+                live.ls = p.ls;
+                live.rs = p.rs;
+                (p.lt, p.rt)
+            } else { unsafe {
+                let specs = &st.axis_specs;
                 let pp = hid::PHIDP_PREPARSED_DATA(st.preparsed.as_mut_ptr() as isize);
                 let mut hat_v: u32 = 0;
                 let hat_ok = hid::HidP_GetUsageValue(
@@ -1940,7 +1968,7 @@ impl RawInputHandler {
                 let mut rs_bits = 0u8;
                 let mut ls_size = 16u8;
                 let mut rs_size = 16u8;
-                for (usage, size) in &specs {
+                for (usage, size) in specs {
                     match *usage {
                         crate::hid_layout::USAGE_X => ls_size = *size,
                         crate::hid_layout::USAGE_RX => rs_size = *size,
@@ -1998,28 +2026,29 @@ impl RawInputHandler {
                         b,
                     )
                 });
-                if lt_now != st.prev_triggers.0 {
-                    changes.push((
-                        crate::hid_layout::semantic_axis_position(
-                            crate::hid_layout::USAGE_Z,
-                            2,
-                        ),
-                        lt_now,
-                    ));
-                }
-                if rt_now != st.prev_triggers.1 {
-                    changes.push((
-                        crate::hid_layout::semantic_axis_position(
-                            crate::hid_layout::USAGE_RZ,
-                            2,
-                        ),
-                        rt_now,
-                    ));
-                }
-                st.prev_triggers = (lt_now, rt_now);
-                live.lt = lt_now;
-                live.rt = rt_now;
+                (lt_now, rt_now)
+            }};
+            if lt_now != st.prev_triggers.0 {
+                changes.push((
+                    crate::hid_layout::semantic_axis_position(
+                        crate::hid_layout::USAGE_Z,
+                        2,
+                    ),
+                    lt_now,
+                ));
             }
+            if rt_now != st.prev_triggers.1 {
+                changes.push((
+                    crate::hid_layout::semantic_axis_position(
+                        crate::hid_layout::USAGE_RZ,
+                        2,
+                    ),
+                    rt_now,
+                ));
+            }
+            st.prev_triggers = (lt_now, rt_now);
+            live.lt = lt_now;
+            live.rt = rt_now;
 
             /* ★v21.7b 方向键 → 语义轴事件 (与按钮同通道; 简单方向映射即可用) */
             let now_dirs = (dpad_bits_from_hat(live.dpad), live.ls, live.rs);
@@ -2866,6 +2895,23 @@ mod tests {
 
         let sustained = state.get_most_sustained_frame(time).unwrap();
         assert_eq!(&sustained[5], &0x08); // Right-Up is selected
+    }
+
+    #[test]
+    fn native_capture_hash_ignores_motion_counters_and_keeps_saved_sony_button_positions() {
+        let mut idle = [0u8; 64];
+        idle[..9].copy_from_slice(&[1, 128, 128, 128, 128, 0, 0, 23, 8]);
+        let mut press = idle;
+        press[8] |= 0x20;
+        let old = RawInputHandler::hash_changed_bit_pattern(&press, &idle, 11);
+        press[7] = 24;
+        press[12..].fill(67);
+        let keys = pad_input::decode(0x054c, 0x0ce6, &press).unwrap().keys(&idle);
+        assert_eq!(old, RawInputHandler::hash_changed_bit_pattern(&keys, &pad_input::IDLE, 11));
+        let mut state = DeviceCaptureState::with_frame(&keys, 1);
+        state.add_frame(&keys, 15);
+        assert_eq!(DeviceCaptureState::count_changed_bits(&keys, &pad_input::IDLE), 1);
+        assert!(!DeviceCaptureState::is_equal_fast(&keys, &pad_input::IDLE));
     }
 
     #[test]

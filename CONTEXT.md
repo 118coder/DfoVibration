@@ -144,3 +144,7 @@ crate::gui / gui 依赖允许清单 / config 叶子化 / serde 契约快照）�
 GUI 参数与引擎的耦合面 = 60 槽原子参数 + 具名原子量；这正是 params.rs 单一事实源存在的理由。
 音频与游戏事件的最终发送共用 `AudioHapState.output_arbiter`：短锁内更新贡献、检查代次、合流并写出；D 每个完整窗口强制提交（含重复值），最新电平原子量用于显示，不再承载窗口队列。
 完整与 Lite 的原生手柄旁路共享 `native_haptics` 逻辑：独立 writer 按开关代次隔离旧帧，禁用时由 writer 停震并释放；不改变 XInput 主路径。
+
+- `pad_identity/input.rs`：DualSense 01 / 31、Switch Pro 3F / 30 / 31 的按键、扳机和方向翻译（仅数据）。激活、录键和正常处理共用；其他设备保留通用解析。`rawinput.rs` 按每条 HID 报告分别处理。
+- `native_haptics/{report,steam,switch}.rs`：分别负责报文字节、Valve 接口及无线槽位、NS 握手和应答。`mod.rs` 只保留最新帧并按型号续震；`vibration/core.rs` 把异步接收也计入停震决策。`OutputSink::finish` 仅永久停止时在仲裁锁外调用。`backend.quit()` 在强制退出前请求收尾。
+- 握把、独立扳机震动、扳机阻力是三件事。`vibration/trigger_rumble.rs` 只按本机型能力选择 Windows 四马达通道，不能凭另一台设备的品牌标记放行。没有引入 PS5 自适应扳机或打开力反馈功能。

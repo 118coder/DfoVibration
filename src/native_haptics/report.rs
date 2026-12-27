@@ -1,7 +1,7 @@
 //! ★R2.22 原生手柄震动报告构造 —— **纯逻辑**, 不碰 HID/系统, 便于离线单测。
 //!
 //! 算法层输出的是"Xbox 左右马达强度" (u16 0..=65535)。本模块只负责把它转译成
-//! 两种手柄的原生 HID 输出报告字节, **不改任何震动算法**。
+//! 各手柄的原生 HID 输出报告字节, **不改任何震动算法**。
 //!
 //! 参考 (均已实际访问):
 //! - DualSense: LionSpacer/horizon `crates/horizon-dualsense/src/lib.rs` (MIT),
@@ -55,6 +55,12 @@ pub fn ds_vibration(product: u16, update_version: Option<u16>) -> Vibration {
     } else {
         Vibration::Legacy
     }
+}
+
+/// 0x20 的 update version 在报告起点 +44，不能把硬件版本当成固件版本。
+pub(super) fn ds_update_version(feature: &[u8]) -> Option<u16> {
+    (feature.first() == Some(&0x20) && feature.len() >= 46)
+        .then(|| u16::from_le_bytes([feature[44], feature[45]]))
 }
 
 /// 构造 DualSense 47 字节共用块。只设置震动相关字段, 其余保持 0 (不动灯条/扳机)。
@@ -143,28 +149,34 @@ fn ns_side(strength: u8) -> [u8; 4] {
         return NS_NEUTRAL;
     }
     let mut d = NS_NEUTRAL;
-    // 0x40 + 0..0x32, 0x32 = 50 档, 0x72 是官方安全上限
+    // 0x40 + 0..0x32, 0x32 = 50 档, 0x72 为本实现的保守上限
     d[3] = 0x40 + ((strength as u32 * 0x32 / 255).min(0x32)) as u8;
     d
 }
 
-/// NS Pro OUTPUT 0x10 (rumble only), 48 字节 (0x40):
-/// [0]=0x10 [1]=包序号 [2]=定时字节 [3..7]=左 4 字节 [7..11]=右 4 字节, 其余 0。
-/// 左路接 Xbox 左马达 (低频强), 右路接 Xbox 右马达 (高频弱)。
-pub fn ns_rumble(left: u8, right: u8, seq: u8, timing: u8) -> [u8; 48] {
-    let mut r = [0u8; 48];
+/// NS Pro: HID 报告头后直接接左右两组数据，序号仅低 4 位。
+/// Windows hidapi 根据描述符补到对应传输的 OutputReportByteLength。
+pub fn ns_rumble(left: u8, right: u8, seq: u8) -> [u8; 49] {
+    let mut r = [0; 49];
     r[0] = 0x10;
-    r[1] = seq;
-    r[2] = timing;
-    r[3..7].copy_from_slice(&ns_side(left));
-    r[7..11].copy_from_slice(&ns_side(right));
+    r[1] = seq & 15;
+    r[2..6].copy_from_slice(&ns_side(left));
+    r[6..10].copy_from_slice(&ns_side(right));
+    r
+}
+
+/// 0x01 子命令与纯震动共享序号和两个中性块；不改输入模式、IMU 或灯。
+pub(super) fn ns_enable(seq: u8) -> [u8; 49] {
+    let mut r = ns_rumble(0, 0, seq);
+    r[0] = 0x01;
+    r[10..12].copy_from_slice(&[0x48, 1]);
     r
 }
 
 /* ═══════════════ Steam (Valve) ═══════════════
  * 来源: Linux 内核 drivers/hid/hid-steam.c (GPL) 的 steam_haptic_rumble(),
  *       字节布局已实际访问核对。本报告构造为纯数据, 不含 GPL 代码。
- * - 2015 Steam Controller / Steam Deck: feature report 0xEB (report_id=0)
+ * - 初代触控板: feature 0x8F；Deck: feature 0xEB (report_id=0)
  * - Steam Controller 2 / Ibex:          output report 0x80
  * 注意: Windows 上 Steam 客户端会独占 HID 接口, 打不开就静默降级, 不影响主路径。
  */
@@ -185,7 +197,29 @@ fn steam_magnitude(v: u16) -> u16 {
     v
 }
 
-/// Legacy (2015 / Deck) feature report, 12 字节 (hidapi send_feature_report 格式):
+/// 初代 Steam Controller 是触控板脉冲，非 Deck 双马达。0x8F 的左侧编号为 1。
+/// 每次最多 8 × 4ms，零值不触发；蓝牙使用单片首尾标志、去掉 USB 报告号。
+pub(super) fn steam_pulse(left: bool, level: u16, bluetooth: bool) -> Option<[u8; 20]> {
+    if level == 0 {
+        return None;
+    }
+    let on = 1 + (level as u32 * 499 / 65535) as u16;
+    let mut buf = [0; 20];
+    let pos = if bluetooth {
+        buf[..2].copy_from_slice(&[3, 0xc0]);
+        2
+    } else {
+        1
+    };
+    let cmd = &mut buf[pos..];
+    cmd[..3].copy_from_slice(&[0x8f, 8, left as u8]);
+    cmd[3..5].copy_from_slice(&on.to_le_bytes());
+    cmd[5..7].copy_from_slice(&(4000 - on).to_le_bytes());
+    cmd[7] = 8;
+    Some(buf)
+}
+
+/// Steam Deck feature report, 12 字节 (hidapi send_feature_report 格式):
 /// [0]=0x00(report id) [1]=0xEB [2]=0x09(len) [3]=0x00 [4..6]=intensity
 /// [6..8]=left [8..10]=right [10]=left_gain(2) [11]=right_gain(0)
 /// 内核驱动实际传入 intensity=0, gain L=2/R=0, left=strong, right=weak。
@@ -276,11 +310,17 @@ mod tests {
         assert_eq!(r[2], 0x10);
         let crc = u32::from_le_bytes(r[74..78].try_into().unwrap());
         // zlib.crc32([0xA2] + r[..74])
-        assert_eq!(crc, bt_crc(&r[..74]));
+        assert_eq!(crc, 0xa1cf_f317); // 独立用 Python zlib 计算，非同源自校验
     }
 
     #[test]
     fn ds_vibration_firmware_gate() {
+        let mut info = [0; 64];
+        info[44..46].copy_from_slice(&[0x24, 2]);
+        assert_eq!(ds_update_version(&info), None);
+        info[0] = 0x20;
+        assert_eq!(ds_update_version(&info[..45]), None);
+        assert_eq!(ds_update_version(&info), Some(0x0224));
         assert_eq!(ds_vibration(DUALSENSE, None), Vibration::Legacy);
         assert_eq!(ds_vibration(DUALSENSE, Some(0x0223)), Vibration::Legacy);
         assert_eq!(ds_vibration(DUALSENSE, Some(0x0224)), Vibration::V2);
@@ -289,14 +329,15 @@ mod tests {
 
     #[test]
     fn ns_neutral_and_rumble_amplitude() {
-        let neutral = ns_rumble(0, 0, 0, 0);
-        assert_eq!(neutral[0], 0x10);
-        assert_eq!(&neutral[3..11], &[0, 1, 0x40, 0x40, 0, 1, 0x40, 0x40]);
-        let loud = ns_rumble(255, 0, 1, 7);
-        assert_eq!(loud[1], 1);
-        assert_eq!(loud[2], 7);
-        assert_eq!(loud[3 + 3], 0x40 + 0x32, "左路满强度到安全上限 0x72");
-        assert_eq!(&loud[7..11], &NS_NEUTRAL, "右路强度 0 保持中性");
+        // 固定协议样本，不以编码器自己的常量为预期值。
+        assert_eq!(&ns_rumble(0, 0, 0)[..10], &[16, 0, 0, 1, 64, 64, 0, 1, 64, 64]);
+        assert_eq!(&ns_rumble(255, 0, 17)[..10], &[16, 1, 0, 1, 64, 114, 0, 1, 64, 64]);
+        assert_eq!(&ns_rumble(0, 255, 15)[..10], &[16, 15, 0, 1, 64, 64, 0, 1, 64, 114]);
+        assert_eq!(&ns_enable(16)[..12], &[1, 0, 0, 1, 64, 64, 0, 1, 64, 64, 0x48, 1]);
+        for n in 0..=255 {
+            let p = ns_rumble(n, 255 - n, n);
+            assert!(p[5] <= 0x72 && p[9] <= 0x72 && p[10..].iter().all(|v| *v == 0));
+        }
     }
 
     #[test]
@@ -311,9 +352,19 @@ mod tests {
         assert!(!is_steam(SONY, DUALSENSE), "PS5 不算 Steam");
         assert!(!is_steam(0x045e, 0x02ea), "Xbox 不算 Steam");
         assert_eq!(steam_style(STEAM_DECK), SteamStyle::Legacy);
-        assert_eq!(steam_style(STEAM_CONTROLLER), SteamStyle::Legacy);
+        assert_eq!(steam_style(STEAM_CONTROLLER), SteamStyle::Pulse);
+        assert_eq!(steam_style(STEAM_CONTROLLER_WIRELESS), SteamStyle::Pulse);
         assert_eq!(steam_style(STEAM_CONTROLLER_IBEX), SteamStyle::Ibex);
         assert_eq!(steam_style(STEAM_CONTROLLER_IBEX_BLE), SteamStyle::Ibex);
+    }
+
+    #[test]
+    fn steam_controller_pulses_are_finite_and_use_the_correct_side_and_transport() {
+        assert!(steam_pulse(true, 0, false).is_none());
+        let left = steam_pulse(true, u16::MAX, false).unwrap();
+        let right = steam_pulse(false, u16::MAX, true).unwrap();
+        assert_eq!(&left[..11], &[0, 0x8f, 8, 1, 244, 1, 172, 13, 8, 0, 0]);
+        assert_eq!(&right[..12], &[3, 0xc0, 0x8f, 8, 0, 244, 1, 172, 13, 8, 0, 0]);
     }
 
     #[test]

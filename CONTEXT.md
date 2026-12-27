@@ -143,3 +143,4 @@ crate::gui / gui 依赖允许清单 / config 叶子化 / serde 契约快照）�
 简版(Lite)只起：主线程(GUI) · audio_haptics_thread · vibration_thread · lite-tray（**没有** keyboard_hook / mouse_hook / worker / auto_inject；这是「零全局按键拦截」契约的来源）。
 GUI 参数与引擎的耦合面 = 60 槽原子参数 + 具名原子量；这正是 params.rs 单一事实源存在的理由。
 音频与游戏事件的最终发送共用 `AudioHapState.output_arbiter`：短锁内更新贡献、检查代次、合流并写出；D 每个完整窗口强制提交（含重复值），最新电平原子量用于显示，不再承载窗口队列。
+完整与 Lite 的原生手柄旁路共享 `native_haptics` 逻辑：独立 writer 按开关代次隔离旧帧，禁用时由 writer 停震并释放；不改变 XInput 主路径。

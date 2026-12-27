@@ -3,6 +3,7 @@
 ## 2026-12-27：#52 Steam Deck（未发布）
 
 1. Windows 仅筛选 28DE:1205 的震动接口，避免打开同一台 Deck 的键鼠。原 0xEB 命令格式不变，hidapi 2.6.7 windows-native 会按 FeatureReportByteLength 补零。切勿给全部 Valve 设备硬编码长度或接口。回归入口：`cargo test --lib native_haptics`；待 Windows 构建与真机验收。
+2. `native_haptics`：开关及代次共用一个原子量。每次接收或 50 ms 空闲唤醒先检查，禁用时清空设备并尽力归零，旧帧在枚举前及发送前拦截。HID 系统调用可能阻塞，50 ms 是空闲轮询周期而非硬时限。需测快速关开、拔插及无新帧停震。
 
 ## 2026-12-07：R2.20 正式发版
 

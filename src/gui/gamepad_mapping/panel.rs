@@ -228,7 +228,7 @@ impl SorahkGui {
         let uncalibrated = !mapped;
 
         th.panel(ui, None, |ui| {
-            step_header(ui, th, 1, &layout::label(self.gamepad_layout, slot));
+            step_header(ui, th, 1, layout::label(self.gamepad_layout, slot));
             ui.add_space(4.0);
             let (r, g, b) = slot.kind.base_rgb();
             th.badge(
@@ -241,13 +241,13 @@ impl SorahkGui {
 
             /* 一句话结论 (新手最先看这行) */
             let summary = if targets.is_empty() {
-                egui::RichText::new(format!("{} 键  →  还没设键盘键", layout::label(self.gamepad_layout, slot)))
+                egui::RichText::new(format!("{}  →  还没设键盘键", layout::label(self.gamepad_layout, slot)))
                     .size(15.0)
                     .strong()
                     .color(th.warn)
             } else {
                 egui::RichText::new(format!(
-                    "{} 键  →  键盘 {}",
+                    "{}  →  键盘 {}",
                     layout::label(self.gamepad_layout, slot),
                     targets.join(" + ")
                 ))
@@ -749,7 +749,7 @@ impl SorahkGui {
                     .update_config(crate::ui_api::Commit::Reload, |c| {
                         set_slot_trigger(c, slot, value.clone());
                     });
-                self.set_gamepad_toast(format!("已校对: {} 键", layout::label(self.gamepad_layout, slot)));
+                self.set_gamepad_toast(format!("已校对: {}", layout::label(self.gamepad_layout, slot)));
             }
             GpCaptureKind::Target => {
                 let mapped = self

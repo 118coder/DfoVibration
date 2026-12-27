@@ -44,7 +44,7 @@ impl Contribution {
 
 /// 低层实际写出接口（生产 = XInput 第一可用槽；测试 = 记录式）。
 ///
-/// 返回值 = 是否真正写进设备（无手柄 / 被低层去重跳过 = false）。
+/// 返回值 = 同步写入成功或异步 writer 接收。不能以此推断物理设备的实际反馈。
 pub trait OutputSink: Send + Sync {
     /// `force=true` 必须绕过所有去重真正写一次（D 每块、含重复值，包括零块）。
     fn write(&self, frame: Contribution, force: bool) -> bool;
@@ -55,6 +55,9 @@ pub trait OutputSink: Send + Sync {
     fn release(&self) -> bool {
         self.write(Contribution::ZERO, true)
     }
+
+    /// 永久停止时在仲裁锁外完成异步清理。
+    fn finish(&self) {}
 }
 
 /// 提交来源。

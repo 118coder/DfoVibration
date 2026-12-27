@@ -5,7 +5,7 @@ use windows::Gaming::Input::{Gamepad, GamepadVibration, RawGameController};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
 use super::direct_xbox::DirectXbox;
-use super::core::{invalidate_xinput_write_cache, send_vibration, send_vibration_force_zero};
+use super::core::{invalidate_xinput_write_cache, send_vibration_force_zero, send_xinput};
 use super::force_trigger::{FORCE_FEEDBACK_ENABLED, force_levels};
 use crate::config::{ForceFeedbackTriggerConfig, TriggerCurve, TriggerMotorConfig, TriggerRumbleMode};
 use crate::state::AppState;
@@ -174,8 +174,8 @@ impl TriggerOutput {
         };
         state.trigger_rumble_connection.store(connection as u8, Relaxed);
         if connection == TriggerConnection::None {
-            // 主线 send_vibration 为三参数 (第三位 force), 扳机不可用时走标准 XInput 双马达。
-            let _ = send_vibration(left, right, false);
+            // 只补 XInput。原生输出已在仲裁器投递，不能用上一轮的显示值覆盖新音频/停震。
+            let _ = send_xinput(left, right);
         }
     }
 

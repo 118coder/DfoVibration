@@ -141,6 +141,8 @@ impl BackendService {
     pub fn quit(&self) {
         self.flush_all();
         self.app.exit();
+        // 两版 GUI 均可能紧接着 process::exit；不能只通知后台线程后立即终止。
+        self.app.audio_hap.stop_output();
     }
 
     /// 无落盘运行态重载 (设置弹窗 Save 路径: 配置已用 SaveConfigOnly 落盘

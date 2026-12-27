@@ -432,13 +432,18 @@ pub(super) fn xinput_external_generation() -> u64 {
 ///
 /// **写入去重已统一上移到 `output::OutputState`**：本函数只负责“真的写”。
 /// 仲裁层决定是否调用；`force` 仅保留给低层语义/测试，不再做第二层缓存。
-/// 返回是否真正调用 `XInputSetState` 成功。锁内不打印日志。
+/// 任一路接收都要记账，否则未接 Xbox 时下一帧归零会在仲裁层被吞。
 pub(super) fn send_vibration(left: u16, right: u16, _force: bool) -> bool {
-    /* ★R2.22: 同一帧投给原生手柄 writer (PS5/NS), 与 XInput 并行、互不影响。
-     * 通道非阻塞, writer 线程自己处理设备枚举/失败降级。 */
-    if let Some(native) = native_haptics() {
-        native.write(left, right);
-    }
+    let native = if (left, right) == (0, 0) {
+        NATIVE_HAPTICS.get().and_then(Option::as_ref)
+    } else {
+        native_haptics()
+    };
+    let queued = native.is_some_and(|pad| pad.write(left, right));
+    send_xinput(left, right) || queued // 必须执行 XInput，不能被已投递的原生帧短路
+}
+
+pub(super) fn send_xinput(left: u16, right: u16) -> bool {
     for slot in 0..4u32 {
         let mut st = XINPUT_STATE::default();
         if unsafe { crate::xinput::xinput_get_state(slot, &mut st) } == 0 {
@@ -471,7 +476,15 @@ impl OutputSink for XInputSink {
     }
 
     fn release(&self) -> bool {
-        send_vibration_force_zero()
+        let native = NATIVE_HAPTICS.get().and_then(Option::as_ref);
+        let queued = native.is_some_and(|pad| pad.write(0, 0));
+        send_vibration_force_zero() || queued
+    }
+
+    fn finish(&self) {
+        if let Some(pad) = NATIVE_HAPTICS.get().and_then(Option::as_ref) {
+            pad.shutdown();
+        }
     }
 }
 
@@ -536,6 +549,8 @@ impl OutputArbiter {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.sync_external_write(&mut state);
         state.stop_and_flush(now, &*self.sink);
+        drop(state); // 在锁外等原生 writer 归零，RecordingSink 不接触真实设备
+        self.sink.finish();
     }
 
     /// 音频边界: 同锁推进 epoch、清 audio 并立即 dispatch 新 max；不碰 game/stopped。

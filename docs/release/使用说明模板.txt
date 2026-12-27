@@ -1,19 +1,27 @@
-DfoVibration {{VER}}
+DfoVibration {{VER}}（完整版）
 
-来源：GitHub main 提交 {{SHA}}
-云端 Windows/MSVC 构建：{{RUN}}
+来源：GitHub 主库提交 {{SHA}}
+Windows x64 / MSVC 构建：{{RUN}}
 EXE：{{BYTES}} 字节，SHA256 {{SHA256}}
-原生 opt-level=z，保留 fat LTO / 1 CGU / strip / unwind / FFT SIMD、完整功能和字体。
 
-变更内容：见仓库 CHANGELOG.md 顶部 {{VER}} 一节，以及 GitHub Release 说明。
+解压后运行 DfoVibration-Sorahk_{{VER}}.exe。升级用户请先看下方「升级与备份」。
+完整版支持音频震动、扳机震动、DFO 智能震动、连发与按键映射。
+不想手动调很多参数的 DFO 玩家，可以在新手引导中选择「DFO智能震动」。
 
-使用
-====
-请先自行从托盘退出旧实例，再从本目录启动 DfoVibration-Sorahk_{{VER}}.exe，并在关于/更新页确认 {{VER}}。
-现有 Config.toml / Vibration*.toml / JobVibration.toml 格式兼容。
-需要沿用配置时，请在旧实例退出后自行备份并复制所需配置到新目录；不要覆盖运行中的 EXE。
+三步开启音频震动
+================
+1. 在「白名单」里添加你要玩的游戏程序。
+2. 在「音频震动」里选择 B 或 C 模式。
+3. 开启音频震动，切回游戏。初次使用建议先用 USB 连接，从较低强度开始试。
 
-验收边界
-========
-云端测试与构建已全绿；实机表现（内存 / CPU / 手柄震动）以你本机为准，
-不同机器（字体安装情况、显示器数量、是否开了游戏）差异较大。
+原生蓝牙震动默认关闭。独立扳机震动需要对应硬件；Xbox 360 使用握把震动。
+实际效果因手柄型号、固件和连接方式而异。
+
+升级与备份
+==========
+先从托盘退出旧版，备份原目录。不要同时运行两个版本，也不要覆盖运行中的程序。
+如要在新目录沿用设置，请在第一次运行前复制已有的 DfoVibration.pack。
+如果还没有 pack，复制旧目录中已有的 Config.toml、Vibration.toml、
+Vibration-ACT.toml、JobVibration.toml。首次启动会尝试合并为 DfoVibration.pack，
+成功后将旧配置移入 legacy_backup。已有 pack 时不会再次自动导入旧配置。
+升级后在「关于」确认 {{VER}}。如果个别旧按键失效，只需重新校对受影响的按键。

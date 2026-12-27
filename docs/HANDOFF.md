@@ -1,6 +1,12 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
-## 2026-12-28：原生手柄与扳机路由修复（未发布）
+## 2026-12-28：R2.22 发版交接
+
+- R2.21 后的 #50、#51、#53、#54 一起发版。基线 `98b4ce1`；运行代码仅改 `src/update/mod.rs` 的 `APP_VERSION`，未改依赖或编译参数。说明见 `docs/release/notes/R2.22.md`。
+- 两版随包说明已按单文件配置更新。新目录要在首次启动前复制 pack 或旧配置。已有 pack 时不自动导入旧 TOML；回退先备份 pack，再在独立旧目录使用原有配置。
+- 走 `build-windows`：分支试打包、PR 校验、合并后在同一棵代码树上建 R2.22 标签。以 Release 附件 `SHA256SUMS.txt` 和各包 `build-info.txt` 核对最终产物。软件测试不能代替真机验收。
+
+## 2026-12-28：原生手柄与扳机路由修复（R2.22）
 
 - 基线 main `a276a19`，保留 #53 与 R2.21 版本号。无新依赖，无配置迁移，不修改音频算法、打包、发布或工作流。完整版和 Lite 共用输出，RawInput / 校准仅完整版。当前仍选一台原生 HID，优先 USB；蓝牙 `native_haptics.bluetooth` 默认关。被 Steam Input 等软件占用时不抢设备，不切换 Valve 键鼠模式。
 - PS5 `054C:0CE6/0DF2`：feature 20 的 44..46 小端固件，按 SDL 0224 门槛，读取失败回兼容模式，Edge 恒 V2；蓝牙 31 保留 A2 前缀校验。NS Pro **仅** `057E:2009`：USB 默认波特率握手、保持 USB、两种传输均用 48 01 并检查应答；10 的两侧数据从偏移 2、6 开始。未改灯、IMU 或请求切换输入模式，不涵盖 Joy-Con 或 Switch 2。
@@ -9,7 +15,7 @@
 - 验证：`cargo test --profile iter --lib native_haptics`、`cargo test --profile iter --lib pad_identity`、`cargo test --profile iter --test native_haptics_transport_tests`，再跑 CI 全量门禁与高压测试。传输测试为内存 HID。真机仍需分别在无 Xbox、混接 Xbox 下冷启动，B/C 模式验证单左、单右、持续、静音、切窗、禁用、退出、重连；再测 USB/蓝牙开关与 Steam Input 开关，确认十字八向、右摇杆和扳机互不串键。
 - 依据：核对 [Linux HID 驱动](https://github.com/torvalds/linux/tree/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/hid)、[SDL HIDAPI](https://github.com/libsdl-org/SDL/tree/2393dcee672cf28def3c79a86e5c68bd99a0a67a/src/joystick/hidapi)、[Switch 报告说明](https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering/tree/b354f21ae81f7b0d1d060b2b61e66ad0d9bc1756)、[DualSense 样本](https://github.com/nondebug/dualsense/tree/02338358b6b4be2d64dbf661ae2a47842156cfcf) 和 [Valve Steam Input](https://partner.steamgames.com/doc/api/ISteamInput)。依据字段独立实现，未引入这些项目的驱动代码。
 
-## 2026-12-27：#52 Steam Deck（未发布）
+## 2026-12-27：#52 Steam Deck（R2.22）
 
 1. Windows 仅筛选 28DE:1205 的震动接口，避免打开同一台 Deck 的键鼠。原 0xEB 命令格式不变，hidapi 2.6.7 windows-native 会按 FeatureReportByteLength 补零。切勿给全部 Valve 设备硬编码长度或接口。回归入口：`cargo test --lib native_haptics`；待 Windows 构建与真机验收。
 2. `native_haptics`：开关及代次共用一个原子量。每次接收或 50 ms 空闲唤醒先检查，禁用时清空设备并尽力归零，旧帧在枚举前及发送前拦截。HID 系统调用可能阻塞，50 ms 是空闲轮询周期而非硬时限。需测快速关开、拔插及无新帧停震。

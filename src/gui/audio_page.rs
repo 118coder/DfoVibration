@@ -73,7 +73,11 @@ impl SorahkGui {
         mode: u8,
         compact: bool,
     ) -> bool {
-        let width = ui.available_width().min(if compact { 300.0 } else { 510.0 });
+        let width = if compact {
+            ui.available_width().min(320.0)
+        } else {
+            ui.available_width()
+        };
         let xbox = if width < 440.0 { "D Xbox" } else { "D XBOX 音频" };
         let modes = [AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D, AUDIO_ALGO_E];
         let selected = modes.iter().position(|&id| id == mode).unwrap_or_default();
@@ -124,7 +128,19 @@ impl SorahkGui {
                 _ => "原手感：声音怎么响，手柄就怎么震。想调整体力度，到「手感调节」里拖滑条。",
             }));
             if mode == AUDIO_ALGO_E && audio.whitelist_enabled {
-                ui.label(th.hint_text("如果白名单里已有其他程序，请把播放器或浏览器也加进去。"));
+                ui.add_space(SP_XS);
+                egui::Frame::NONE
+                    .fill(th.card_alt)
+                    .stroke(egui::Stroke::new(1.0, th.stroke))
+                    .corner_radius(egui::CornerRadius::same(crate::gui::theme::RADIUS_CTRL))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(ic::INFO).size(13.0).color(th.accent_text));
+                            ui.label(th.hint_text("如果白名单里已有其他程序，请把播放器或浏览器也加进去。"));
+                        });
+                    });
             }
             if matches!(mode, AUDIO_ALGO_B | AUDIO_ALGO_C) {
                 ui.label(th.hint_text(
@@ -393,38 +409,40 @@ impl SorahkGui {
         // ⑤ 实时监测
         self.audio_monitor_card(ui, &th, &tele, enabled, &audio);
 
-        ui.add_space(SP_M);
-        egui::CollapsingHeader::new(
-            egui::RichText::new(if audio.resolved_mode() == AUDIO_ALGO_E {
-                "更多设置　（左右力度 · 预设管理 · 备份分享）"
-            } else {
-                "更多设置　（模式参数 · 手感调节 · 白名单细节 · 高级）"
-            })
-                .size(13.0)
-                .color(th.text_weak),
-        )
-        .id_salt("audio_more_settings")
-        .default_open(false)
-        .show(ui, |ui| {
-            ui.add_space(SP_S);
-            if audio.resolved_mode() != AUDIO_ALGO_E {
-                self.audio_mode_params_card(ui, &th, &audio, &tele);
-                ui.add_space(SP_M);
-            }
-            // 预设管理: 我的预设 / 备份分享, 并排两块
-            split_cols(ui, 2, SP_L, |ui, i| {
-                if i == 0 {
-                    self.audio_user_presets_card(ui, &th, &audio);
+        th.card(ui, None, |ui| {
+            egui::CollapsingHeader::new(
+                egui::RichText::new(if audio.resolved_mode() == AUDIO_ALGO_E {
+                    "更多设置　（左右力度 · 预设管理 · 备份分享）"
                 } else {
-                    self.audio_backup_card(ui, &th, &audio);
+                    "更多设置　（模式参数 · 手感调节 · 白名单细节 · 高级）"
+                })
+                    .size(13.0)
+                    .strong()
+                    .color(th.heading),
+            )
+            .id_salt("audio_more_settings")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(SP_S);
+                if audio.resolved_mode() != AUDIO_ALGO_E {
+                    self.audio_mode_params_card(ui, &th, &audio, &tele);
+                    ui.add_space(SP_M);
                 }
+                // 预设管理: 我的预设 / 备份分享, 并排两块
+                split_cols(ui, 2, SP_L, |ui, i| {
+                    if i == 0 {
+                        self.audio_user_presets_card(ui, &th, &audio);
+                    } else {
+                        self.audio_backup_card(ui, &th, &audio);
+                    }
+                });
+                ui.add_space(SP_M);
+                // 手感调节 → 屏蔽 → 高级 → 说明
+                self.audio_tuning_card(ui, &th, &audio);
+                self.audio_mask_card(ui, &th, &audio);
+                self.audio_advanced_card(ui, &th, &audio);
+                self.audio_notes_card(ui, &th, audio.resolved_mode());
             });
-            ui.add_space(SP_M);
-            // 手感调节 → 屏蔽 → 高级 → 说明
-            self.audio_tuning_card(ui, &th, &audio);
-            self.audio_mask_card(ui, &th, &audio);
-            self.audio_advanced_card(ui, &th, &audio);
-            self.audio_notes_card(ui, &th, audio.resolved_mode());
         });
 
         let _ = ctx; // 状态点呼吸动画已负责请求重绘
@@ -548,7 +566,11 @@ impl SorahkGui {
                 ui.add_space(SP_S);
 
                 ui.vertical(|ui| {
-                    ui.label(th.h2(if enabled { "音频震动已开启" } else { "音频震动已关闭" }));
+                    ui.horizontal(|ui| {
+                        ui.label(th.h2(if enabled { "音频震动已开启" } else { "音频震动已关闭" }));
+                        ui.add_space(SP_S);
+                        self.native_output_row(ui, th);
+                    });
                     ui.add_space(2.0);
                     ui.label(th.hint_text("独立开关：只影响音频震动，关掉它不会动到别的功能"));
                 });
@@ -565,9 +587,7 @@ impl SorahkGui {
             });
 
             self.pad_brand_line(ui, th);
-            ui.add_space(SP_XS);
-            self.native_output_row(ui, th);
-            ui.add_space(SP_M);
+            ui.add_space(SP_S);
             hairline(ui, th);
             ui.add_space(SP_S);
 
@@ -807,7 +827,22 @@ impl SorahkGui {
         audio: &crate::config::AudioHapticsConfig,
     ) {
         let mode = audio.resolved_mode();
-        th.card(ui, Some("实时监测"), |ui| {
+        let active_out = tele
+            .as_ref()
+            .is_some_and(|t| t.level_l > 0.01 || t.level_r > 0.01);
+        th.card_with_actions(
+            ui,
+            Some("实时监测"),
+            |ui| {
+                if enabled && tele.is_some() {
+                    if active_out {
+                        th.badge(ui, "输出中", th.good, th.good_soft);
+                    } else {
+                        th.badge(ui, "待机", th.hint, th.card_alt);
+                    }
+                }
+            },
+            |ui| {
             if !enabled {
                 // 空态做成一行, 不占版面 (原来整块空出 ~150px)
                 ui.horizontal(|ui| {
@@ -844,7 +879,7 @@ impl SorahkGui {
                 draw_spectrum(ui, th, t);
             }
             ui.add_space(SP_M);
-            split_cols(ui, 2, SP_L, |ui, i| {
+            split_cols(ui, 2, crate::gui::theme::SP_2XL, |ui, i| {
                 if i == 0 {
                     let label = if mode == AUDIO_ALGO_E { "左侧震动" } else { "左马达 低频" };
                     motor_bar(ui, th, label, t.level_l, th.motor_l);
@@ -870,7 +905,8 @@ impl SorahkGui {
 
             ui.add_space(SP_M);
             mode_banner(ui, th, t.mode);
-        });
+            },
+        );
     }
 
     /// ⑦ 手感调节: 三组滑条, 组内双列。
@@ -908,19 +944,29 @@ impl SorahkGui {
                     });
 
                     group_head(ui, th, "双马达输出倍率");
-                    split_cols(ui, 2, SP_L, |ui, i| {
+                    split_cols(ui, 2, crate::gui::theme::SP_2XL, |ui, i| {
                         if i == 0 {
-                            dirty |= audio_slider!(self, ui, th, audio, low_gain_pct, 0..=200u32, 5.0, "%",
-                                ic::WAVE_TRIANGLE, if cinema { "左侧强度" } else { "低频量感（左马达）" },
+                            let mut v = audio.low_gain_pct;
+                            if slider_row_tinted(
+                                ui, th, th.motor_l, if cinema { "左侧强度" } else { "低频量感（左马达）" },
                                 "调到 0 时左马达不震",
-                                "只改变左侧马达的力度，右侧不变。"
-                            );
+                                "只改变左侧马达的力度，右侧不变。",
+                                &mut v, 0..=200u32, 5.0, "%",
+                            ) {
+                                self.backend.update_audio_config(|a| a.low_gain_pct = v);
+                                dirty = true;
+                            }
                         } else {
-                            dirty |= audio_slider!(self, ui, th, audio, high_gain_pct, 0..=200u32, 5.0, "%",
-                                ic::WAVE_SINE, if cinema { "右侧强度" } else { "高频量感（右马达）" },
+                            let mut v = audio.high_gain_pct;
+                            if slider_row_tinted(
+                                ui, th, th.motor_r, if cinema { "右侧强度" } else { "高频量感（右马达）" },
                                 "调到 0 时右马达不震",
-                                "只改变右侧马达的力度，左侧不变。"
-                            );
+                                "只改变右侧马达的力度，左侧不变。",
+                                &mut v, 0..=200u32, 5.0, "%",
+                            ) {
+                                self.backend.update_audio_config(|a| a.high_gain_pct = v);
+                                dirty = true;
+                            }
                         }
                     });
                     return;
@@ -1067,66 +1113,73 @@ impl SorahkGui {
             ui,
             Some("听哪些声音"),
             |ui| {
-                /* ★R2.16c: 卡头不再放含义模糊的开关。
-                 * 旧版一个开关 + "听整个电脑/只听名单里的"两句话, 用户分不清
-                 * 开到底是听白名单还是听全部。改成正文里两个明确选项。 */
-                ui.label(th.hint_text(if on { "当前：只听白名单" } else { "当前：听整个电脑" }));
+                /* ★R2.16c: 卡头徽章与预设卡保持同一种风格 */
+                th.badge(
+                    ui,
+                    if on { "当前：只听白名单" } else { "当前：听整个电脑" },
+                    th.accent_text,
+                    th.accent_soft,
+                );
             },
             |ui| {
-                /* ★R2.16c 二选一: 明确写出两个选项本身, 而不是让用户猜开关的含义。
-                 * 默认（首次运行）= 只听白名单。名单为空时引擎自动不过滤, 不会静音。 */
+                /* ★R2.16c 二选一 + 统一左列标签对齐 */
                 ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(on, egui::RichText::new("只听白名单").size(13.0).strong())
-                        .on_hover_text("把游戏、播放器或浏览器加入白名单后，切到对应窗口生效。名单为空时听整个电脑。")
-                        .clicked()
-                        && !on
-                    {
-                        toggle = Some(true);
+                    ui.add_sized([64.0, 28.0], egui::Label::new(th.weak("监听范围")));
+                    if let Some(pick) = widgets::mode_segment(
+                        ui,
+                        th,
+                        if on { 0 } else { 1 },
+                        &["只听白名单", "听整个电脑"],
+                        &[
+                            "把游戏、播放器或浏览器加入白名单后，切到对应窗口生效。名单为空时听整个电脑。",
+                            "任何程序在放声音都读：游戏 + 音乐 + 视频 + 语音通话。适合只有一个游戏、懒得填名单的情况。",
+                        ],
+                        "audio_wl_scope_seg",
+                        228.0,
+                    ) {
+                        let next = pick == 0;
+                        if next != on {
+                            toggle = Some(next);
+                        }
                     }
                     ui.add_space(SP_S);
-                    if ui
-                        .selectable_label(!on, egui::RichText::new("听整个电脑").size(13.0).strong())
-                        .on_hover_text("任何程序在放声音都读：游戏 + 音乐 + 视频 + 语音通话。适合只有一个游戏、懒得填名单的情况。")
-                        .clicked()
-                        && on
-                    {
-                        toggle = Some(false);
-                    }
+                    ui.label(th.hint_text(if on {
+                        "名单为空时听整个电脑"
+                    } else {
+                        "当前听整个电脑（含音乐/视频/语音）"
+                    }));
                 });
-                ui.add_space(SP_S);
-                ui.label(th.hint_text(if on {
-                    "只听白名单中的程序。名单为空时听整个电脑。"
-                } else {
-                    "现在听整个电脑的声音，包括音乐、视频和语音。想限制范围，点上面的「只听白名单」。"
-                }));
 
                 // ★R2.16b: 选了"听整个电脑"时细节全部收起
                 if on {
                     // 条目来源: 默认复用连发白名单 (玩家只维护一份)
                     let src_macro = !audio.whitelist_source.eq_ignore_ascii_case("custom");
-                    ui.add_space(SP_M);
+                    ui.add_space(SP_S);
                     ui.horizontal(|ui| {
-                        ui.label(th.hint_text("名单用"));
-                        if ui
-                            .selectable_label(src_macro, egui::RichText::new("连发白名单那份").size(12.5))
-                            .on_hover_text("与「连发映射」页的白名单共用同一份列表（只读，不会改它）。推荐。")
-                            .clicked()
-                            && !src_macro
-                        {
-                            self.backend
-                                .update_audio_config(|a| a.whitelist_source = "macro".to_string());
-                            dirty = true;
-                        }
-                        if ui
-                            .selectable_label(!src_macro, egui::RichText::new("单独填一份").size(12.5))
-                            .on_hover_text("音频震动单独一份名单，和连发白名单互不影响。")
-                            .clicked()
-                            && src_macro
-                        {
-                            self.backend
-                                .update_audio_config(|a| a.whitelist_source = "custom".to_string());
-                            dirty = true;
+                        ui.add_sized([64.0, 28.0], egui::Label::new(th.weak("名单来源")));
+                        if let Some(pick) = widgets::mode_segment(
+                            ui,
+                            th,
+                            if src_macro { 0 } else { 1 },
+                            &["连发白名单那份", "单独填一份"],
+                            &[
+                                "与「连发映射」页的白名单共用同一份列表（只读，不会改它）。推荐。",
+                                "音频震动单独一份名单，和连发白名单互不影响。",
+                            ],
+                            "audio_wl_source_seg",
+                            228.0,
+                        ) {
+                            let want_macro = pick == 0;
+                            if want_macro != src_macro {
+                                self.backend.update_audio_config(|a| {
+                                    a.whitelist_source = if want_macro {
+                                        "macro".to_string()
+                                    } else {
+                                        "custom".to_string()
+                                    };
+                                });
+                                dirty = true;
+                            }
                         }
 
                         // 右侧: 命中判定 (开名单后"到底有没有生效"一眼可见)
@@ -1172,10 +1225,10 @@ impl SorahkGui {
                         }
                     }
 
-                    // 细节行: 来源 / 条目 / 前台 (只有开了名单才有意义)
-                    if on {
-                        if let Some(t) = tele {
-                            ui.add_space(SP_S);
+                    // 细节行收进内嵌圆角面板 (与外卡片保持同心圆角)
+                    if let Some(t) = tele {
+                        ui.add_space(SP_S);
+                        th.panel(ui, None, |ui| {
                             ui.label(th.hint_text(format!(
                                 "来源 {} · 条目 {} · 前台 {}",
                                 if t.wl_source.is_empty() { "-" } else { &t.wl_source },
@@ -1214,11 +1267,13 @@ impl SorahkGui {
                                     .size(11.5),
                                 );
                             }
-                        }
+                        });
                     }
 
                     // 监听方式属于排障项, 收起, 不占版面
                     ui.add_space(SP_S);
+                    hairline(ui, th);
+                    ui.add_space(SP_XS);
                     egui::CollapsingHeader::new(
                         egui::RichText::new("监听方式（默认就够用）")
                             .size(12.0)
@@ -2039,41 +2094,84 @@ fn draw_spectrum(ui: &mut egui::Ui, th: &Theme, t: &AudioTelemetry) {
     }
 }
 
-/// 单颗马达电平条 (标签 + 满宽滑条 + 右对齐百分比)。
+/// 带色点语义的滑条行（左右马达强弱调节与实时监测条使用同一对马达语义色）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn slider_row_tinted(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    dot_color: egui::Color32,
+    label: &str,
+    hint: &str,
+    tip: &str,
+    value: &mut u32,
+    range: RangeInclusive<u32>,
+    step: f64,
+    suffix: &str,
+) -> bool {
+    ui.horizontal(|ui| {
+        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot_rect.center(), 3.5, dot_color);
+        ui.label(egui::RichText::new(label).size(13.0).color(th.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(format!("{value}{suffix}"))
+                    .size(13.0)
+                    .strong()
+                    .family(Theme::font_bold())
+                    .color(dot_color),
+            );
+        });
+    });
+
+    let old = ui.spacing().slider_width;
+    ui.spacing_mut().slider_width = (ui.available_width() - 6.0).max(80.0);
+    let resp = ui
+        .add(egui::Slider::new(value, range).step_by(step).show_value(false))
+        .on_hover_text(tip);
+    ui.spacing_mut().slider_width = old;
+
+    if !hint.is_empty() {
+        ui.label(egui::RichText::new(hint).size(11.5).color(th.hint));
+    }
+    ui.add_space(SP_XS);
+    resp.changed()
+}
+
+/// 单颗马达电平条 (上行: 圆点+标签 … 右对齐百分比; 下行: 满列宽 10px 刻度轨)。
 fn motor_bar(ui: &mut egui::Ui, th: &Theme, label: &str, lvl: f32, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 26.0),
-        egui::Sense::hover(),
-    );
-    if !ui.is_rect_visible(rect) { return; }
-    let p = ui.painter_at(rect);
     let lvl = lvl.clamp(0.0, 1.0);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot_rect.center(), 3.5, color);
+            ui.label(egui::RichText::new(label).size(12.5).color(th.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{:.0}%", lvl * 100.0))
+                        .size(12.5)
+                        .strong()
+                        .family(Theme::font_bold())
+                        .color(color),
+                );
+            });
+        });
 
-    p.text(
-        egui::pos2(rect.left(), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(12.0),
-        th.text_weak,
-    );
-    p.text(
-        egui::pos2(rect.right(), rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        format!("{:.0}%", lvl * 100.0),
-        egui::FontId::proportional(12.0),
-        color,
-    );
-
-    let x0 = rect.left() + 72.0;
-    let x1 = rect.right() - 40.0;
-    if x1 - x0 > 24.0 {
-        let bar_h = 8.0;
-        let bar = egui::Rect::from_min_size(
-            egui::pos2(x0, rect.center().y - bar_h / 2.0),
-            egui::vec2(x1 - x0, bar_h),
+        let bar_h = 10.0;
+        let (bar, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), bar_h),
+            egui::Sense::hover(),
         );
+        if !ui.is_rect_visible(bar) {
+            return;
+        }
+        let p = ui.painter_at(bar);
         p.rect_filled(bar, bar_h / 2.0, th.faint);
-        let w = (x1 - x0) * lvl;
+        for q in [0.25_f32, 0.5, 0.75] {
+            let x = bar.left() + bar.width() * q;
+            p.vline(x, bar.y_range().shrink(2.0), egui::Stroke::new(1.0, th.stroke));
+        }
+        let w = bar.width() * lvl;
         if w > 1.0 {
             p.rect_filled(
                 egui::Rect::from_min_size(bar.min, egui::vec2(w, bar_h)),
@@ -2081,5 +2179,5 @@ fn motor_bar(ui: &mut egui::Ui, th: &Theme, label: &str, lvl: f32, color: egui::
                 color,
             );
         }
-    }
+    });
 }

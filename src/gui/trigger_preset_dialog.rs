@@ -50,13 +50,17 @@ pub(super) fn preset_bar(ui: &mut egui::Ui, th: &Theme, backend: &BackendService
     // (是否保存, 槽位, 名称) —— 闭包内只记录意图，读写放在闭包外执行。
     let mut action: Option<(bool, usize, String)> = None;
 
-    th.card(ui, Some("扳机配置"), |ui| {
-        ui.label(th.hint_text(status));
-        ui.add_space(SP_XS);
-
+    th.card_with_actions(
+        ui,
+        Some("扳机配置"),
+        |ui| {
+            th.badge(ui, status, th.hint, th.card_alt);
+        },
+        |ui| {
         // 一行：下拉框（列出 5 槽，点选即切换）+ 读取/保存两个明确按钮。
         // 三种入口并存：下拉快速切换、读取按钮读当前选中槽、保存按钮就地命名。
         ui.horizontal(|ui| {
+            ui.label(th.weak("配置槽位"));
             egui::ComboBox::from_id_source(id.with("preset_combo"))
                 .selected_text(slot_label(state.slot, &entries[state.slot]))
                 .width(180.0)
@@ -121,7 +125,8 @@ pub(super) fn preset_bar(ui: &mut egui::Ui, th: &Theme, backend: &BackendService
         if let Some(error) = &state.error {
             ui.colored_label(th.bad, error);
         }
-    });
+        },
+    );
 
     // 执行实际读写（放在闭包外，避免与 backend 的借用冲突）
     if let Some((is_save, slot, name)) = action {

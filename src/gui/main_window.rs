@@ -1119,8 +1119,13 @@ impl SorahkGui {
                 ),
             );
             title_job.append(
+                "·",
+                8.0,
+                egui::TextFormat::simple(egui::FontId::proportional(12.0), th.hint),
+            );
+            title_job.append(
                 &page_label,
-                10.0,
+                6.0,
                 egui::TextFormat::simple(egui::FontId::proportional(12.0), th.hint),
             );
             let title_galley = ui.painter().layout_job(title_job);
@@ -1181,38 +1186,44 @@ impl SorahkGui {
             self.show_device_manager = true;
         }
 
-        // 极简模式入口: 文字按钮 (图标语义不清晰)
-        if ui
-            .add(
-                egui::Button::new(egui::RichText::new("简").size(14.0).strong().color(th.btn_secondary_text))
-                    .fill(th.btn_secondary)
-                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
-                    .min_size(egui::vec2(30.0, 30.0)),
-            )
-            .on_hover_text(minimal_tip)
-            .clicked()
-        {
-            self.set_minimal_mode(ctx, true);
-        }
+        // 典 / 简 模式切换收进同一个紧凑圆角槽（保持原色与 RADIUS_CTRL）
+        egui::Frame::NONE
+            .fill(th.faint)
+            .stroke(egui::Stroke::new(1.0, th.stroke))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
+            .inner_margin(egui::Margin::same(2))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("简").size(13.0).color(th.btn_secondary_text))
+                            .fill(egui::Color32::TRANSPARENT)
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CHIP))
+                            .min_size(egui::vec2(28.0, 26.0)),
+                    )
+                    .on_hover_text(minimal_tip)
+                    .clicked()
+                {
+                    self.set_minimal_mode(ctx, true);
+                }
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("典").size(13.0).strong().color(th.heading))
+                            .fill(th.card)
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CHIP))
+                            .min_size(egui::vec2(28.0, 26.0)),
+                    )
+                    .on_hover_text("经典模式: 老版布局窗口 (820×600, 连发映射/通用型震动设定/全职业预设 三页签)")
+                    .clicked()
+                {
+                    if self.minimal_mode {
+                        self.set_minimal_mode(ctx, false);
+                    }
+                    self.set_classic_mode(ctx, true);
+                }
+            });
 
-        // ★v20.4 经典模式入口: 文字按钮【典】 (老宿主 1.5 布局的 820×600 独立窗口)
-        if ui
-            .add(
-                egui::Button::new(egui::RichText::new("典").size(14.0).strong().color(th.btn_secondary_text))
-                    .fill(th.btn_secondary)
-                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
-                    .min_size(egui::vec2(30.0, 30.0)),
-            )
-            .on_hover_text("经典模式: 老版布局窗口 (820×600, 连发映射/通用型震动设定/全职业预设 三页签)")
-            .clicked()
-        {
-            if self.minimal_mode {
-                self.set_minimal_mode(ctx, false);
-            }
-            self.set_classic_mode(ctx, true);
-        }
-
-        // 设置 = 主操作 (强调色填充圆角按钮)
+        // 设置降级为描边次级按钮，避免在各功能页抢走主开关/主行动的视觉焦点
         let settings_btn = egui::Button::new(
             egui::RichText::new(format!(
                 "{} {}",
@@ -1220,10 +1231,10 @@ impl SorahkGui {
                 self.translations.settings_button()
             ))
                 .size(12.5)
-                .strong()
-                .color(egui::Color32::WHITE),
+                .color(th.heading),
         )
-        .fill(th.btn_primary)
+        .fill(th.card)
+        .stroke(egui::Stroke::new(1.0, th.stroke_strong))
         .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
         .min_size(egui::vec2(0.0, 30.0));
         let settings_resp = ui.add(settings_btn);
@@ -1375,14 +1386,30 @@ impl SorahkGui {
             let th = self.theme();
             th.panel(ui, None, |ui| {
                 ui.horizontal(|ui| {
-                    let (color, text, pulsing) = if frame_state.is_paused {
-                        (th.warn, "已暂停", false)
-                    } else {
-                        (th.good, "运行中", true)
-                    };
-                    widgets::status_dot(ui, color, pulsing, 4.5);
-                    ui.label(egui::RichText::new(text).size(12.5).strong().color(th.heading))
-                        .on_hover_text("仅表示连发与映射状态；游戏震动、音频震动各自独立开关。");
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = theme::SP_XS;
+                        // 震动状态小胶囊与运行状态左边缘严格对齐
+                        // ★R2.14: 运行态从 backend 快照读
+                        let vib_on = self.backend.vibration_enabled();
+                        let (vtext, vcolor) = if vib_on {
+                            ("震动 开", th.good)
+                        } else {
+                            ("震动 关", th.hint)
+                        };
+                        th.badge(ui, vtext, vcolor, if vib_on { th.good_soft } else { th.faint });
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::SP_XS;
+                            let (color, text, pulsing) = if frame_state.is_paused {
+                                (th.warn, "已暂停", false)
+                            } else {
+                                (th.good, "运行中", true)
+                            };
+                            widgets::status_dot(ui, color, pulsing, 4.0);
+                            ui.label(egui::RichText::new(text).size(12.5).strong().color(th.heading))
+                                .on_hover_text("仅表示连发与映射状态；游戏震动、音频震动各自独立开关。");
+                        });
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (icon, tip) = if frame_state.is_paused {
                             (widgets::Icon::Play, "恢复连发")
@@ -1394,16 +1421,6 @@ impl SorahkGui {
                         }
                     });
                 });
-                ui.add_space(theme::SP_XS);
-                // 震动状态小胶囊
-                // ★R2.14: 运行态从 backend 快照读
-                let vib_on = self.backend.vibration_enabled();
-                let (vtext, vcolor) = if vib_on {
-                    ("震动 开", th.good)
-                } else {
-                    ("震动 关", th.hint)
-                };
-                th.badge(ui, vtext, vcolor, if vib_on { th.good_soft } else { th.faint });
 
                 /* ★R2.12 (优化 7): 后台线程彻底挂掉必须让用户看得见 ——
                  * 原来只在 crash.log 写一行, 玩家可能几天后才发现"震动悄悄没了"。

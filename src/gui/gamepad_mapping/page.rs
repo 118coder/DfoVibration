@@ -326,29 +326,29 @@ impl SorahkGui {
                         egui::RichText::new("🎮 未校对 / 未识别")
                             .size(13.0)
                             .strong()
-                            .color(th.hint),
+                            .color(th.warn),
                     );
-                    ui.label(th.hint_text("新手请先「快速校对手柄按键」; 老手可直接点图上的键"));
+                    ui.label(th.hint_text("新手请点击下方「快速校对手柄按键」；老手可直接点图上的键"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        /* 空状态已有一个大按钮; 非空状态才在状态条上补一个 */
-                        if self.gp_flow != GpFlow::Idle
-                            && ui
+                        /* 空状态右栏已有唯一主按钮，避免顶部与主卡重复出现两个高亮主按钮。 */
+                        if self.gp_flow != GpFlow::Idle {
+                            if ui
                                 .add(th.secondary_button("手柄按键快速映射"))
                                 .on_hover_text("读取你的手柄, 之后按手柄上的键即可快速设置映射")
                                 .clicked()
-                        {
-                            self.start_identify_first_pad();
-                        }
-                        if !matches!(self.gp_flow, GpFlow::Calibrate { .. })
-                            && ui
-                                .add(th.primary_button("快速校对手柄按键"))
-                                .on_hover_text(
-                                    "新手先点这个: 按提示把手柄上全部热点校对一遍 (约 20 秒), 自动记住键位; 中途不能跳过
-完整流程: ① 一键校对一次 → ② 手柄按键快速映射设/改键位 → ③ 有遗漏按同一个手柄键重设",
-                                )
-                                .clicked()
-                        {
-                            self.start_calibration();
+                            {
+                                self.start_identify_first_pad();
+                            }
+                            if !matches!(self.gp_flow, GpFlow::Calibrate { .. })
+                                && ui
+                                    .add(th.primary_button("快速校对手柄按键"))
+                                    .on_hover_text(
+                                        "新手先点这个: 按提示把手柄上全部热点校对一遍 (约 20 秒), 自动记住键位; 中途不能跳过\n完整流程: ① 一键校对一次 → ② 手柄按键快速映射设/改键位 → ③ 有遗漏按同一个手柄键重设",
+                                    )
+                                    .clicked()
+                            {
+                                self.start_calibration();
+                            }
                         }
                     });
                 }
@@ -401,30 +401,37 @@ impl SorahkGui {
             (configured, pending_target)
         });
 
-        let title = if configured.is_empty() {
-            "我设好的映射".to_string()
-        } else {
-            format!("我设好的映射 ({})", configured.len())
-        };
+        let title = "我设好的映射";
+        let count_text = format!("{} 条", configured.len());
         let empty = configured.is_empty();
 
         th.card_with_actions(
             ui,
-            Some(&title),
+            Some(title),
             |ui| {
+                th.badge(ui, &count_text, if empty { th.hint } else { th.accent_text }, if empty { th.faint } else { th.accent_soft });
                 if pending_target > 0 {
+                    ui.add_space(theme::SP_S);
                     ui.label(th.hint_text(format!(
                         "{pending_target} 个键还没设键盘键 (点手柄图上该键即可设置)"
                     )));
                 } else if !configured.is_empty() {
+                    ui.add_space(theme::SP_S);
                     ui.label(th.hint_text("点下面任一条可回去修改"));
                 }
             },
             |ui| {
                 if empty {
-                    ui.label(th.hint_text(
-                        "还没有可用的映射 — 点左边手柄图上的按键, 再按键盘上要代替的键, 两步即可",
-                    ));
+                    th.panel(ui, None, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(theme::SP_XS);
+                            ui.label(egui::RichText::new("还没有可用的映射").size(13.0).strong().color(th.heading));
+                            ui.label(th.hint_text(
+                                "点左边手柄图上的按键，再按键盘上要代替的键，两步即可",
+                            ));
+                            ui.add_space(theme::SP_XS);
+                        });
+                    });
                     return;
                 }
                 /* ★v24.8: **手动按可见宽度分行** —— `horizontal_wrapped` 在父级宽度不受限时不会换行,

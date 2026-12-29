@@ -915,12 +915,13 @@ pub fn mode_segment<const N: usize>(
     let cell_w = rect.width() / N as f32;
     let id = egui::Id::new(id_salt);
     ui.painter().rect_filled(rect, 8.0, th.faint);
+    ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.0, th.stroke), egui::StrokeKind::Inside);
     let idx = selected.min(N - 1);
     let thumb = egui::Rect::from_min_size(
         egui::pos2(rect.left() + 2.0 + cell_w * idx as f32, rect.top() + 3.0),
         egui::vec2(cell_w - 4.0, seg_h - 6.0),
     );
-    ui.painter().rect_filled(thumb, 6.0, th.accent);
+    ui.painter().rect_filled(thumb, 6.0, th.btn_primary);
     let mut picked = None;
     for i in 0..N {
         let cell = egui::Rect::from_x_y_ranges(

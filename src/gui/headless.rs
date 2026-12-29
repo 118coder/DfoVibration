@@ -480,7 +480,7 @@ mod tests {
             app.gui.temp_config.as_mut().unwrap().switch_key = "draft-only".into();
             app.gui.open_settings_dialog(); // 非模态：弹窗还在时再次点齿轮
             let out = app.warmup(4);
-            let title = app.gui.translations.settings_dialog_title();
+            let title = crate::gui::settings_dialog::format_settings_title(&app.gui.translations.settings_dialog_title());
             assert!(out.shapes.iter().any(|s| {
                 matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == title)
             }));

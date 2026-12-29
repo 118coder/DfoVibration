@@ -16,7 +16,7 @@ impl SorahkGui {
         th.card(ui, Some("预设管理"), |ui| {
             /* 行1: 切换预设 (选择即应用) */
             ui.horizontal(|ui| {
-                ui.label(th.weak("切换预设:"));
+                ui.add_sized([68.0, 24.0], egui::Label::new(th.weak("切换预设")));
                 let cur_name = if current_preset.is_empty() {
                     "(无)".to_owned()
                 } else {
@@ -64,7 +64,7 @@ impl SorahkGui {
 
             /* 行2: 保存预设 (留空名称 = 覆盖当前预设) */
             ui.horizontal(|ui| {
-                ui.label(th.weak("保存预设:"));
+                ui.add_sized([68.0, 24.0], egui::Label::new(th.weak("保存预设")));
                 /* ★v20.6: 显性输入框 (描边清晰, 一眼可见可输入) */
                 th.text_input(
                     ui,
@@ -101,7 +101,7 @@ impl SorahkGui {
             /* 行3: 重命名 + 删除 (两次确认), 仅当前预设非空时可用 */
             if !current_preset.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.label(th.weak("当前预设:"));
+                    ui.add_sized([68.0, 24.0], egui::Label::new(th.weak("当前预设")));
                     if ui
                         .add(egui::Button::new(
                             egui::RichText::new("重命名预设").size(13.0).color(th.btn_secondary_text),
@@ -198,7 +198,7 @@ impl SorahkGui {
                     self.preset_key_parts_signature = cur_key.clone();
                 }
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(th.weak("切换键:"));
+                    ui.add_sized([68.0, 24.0], egui::Label::new(th.weak("切换键")));
                     let target_name = presets[self.preset_key_target].name.clone();
                     let mut next_idx = self.preset_key_target;
                     egui::ComboBox::from_id_salt("preset_switch_key_target")

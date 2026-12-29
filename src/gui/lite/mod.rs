@@ -332,11 +332,20 @@ impl SorahkGui {
                     th.badge(ui, "Lite", th.accent_text, th.accent_soft);
                     ui.add_space(SP_L);
 
-                    for page in LitePage::ALL {
-                        if tab_button(ui, th, st.page == page, page.tab()) {
-                            st.page = page;
-                        }
-                    }
+                    // 顶部主标签收进同一个紧凑圆角槽（保持原色与 RADIUS_CTRL）
+                    egui::Frame::NONE
+                        .fill(th.faint)
+                        .stroke(egui::Stroke::new(1.0, th.stroke))
+                        .corner_radius(egui::CornerRadius::same(crate::gui::theme::RADIUS_CTRL))
+                        .inner_margin(egui::Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for page in LitePage::ALL {
+                                if tab_button(ui, th, st.page == page, page.tab()) {
+                                    st.page = page;
+                                }
+                            }
+                        });
 
                     /* 右侧: 自绘窗口按钮 (最小化/最大化/关闭) + 版本号。
                      * 复用完整版 `render_window_controls`, 三按钮的尺寸/悬停色/
@@ -349,24 +358,25 @@ impl SorahkGui {
                     });
                 });
 
-                /* 第二行: 常驻事实 (引擎状态 / 名单条数 / 当前前台程序)。
-                 * 切到白名单页时也看得见"现在在给谁震"。 */
-                ui.add_space(SP_XS);
-                widgets::hairline(ui, th);
-                ui.add_space(SP_XS);
-                let (color, text) = footer_status(th, audio.enabled, status, tele);
-                let entries = effective_whitelist_count(self);
-                ui.horizontal(|ui| {
-                    widgets::status_dot(ui, color, false, 3.5);
+                /* 音频页已在工具栏和 Hero 卡内合并显示状态与范围，不再重复叠一层顶栏。 */
+                if st.page != LitePage::Audio {
                     ui.add_space(SP_XS);
-                    ui.label(egui::RichText::new(text).size(11.5).color(th.text_weak));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(th.hint_text(match entries {
-                            0 => "名单空 · 所有程序都生效".to_string(),
-                            n => format!("名单 {n} 个"),
-                        }));
+                    widgets::hairline(ui, th);
+                    ui.add_space(SP_XS);
+                    let (color, text) = footer_status(th, audio.enabled, status, tele);
+                    let entries = effective_whitelist_count(self);
+                    ui.horizontal(|ui| {
+                        widgets::status_dot(ui, color, false, 3.5);
+                        ui.add_space(SP_XS);
+                        ui.label(egui::RichText::new(text).size(11.5).color(th.text_weak));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(th.hint_text(match entries {
+                                0 => "名单空 · 所有程序都生效".to_string(),
+                                n => format!("名单 {n} 个"),
+                            }));
+                        });
                     });
-                });
+                }
             });
     }
 
@@ -374,18 +384,18 @@ impl SorahkGui {
 
 /* ══════════════════════════ 小工具 ══════════════════════════ */
 
-/// 分段页签按钮 (选中 = 强调色实底 + 白字)。
+/// 分段页签按钮 (选中 = 深档主色实底 + 白字; 未选中透明底)。
 fn tab_button(ui: &mut egui::Ui, th: &Theme, active: bool, text: &str) -> bool {
     let (fill, fg) = if active {
-        (th.accent, egui::Color32::WHITE)
+        (th.btn_primary, egui::Color32::WHITE)
     } else {
-        (th.faint, th.text_weak)
+        (egui::Color32::TRANSPARENT, th.text_weak)
     };
     ui.add_sized(
-        [88.0, 30.0],
-        egui::Button::new(egui::RichText::new(text).size(13.0).color(fg))
+        [82.0, 26.0],
+        egui::Button::new(egui::RichText::new(text).size(12.5).color(fg))
             .fill(fill)
-            .corner_radius(9.0),
+            .corner_radius(egui::CornerRadius::same(crate::gui::theme::RADIUS_CHIP)),
     )
     .clicked()
 }

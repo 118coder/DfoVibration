@@ -62,10 +62,11 @@ impl SorahkGui {
 
             /* 映射选择 (连发预设, 与极简/顶栏同一套切换逻辑) */
             if !has_presets {
+                ui.add_space(theme::SP_XS);
                 ui.label(th.hint_text("映射预设: 无 — 到「连发映射修改」页保存一个"));
             } else {
                 ui.horizontal(|ui| {
-                    ui.label(th.weak("映射选择"));
+                    ui.add_sized([62.0, 22.0], egui::Label::new(th.weak("映射选择")));
                     self.render_preset_switch(ui);
                 });
             }
@@ -163,7 +164,7 @@ impl SorahkGui {
                 if !mode_job {
                     ui.add_space(9.0);
                     ui.horizontal(|ui| {
-                        ui.label(th.weak("通用预设"));
+                        ui.add_sized([62.0, 22.0], egui::Label::new(th.weak("通用预设")));
                         self.ensure_act1_preset_listed();
                         /* ★R2.14: 震动预设表/路线版本从 backend 现取 */
                         let (vib_presets, legacy) = self.backend.with_config(|c| {
@@ -206,7 +207,7 @@ impl SorahkGui {
                      * 转职槽仍按原微调上调 1.5px (定块 + 绝对定位子 Ui) */
                     ui.add_space(9.0);
                     ui.horizontal(|ui| {
-                        ui.label(th.weak("职业选择"));
+                        ui.add_sized([62.0, 22.0], egui::Label::new(th.weak("职业选择")));
                         /* ★v19.6 S1 专属 (用户定稿): "-ACT" 职业名比槽位宽 → 转职槽
                          * 自然排在职业框真实宽度之后, 再右移 30px, 彻底消除左右重叠。
                          * 改为自然流式布局 (不再绝对定位), S4 分支不受影响。 */

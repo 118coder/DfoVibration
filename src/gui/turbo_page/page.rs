@@ -121,43 +121,32 @@ impl SorahkGui {
                 });
             });
 
-            // 统计条: 映射数 / 工作线程 / 默认间隔 / 默认时长 / 切换热键
+            // 统计条: 等宽分列 + 竖向细分隔线
             ui.add_space(theme::SP_M);
-            ui.separator();
+            widgets::hairline(ui, &th);
             ui.add_space(theme::SP_S);
-            ui.horizontal(|ui| {
-                widgets::stat(
-                    ui,
-                    &th,
-                    &mappings_len.to_string(),
-                    "映射条目",
-                    th.accent_text,
-                );
-                ui.separator();
-                if frame_state.worker_count > 0 {
-                    widgets::stat(
-                        ui,
-                        &th,
-                        &frame_state.worker_count.to_string(),
-                        "工作线程",
-                        th.text,
-                    );
-                    ui.separator();
-                }
-                widgets::stat(ui, &th, &format!("{} ms", interval), "默认间隔", th.text);
-                ui.separator();
-                widgets::stat(
-                    ui,
-                    &th,
-                    &format!("{} ms", event_duration),
-                    "默认时长",
-                    th.text,
-                );
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_min_width(64.0);
-                    widgets::keycap(ui, &th, &switch_key);
-                    ui.label(th.hint_text("切换热键"));
+            let cols = if frame_state.worker_count > 0 { 5 } else { 4 };
+            widgets::split_cols(ui, cols, 0.0, |ui, i| {
+                let logical = if frame_state.worker_count > 0 { i } else if i >= 1 { i + 1 } else { i };
+                ui.horizontal(|ui| {
+                    if i > 0 {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 32.0), egui::Sense::hover());
+                        ui.painter().vline(r.center().x, r.y_range(), egui::Stroke::new(1.0, th.stroke));
+                        ui.add_space(theme::SP_M);
+                    }
+                    match logical {
+                        0 => widgets::stat(ui, &th, &mappings_len.to_string(), "映射条目", th.accent_text),
+                        1 => widgets::stat(ui, &th, &frame_state.worker_count.to_string(), "工作线程", th.text),
+                        2 => widgets::stat(ui, &th, &format!("{} ms", interval), "默认间隔", th.text),
+                        3 => widgets::stat(ui, &th, &format!("{} ms", event_duration), "默认时长", th.text),
+                        _ => {
+                            ui.vertical(|ui| {
+                                ui.set_min_width(64.0);
+                                widgets::keycap(ui, &th, &switch_key);
+                                ui.label(th.hint_text("切换热键"));
+                            });
+                        }
+                    }
                 });
             });
         });

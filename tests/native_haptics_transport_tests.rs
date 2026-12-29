@@ -25,6 +25,7 @@ pub struct HidApi(Vec<Device>);
 struct Wire {
     devices: Vec<Device>,
     nack: bool,
+    scans: usize,
     writes: Vec<(i32, Vec<u8>)>,
 }
 static WIRE: std::sync::LazyLock<Mutex<Wire>> = std::sync::LazyLock::new(Default::default);
@@ -34,7 +35,9 @@ impl HidApi {
         Ok(Self(vec![]))
     }
     fn refresh_devices(&mut self) -> Result<(), HidError> {
-        self.0 = WIRE.lock().unwrap().devices.clone();
+        let mut wire = WIRE.lock().unwrap();
+        wire.scans += 1;
+        self.0 = wire.devices.clone();
         Ok(())
     }
     fn device_list(&self) -> impl Iterator<Item = &Device> {
@@ -121,7 +124,6 @@ fn start(devices: Vec<Device>, nack: bool) -> NativeHaptics {
         ..Default::default()
     };
     native_haptics::set_enabled(true);
-    native_haptics::set_bluetooth(true);
     let h = NativeHaptics::start().unwrap();
     assert!(h.write(u16::MAX, 0));
     h
@@ -150,6 +152,28 @@ fn frames() -> Vec<(i32, Vec<u8>)> {
 fn production_transports_handshake_select_and_release() {
     let switch = Device(0x057e, 0x2009, 0);
     let sony_bt = Device(0x054c, 0x0ce6, -1);
+
+    // 全新进程，无需先调用蓝牙开关即可输出，退出时归零。
+    assert!(native_haptics::bluetooth_enabled());
+    let h = start(vec![sony_bt], false);
+    wait_for(&[0x31, 0, 0x10, 2, 64, 0, 255]);
+    drop(h);
+    assert_eq!(&frames().last().unwrap().1[3..7], &[0, 64, 0, 0]);
+
+    // 蓝牙先枚举到也只写同型号的 USB 接口，不能重复震动。
+    let sony_usb = Device(0x054c, 0x0ce6, 0);
+    let h = start(vec![sony_bt, sony_usb], false);
+    wait_for(&[0x02, 2, 64, 0, 255]);
+    drop(h);
+    assert!(frames().iter().all(|(mi, b)| *mi == 0 && b[0] == 0x02));
+
+    // USB 设备拒绝启震：在同一轮扫描内自动尝试蓝牙。
+    let h = start(vec![sony_bt, switch], true);
+    wait_for(&[0x31, 0, 0x10, 2, 64, 0, 255]);
+    drop(h);
+    assert_eq!(frames()[0].1, [0x80, 2]);
+    assert_eq!(WIRE.lock().unwrap().scans, 1);
+
     let h = start(vec![sony_bt, switch], false);
     wait_for(&[16, 1, 0, 1, 64, 114, 0, 1, 64, 64]);
     h.shutdown();
@@ -173,14 +197,35 @@ fn production_transports_handshake_select_and_release() {
     drop(h);
     assert!(frames().iter().all(|(_, b)| b[0] != 16));
 
-    let h = start(vec![sony_bt], false);
-    wait_for(&[0x31, 0, 0x10, 2, 64, 0, 255]);
-    native_haptics::set_bluetooth(false);
-    drop(h);
-    let writes = frames();
-    let last = &writes.last().unwrap().1;
-    assert_eq!(last.len(), 78);
-    assert_eq!(&last[3..7], &[0, 64, 0, 0]);
+    // 保留底层蓝牙开关的回归覆盖：同一 writer 能停震、重新启用，不依赖界面。
+    for device in [sony_bt, Device(0x054c, 0x0df2, -1)] {
+        *WIRE.lock().unwrap() = Wire { devices: vec![device], ..Default::default() };
+        native_haptics::set_bluetooth(false);
+        let h = NativeHaptics::start().unwrap();
+        assert!(h.write(u16::MAX, 0));
+        let started = Instant::now();
+        while WIRE.lock().unwrap().scans == 0 {
+            assert!(started.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(frames().is_empty());
+        assert_eq!(native_haptics::active_pad(), native_haptics::NativePad::None);
+        native_haptics::set_bluetooth(true);
+        assert!(h.write(u16::MAX, 0));
+        wait_for(&[0x31, 0, 0x10, 2, 64, 0, 255]);
+        native_haptics::set_bluetooth(false);
+        wait_for(&[0x31, 16, 0x10, 0, 64, 0, 0]);
+        native_haptics::set_bluetooth(true);
+        assert!(h.write(0, u16::MAX));
+        wait_for(&[0x31, 0, 0x10, 2, 64, 255, 0]);
+        drop(h);
+        let writes = frames();
+        for (_, report) in &writes {
+            assert_eq!(report.len(), 78);
+            assert_eq!(report[74..], native_haptics::report::bt_crc(&report[..74]).to_le_bytes());
+        }
+        assert_eq!(&writes.last().unwrap().1[3..7], &[0, 64, 0, 0]);
+    }
 
     let h = start((2..=5).map(|i| Device(0x28de, 0x1304, i)).collect(), false);
     wait_for(&[0x80, 0, 0, 0, 255, 255]);

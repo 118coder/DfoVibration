@@ -5,7 +5,8 @@
 ///
 /// Windows 默认系统堆在多线程小对象场景下碎片重、空闲后不归还, 表现为
 /// 「用着用着内存往上涨」。mimalloc 在同样负载下 RSS 更低、曲线更平。
-/// 体积代价实测 +98 KB; 回退方式: 删掉这三行 + Cargo.toml 里的 mimalloc 依赖。
+/// 体积代价实测 +98 KB; 本地回退方式: --features system-allocator。
+#[cfg(not(feature = "system-allocator"))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -147,6 +148,7 @@ fn main() -> Result<()> {
         return run_headless_shots(&plan);
     }
 
+    let start_in_tray = backend::startup::prepare_launch()?;
     signal::set_control_ctrl_handler()?;
 
     // 紧急保险键: Ctrl+Alt+Shift+A 强制退出。
@@ -166,7 +168,7 @@ fn main() -> Result<()> {
     // 旧配置只补模式记忆和稳定身份；精确数值及自定义名称保持原样。
     config.audio_haptics.capture_active_mode();
 
-    /* ★R2.22: 应用原生手柄震动开关 (PS5/NS)。默认开、蓝牙关。 */
+    // 保留用户的原生震动总开关；旧版蓝牙设置在读配置时已统一为开启。
     native_haptics::set_enabled(config.native_haptics.enabled);
     native_haptics::set_bluetooth(config.native_haptics.bluetooth);
 
@@ -238,32 +240,31 @@ fn main() -> Result<()> {
     // Give hooks and input managers time to initialize
     thread::sleep(std::time::Duration::from_millis(200));
 
-    // Start tray icon if enabled
-    if app_state.show_tray_icon() {
-        let tray_state = app_state.clone();
-        util::spawn_supervised("tray", move || {
-            match TrayIcon::new(tray_state.should_exit.clone()) {
-                Ok(mut tray) => {
-                    let language = tray_state.language();
-                    let translations = crate::i18n::CachedTranslations::new(language);
-                    let msg = translations.tray_notification_launched().to_string();
-                    let _ = tray.show_info(&msg);
-                    let _ = tray.run_message_loop();
-                }
-                Err(e) => {
-                    util::crash_log("TRAY_INIT", &e.to_string());
-                }
-            }
-        });
-    }
-
-    /* ★R2.14 前后端分离: 后端服务门面 —— 配置权威/保存调度/命令分派全归它。
-     * AppState/钩子/引擎的接线保持不变 (app_state 照旧共享)。 */
     let backend = std::sync::Arc::new(backend::BackendService::new(
         app_state.clone(),
         config,
         crate::pack::PACK_FILE,
     ));
+
+    if app_state.show_tray_icon() || start_in_tray {
+        let service = backend.clone();
+        util::spawn_supervised("tray", move || {
+            match TrayIcon::new(app_state.should_exit.clone()) {
+                Ok(mut tray) => {
+                    let _session = service.tray_online();
+                    if !start_in_tray {
+                        let translations = crate::i18n::CachedTranslations::new(app_state.language());
+                        let _ = tray.show_info(translations.tray_notification_launched());
+                    }
+                    let _ = tray.run_message_loop();
+                }
+                Err(e) => util::crash_log("TRAY_INIT", &e.to_string()),
+            }
+        });
+    }
+    if start_in_tray && !backend.wait_for_window() {
+        return Ok(());
+    }
 
     let gui_result = SorahkGui::run(backend);
 

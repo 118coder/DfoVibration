@@ -2376,23 +2376,20 @@ where
     sorted.serialize(s)
 }
 
-/// ★R2.22 原生手柄震动配置 (PS5 DualSense / NS Pro)。
-/// 默认: 总开关开、蓝牙关 (蓝牙报告会切手柄到完整输入模式, 可能干扰 RawInput 识别)。
+/// 原生手柄震动配置 (PS5 DualSense / NS Pro / Steam)。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NativeHapticsConfig {
     /// 原生震动总开关 (默认开; 关闭后退化为只有 XInput 震动)
-    #[serde(default = "default_nh_enabled")]
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    /// 蓝牙输出开关 (默认关; 打开后蓝牙手柄也写原生报告, 可能影响手柄识别)
-    #[serde(default)]
+    /// 保留旧版配置的写出格式。蓝牙已自动识别，不能让旧包中的 false 屏蔽它。
+    #[serde(skip_deserializing, default = "default_true")]
     pub bluetooth: bool,
 }
 
-fn default_nh_enabled() -> bool { true }
-
 impl Default for NativeHapticsConfig {
     fn default() -> Self {
-        Self { enabled: default_nh_enabled(), bluetooth: false }
+        Self { enabled: true, bluetooth: true }
     }
 }
 

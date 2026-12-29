@@ -681,6 +681,24 @@ pub enum Phase {
     Failed,
 }
 
+/// 下载和版本检查是两件事。页面关闭或重新检查清单不能抹掉下载结果，
+/// 也不能把磁盘上的旧包误认为新清单里的另一版本。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    Running,
+    Cancelling,
+    Saved,
+    Cancelled,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Download {
+    pub version: String,
+    pub package: Package,
+    pub state: DownloadState,
+}
+
 /// 某一时刻的可视快照 (UI 每帧拷一份, 不持有锁)。
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -692,12 +710,64 @@ pub struct Snapshot {
     pub total: u64,
     pub active: Option<Channel>,
     pub saved: Option<PathBuf>,
+    pub download: Option<Download>,
     /// 成功的清单源 (诊断用, 界面上藏在悬停提示里)
     pub source: Option<String>,
     pub last_check_unix: i64,
     /// ★R2.12 (优化 10): 下次允许自动检查的时刻 (epoll ms 无关, 用 unix 秒)。
     /// 失败后指数退避, 避免断网/GitHub 抽风时每次启动都反复卡住检查线程。
     pub next_check_unix: i64,
+}
+
+impl Snapshot {
+    fn start_download(&mut self, version: &str, pkg: &Package) -> bool {
+        if matches!(self.phase, Phase::Checking | Phase::Downloading) {
+            return false;
+        }
+        self.phase = Phase::Downloading;
+        self.error = None;
+        self.saved = None;
+        self.done = 0;
+        self.total = pkg.size;
+        self.active = Some(pkg.channel);
+        self.download = Some(Download {
+            version: version.to_owned(),
+            package: pkg.clone(),
+            state: DownloadState::Running,
+        });
+        true
+    }
+
+    fn finish_download(&mut self, dest: PathBuf, result: Result<u64, String>, cancelled: bool) {
+        let Some(task) = &mut self.download else { return };
+        self.active = None;
+        task.state = match result {
+            Ok(bytes) => {
+                // http 层已经校验并改名，不能把刚收到的取消当成已删除文件。
+                self.phase = Phase::Downloaded;
+                self.done = bytes;
+                self.total = bytes;
+                self.saved = Some(dest);
+                DownloadState::Saved
+            }
+            Err(_) if cancelled => {
+                self.phase = Phase::Idle;
+                DownloadState::Cancelled
+            }
+            Err(error) => {
+                self.phase = Phase::Failed;
+                DownloadState::Failed(error)
+            }
+        };
+    }
+
+    pub fn upgrade_source(&self, edition: Edition) -> Option<(&std::path::Path, &str)> {
+        let task = self.download.as_ref()?;
+        if task.state != DownloadState::Saved || task.package.edition != edition {
+            return None;
+        }
+        Some((self.saved.as_deref()?, &task.version))
+    }
 }
 
 struct Inner {
@@ -827,15 +897,9 @@ impl UpdateManager {
     pub fn download(&self, version: String, pkg: Package, dir: PathBuf) -> bool {
         let cancel = {
             let mut inner = lock(&self.inner);
-            if matches!(inner.snap.phase, Phase::Downloading) {
+            if !inner.snap.start_download(&version, &pkg) {
                 return false;
             }
-            inner.snap.phase = Phase::Downloading;
-            inner.snap.error = None;
-            inner.snap.saved = None;
-            inner.snap.done = 0;
-            inner.snap.total = pkg.size;
-            inner.snap.active = Some(pkg.channel);
             let cancel = Arc::new(AtomicBool::new(false));
             inner.cancel = Some(Arc::clone(&cancel));
             cancel
@@ -860,48 +924,34 @@ impl UpdateManager {
                         }
                     },
                 );
+                let cancelled = cancel.load(Ordering::Relaxed);
+                let log = match &result {
+                    Ok(n) => format!("下载完成: {} ({n} 字节)", dest.display()),
+                    Err(e) => format!("下载失败 (cancelled={cancelled}): {e}"),
+                };
                 let mut inner = lock(&shared);
                 inner.cancel = None;
-                match result {
-                    Ok(bytes) => {
-                        inner.snap.phase = Phase::Downloaded;
-                        inner.snap.done = bytes;
-                        inner.snap.total = bytes;
-                        inner.snap.saved = Some(dest.clone());
-                        inner.snap.error = None;
-                        drop(inner);
-                        crate::util::crash_log(
-                            "update",
-                            &format!("下载完成: {} ({} 字节)", dest.display(), bytes),
-                        );
-                    }
-                    Err(e) => {
-                        let cancelled = cancel.load(Ordering::Relaxed);
-                        inner.snap.phase = Phase::Failed;
-                        inner.snap.error = Some(format!("{e}"));
-                        inner.snap.active = None;
-                        drop(inner);
-                        crate::util::crash_log(
-                            "update",
-                            &format!("下载失败 (cancelled={cancelled}): {e}"),
-                        );
-                    }
-                }
+                inner.snap.finish_download(dest, result.map_err(|e| e.to_string()), cancelled);
+                drop(inner);
+                crate::util::crash_log("update", &log);
             });
         if spawned.is_err() {
             let mut inner = lock(&self.inner);
-            inner.snap.phase = Phase::Failed;
-            inner.snap.error = Some("无法创建下载线程".to_string());
+            inner.snap.finish_download(PathBuf::new(), Err("无法创建下载线程".into()), false);
             inner.cancel = None;
             return false;
         }
         true
     }
 
-    /// 取消正在进行的下载 (线程会在下一个数据块处退出)。
+    /// 点击后立刻显示“取消中”，直到下载线程真正结束才允许重试。
     pub fn cancel_download(&self) {
-        if let Some(c) = lock(&self.inner).cancel.as_ref() {
+        let mut inner = lock(&self.inner);
+        if let Some(c) = &inner.cancel {
             c.store(true, Ordering::Relaxed);
+            if let Some(task) = &mut inner.snap.download {
+                task.state = DownloadState::Cancelling;
+            }
         }
     }
 
@@ -912,6 +962,72 @@ impl UpdateManager {
             inner.snap.phase = Phase::Idle;
             inner.snap.error = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    fn package() -> Package {
+        Package {
+            channel: Channel::Full,
+            edition: Edition::Lite,
+            label: "Lite".into(),
+            url: "https://example.invalid/Lite.zip".into(),
+            size: 100,
+            sha256: None,
+        }
+    }
+
+    #[test]
+    fn reopening_and_rechecking_do_not_change_which_package_was_saved() {
+        let manager = UpdateManager::new();
+        let dest = PathBuf::from("updates/Lite.zip");
+        {
+            let mut inner = lock(&manager.inner);
+            assert!(inner.snap.start_download("R2.23", &package()));
+            inner.snap.done = 38;
+        }
+        assert!(!manager.check(String::new()));
+        assert_eq!(manager.snapshot().done, 38);
+        assert_eq!(manager.snapshot().download.unwrap().state, DownloadState::Running);
+        let mut inner = lock(&manager.inner);
+        inner.snap.finish_download(dest.clone(), Ok(100), false);
+        for phase in [Phase::Downloaded, Phase::Checking, Phase::Idle, Phase::Failed] {
+            inner.snap.phase = phase;
+            assert_eq!(inner.snap.upgrade_source(Edition::Lite), Some((dest.as_path(), "R2.23")));
+            assert!(inner.snap.upgrade_source(Edition::Sorahk).is_none());
+        }
+    }
+
+    #[test]
+    fn cancellation_is_not_a_network_failure_and_retry_resets_progress() {
+        let manager = UpdateManager::new();
+        {
+            let mut inner = lock(&manager.inner);
+            inner.snap.phase = Phase::Checking;
+            assert!(!inner.snap.start_download("v1", &package()));
+            inner.snap.phase = Phase::Idle;
+            assert!(inner.snap.start_download("v1", &package()));
+            assert!(!inner.snap.start_download("v2", &package()));
+            inner.cancel = Some(Arc::new(AtomicBool::new(false)));
+        }
+        manager.cancel_download();
+        let mut inner = lock(&manager.inner);
+        assert!(inner.cancel.as_ref().unwrap().load(Ordering::Relaxed));
+        let snap = &mut inner.snap;
+        assert_eq!(snap.download.as_ref().unwrap().state, DownloadState::Cancelling);
+        snap.finish_download(PathBuf::new(), Err("cancel".into()), true);
+        assert_eq!(snap.download.as_ref().unwrap().state, DownloadState::Cancelled);
+        assert!(snap.start_download("v1", &package()));
+        snap.done = 81;
+        snap.finish_download(PathBuf::new(), Err("中断".into()), false);
+        assert_eq!(snap.download.as_ref().unwrap().state, DownloadState::Failed("中断".into()));
+        assert!(snap.start_download("v2", &package()));
+        assert_eq!(snap.done, 0);
+        assert!(snap.saved.is_none());
+        assert!(snap.error.is_none());
     }
 }
 

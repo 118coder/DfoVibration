@@ -145,6 +145,10 @@ GUI 参数与引擎的耦合面 = 60 槽原子参数 + 具名原子量；这正�
 音频与游戏事件的最终发送共用 `AudioHapState.output_arbiter`：短锁内更新贡献、检查代次、合流并写出；D 每个完整窗口强制提交（含重复值），最新电平原子量用于显示，不再承载窗口队列。
 完整与 Lite 的原生手柄旁路共享 `native_haptics` 逻辑：独立 writer 按开关代次隔离旧帧，禁用时由 writer 停震并释放；不改变 XInput 主路径。
 
+- 原生手柄震动：两版共用 `gui/audio_page.rs::native_output_row`，只显示总开关。`backend/devices.rs` 仅保存 `native_haptics.enabled`，保存成功才切换输出。蓝牙无需单独开启，旧 `native_haptics.bluetooth` 留作写出兼容，读取时统一按开启处理。每次扫描优先可用的 USB 设备，再尝试蓝牙；同一时刻只持有一个原生设备，已打开的设备不因新接线被抢占。
+- 登录后台：`backend/startup.rs` 以 Windows 当前用户的启动项为准，不把 EXE 路径塞进可移植配置。`main.rs` / `lite.rs` 在真正创建托盘后持有 `TraySession`，`--start-in-tray` 只延后窗口创建，不推迟引擎。
+- 下载任务：`update::Snapshot.download` 保存所选包、版本和阶段，`latest` 只代表最新清单；`gui/update_ui.rs` 的提示、面板、设置入口读取同一份快照。收起提示不删除文件，也不替用户安装。
+
 - `pad_identity/input.rs`：DualSense 01 / 31、Switch Pro 3F / 30 / 31 的按键、扳机和方向翻译（仅数据）。激活、录键和正常处理共用；其他设备保留通用解析。`rawinput.rs` 按每条 HID 报告分别处理。
 - `native_haptics/{report,steam,switch}.rs`：分别负责报文字节、Valve 接口及无线槽位、NS 握手和应答。`mod.rs` 只保留最新帧并按型号续震；`vibration/core.rs` 把异步接收也计入停震决策。`OutputSink::finish` 仅永久停止时在仲裁锁外调用。`backend.quit()` 在强制退出前请求收尾。
 - 握把、独立扳机震动、扳机阻力是三件事。`vibration/trigger_rumble.rs` 只按本机型能力选择 Windows 四马达通道，不能凭另一台设备的品牌标记放行。没有引入 PS5 自适应扳机或打开力反馈功能。

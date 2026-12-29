@@ -75,6 +75,7 @@ pub fn run() -> anyhow::Result<()> {
         crate::util::crash_log("PANIC", &format!("{}{loc}", info));
     }));
 
+    let start_in_tray = crate::backend::startup::prepare_launch()?;
     let existing_config = std::path::Path::new(crate::pack::PACK_FILE).exists()
         || std::path::Path::new("Config.toml").exists();
     let mut config = match AppConfig::load_or_create(crate::pack::PACK_FILE) {
@@ -90,7 +91,7 @@ pub fn run() -> anyhow::Result<()> {
     // 旧配置只补模式记忆和稳定身份；显示别名由界面处理。
     config.audio_haptics.capture_active_mode();
 
-    /* ★R2.22: 应用原生手柄震动开关 (PS5/NS)。默认开、蓝牙关。 */
+    // 保留用户的原生震动总开关；旧版蓝牙设置在读配置时已统一为开启。
     crate::native_haptics::set_enabled(config.native_haptics.enabled);
     crate::native_haptics::set_bluetooth(config.native_haptics.bluetooth);
     if !existing_config {
@@ -116,14 +117,21 @@ pub fn run() -> anyhow::Result<()> {
      * 简版不装键盘钩子，托盘线程必然 `TRAY_INIT Failed to get app state`，窗口一隐藏
      * 就没有任何恢复入口。现在 `LiteTray` 直接持 state，菜单也去掉连发暂停项。
      * 真正退出仍走托盘菜单 / 关闭确认弹窗里的「退出」。 */
-    if state.show_tray_icon() {
-        let tray_state = state.clone();
+    let backend: Backend = Arc::new(BackendService::new(
+        state.clone(),
+        config,
+        crate::pack::PACK_FILE,
+    ));
+    if state.show_tray_icon() || start_in_tray {
+        let service = backend.clone();
         crate::util::spawn_supervised("lite-tray", move || {
             match crate::lite_tray::LiteTray::new(
-                tray_state.clone(),
-                tray_state.should_exit.clone(),
+                state.clone(),
+                state.should_exit.clone(),
+                start_in_tray,
             ) {
                 Ok(tray) => {
+                    let _session = service.tray_online();
                     if let Err(e) = tray.run_message_loop() {
                         crate::util::crash_log("LITE_TRAY_LOOP", &e.to_string());
                     }
@@ -132,12 +140,9 @@ pub fn run() -> anyhow::Result<()> {
             }
         });
     }
-
-    let backend: Backend = Arc::new(BackendService::new(
-        state,
-        config,
-        crate::pack::PACK_FILE,
-    ));
+    if start_in_tray && !backend.wait_for_window() {
+        return Ok(());
+    }
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1000.0, 760.0])

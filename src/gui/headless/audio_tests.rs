@@ -84,6 +84,8 @@ fn full_and_lite_offer_one_working_opt_in_per_enhanced_mode() {
                     .collect::<Vec<_>>()
             };
             assert_eq!(positions("检测到的手柄接口：飞智 Flydigi、机械师 Machenike G5 Pro").len(), 1);
+            assert_eq!(positions("原生手柄震动").len(), 1);
+            assert!(positions("蓝牙震动（PS5 / NS Pro / Steam）").is_empty());
             let buttons = positions("新算法测试");
             let hints = positions(
                 "切换窗口的时候产生震动是正常的，是智能算法正在提取样本进行重新识别",

@@ -22,6 +22,7 @@ mod capture;
 mod config_store;
 mod devices;
 mod mappings;
+pub(crate) mod startup;
 mod vibration;
 
 use std::collections::VecDeque;
@@ -45,6 +46,7 @@ pub struct BackendService {
     pub(crate) update: UpdateManager,
     pub(crate) events: RwLock<VecDeque<UiEvent>>,
     started_at: Instant,
+    tray_ready: std::sync::atomic::AtomicBool,
 }
 
 impl BackendService {
@@ -79,6 +81,7 @@ impl BackendService {
             update: UpdateManager::new(),
             events: RwLock::new(VecDeque::new()),
             started_at: Instant::now(),
+            tray_ready: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -286,7 +289,10 @@ impl BackendService {
             phase: format!("{:?}", s.phase),
             latest_version: s.latest.as_ref().map(|r| r.version.clone()),
             latest_notes: s.latest.as_ref().map(|r| r.notes.clone()),
-            error: s.error.clone(),
+            error: s.error.clone().or_else(|| match &s.download.as_ref()?.state {
+                crate::update::DownloadState::Failed(message) => Some(message.clone()),
+                _ => None,
+            }),
             done: s.done,
             total: s.total,
             active_channel: s.active.map(|c| c.key().to_string()),

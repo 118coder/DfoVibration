@@ -408,6 +408,7 @@ mod memory_tests {
             update: crate::update::UpdateManager::new(),
             events: RwLock::new(Default::default()),
             started_at: std::time::Instant::now(),
+            tray_ready: std::sync::atomic::AtomicBool::new(false),
         };
         (b, path)
     }

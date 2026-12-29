@@ -75,7 +75,7 @@ pub struct LiteTray {
 
 impl LiteTray {
     /// 创建简版托盘。`state` 由装配层直接传入，不需要任何全局注册。
-    pub fn new(state: Arc<AppState>, should_exit: Arc<AtomicBool>) -> Result<Self> {
+    pub fn new(state: Arc<AppState>, should_exit: Arc<AtomicBool>, quiet: bool) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None)? };
         let window_class = w!("DfoLiteTrayWindowClass");
 
@@ -149,7 +149,7 @@ impl LiteTray {
         copy_wide(&mut nid.szTip, LITE_APP_TITLE);
 
         if !unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool() {
-            unsafe { DestroyWindow(hwnd) };
+            unsafe { let _ = DestroyWindow(hwnd); }
             return Err(anyhow!("Failed to add Lite tray icon (Shell_NotifyIconW NIM_ADD)"));
         }
 
@@ -159,10 +159,12 @@ impl LiteTray {
             state,
             should_exit,
         };
-        let translations = CachedTranslations::new(tray.state.language());
-        let msg = translations.tray_notification_launched().to_string();
-        if let Err(e) = tray.show_balloon(&msg) {
-            crate::util::crash_log("LITE_TRAY_BALLOON", &e.to_string());
+        if !quiet {
+            let translations = CachedTranslations::new(tray.state.language());
+            let msg = translations.tray_notification_launched().to_string();
+            if let Err(e) = tray.show_balloon(&msg) {
+                crate::util::crash_log("LITE_TRAY_BALLOON", &e.to_string());
+            }
         }
         Ok(tray)
     }
@@ -225,13 +227,10 @@ impl LiteTray {
                 if !hwnd.is_invalid() {
                     let _ = ShowWindowAsync(hwnd, SW_RESTORE);
                     let _ = SetForegroundWindow(hwnd);
-                } else {
-                    crate::util::crash_log("LITE_TRAY_RESTORE", "FindWindowW 返回无效句柄");
                 }
-            } else {
-                crate::util::crash_log("LITE_TRAY_RESTORE", "FindWindowW 未找到 Lite 主窗口");
             }
         }
+        // 登录启动时主窗口尚未创建，请求位会唤起首次开窗。
         state.request_show_window();
     }
 

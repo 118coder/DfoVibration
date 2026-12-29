@@ -1,5 +1,32 @@
 # DfoVibration-V3 (原 SorahkDFO) — 交接文档 (HANDOFF)
 
+## 2026-12-29：R2.22 蓝牙自动版（本地测试，替代下方手动蓝牙选项）
+
+基线 `ca5437b`，仍在 `fix/r222-user-feedback-1229`。仅调整蓝牙默认行为和界面，沿用现有 USB / 蓝牙协议、音频算法、Xbox / XInput、自启和下载逻辑。版本号、正式包及上轮测试包不动。
+
+1. 新配置和底层原生输出默认允许蓝牙。`NativeHapticsConfig.bluetooth` 保留字段名和写出位置，但反序列化时固定为 `true`。遇到旧 `false` 时不要求用户改文件，也不为此在读取时重写配置；正常保存后才写回 `true`。原生总开关 `enabled`、音频开关均保留。
+2. 完整版和 Lite 共用 `native_output_row`，删掉独立的蓝牙选项和勾选提示。`BackendService::set_native_output_enabled` 只保存原生总开关，失败恢复旧值。保留底层 `set_bluetooth` 接口及停震测试。
+3. 触发非零震动时，若尚未打开原生设备，按 USB → 蓝牙扫描；仅维持一个原生连接。新插入 USB 不抢占现有连接。想主动重选，关开原生总开关后点马达自检。与原生通道并行的 XInput 不属于这个单设备限制。
+4. 验收步骤见 `docs/反馈验收-20261229.md`。当前未检测到 DualSense / Edge，模拟报告不能证明手感；发版前请用实体手柄核对自检、游戏音频、停震、按键和重连。
+5. 本轮验收：E 盘离线编译，`SORAHK_NO_AUTO_INJECT=1`，使用上轮的 `system-allocator` 本机构建参数。`cargo test --profile iter --locked --offline --features system-allocator --tests --no-fail-fast -- --test-threads=1 --skip poller_captures_synthesized_keys --skip stuck_key`：24 个目标，1,429 通过、0 失败、11 忽略、2 过滤（含库和主程序的重复用例，跳过需要实际键盘交互的测试）。覆盖新旧配置和压缩包读写、两版界面、蓝牙直连、双接口优先 USB、USB 握手失败切蓝牙、归零和重启输出。
+6. `CARGO_PROFILE_RELEASE_OPT_LEVEL=z`，`cargo build --release --locked --offline --features system-allocator --bin sorahk --bin sorahk-lite`。完整版 9,372,160 字节，MD5 `80507be4aee6fc30dcc735ecf6ff083c`；Lite 6,615,552 字节，MD5 `360cf991a01954dd69f708060aa01ddc`。校验双包、旧版文件及中文路径；用完整版的无头模式渲染两版深浅色界面，共 32 张，未运行正常游戏模式或改动本机自启。
+
+## 2026-12-29：R2.22 用户反馈（本地测试，未发版）
+
+基线 `8d8d653`，分支 `fix/r222-user-feedback-1229`。版本、依赖、配置结构和正式包不动。
+
+1. 原生蓝牙：原有 `native_haptics.bluetooth` 默认关，缺界面入口。`audio_hero` → `BackendService::set_native_output` 先保存再热切换；完整设置弹窗保存回灌实时值。协议、音频算法、USB 优先和 Xbox 输出均不改。蓝牙会切换手柄输入模式，故不替用户默认打开。
+2. 登录后台：`backend/startup.rs` 管理当前用户的 `DfoVibration (Tray)` 启动项，需用户自己勾选；同名未知命令不覆盖，两版互换需点击。带 `--start-in-tray` 时先切到程序目录，起引擎和托盘，待显示请求才建 eframe 窗口。托盘失败或丢失时恢复前台。手动启动不变，用户原来自建的启动项需自行停用。测试不改真实启动项。
+3. 下载：`Snapshot.download` 独立记录版本、产品和状态。复查清单不丢结果；只用原来下载的版本号准备同版升级。关闭面板不取消，退出程序不支持续传。完成提示可收起，设置中仍有目录入口。手动点升级前不会替换正在使用的程序。
+
+4. 构建：默认分配器不变。本机 Rust GNU + Zig 编译 `libmimalloc-sys 0.1.49` 时忽略 `const_seg`，最小分配程序也返回 `0xc0000005`；开启 `-fms-extensions` 后多线程分配仍卡住。因此只给本次本地验证显式加 `--features system-allocator`，沿用 Rust 的系统分配器。未改默认 CI、依赖版本、`Cargo.lock` 或正式包。Windows GNU 的系统导入库用 GNU `dlltool` 生成，不能混用此前的 Zig 导入库缓存。
+
+验收：见 `docs/反馈验收-20261229.md`。未接实体 DualSense，不把模拟报文当真机实测。不要把此测试包作为 R2.22 正式包覆盖发布。
+
+- 本机 Windows x64 GNU，E 盘独立目录，`SORAHK_NO_AUTO_INJECT=1`。`cargo test --locked --profile iter --features system-allocator --tests --no-fail-fast -- --test-threads=1 --skip poller_captures_synthesized_keys --skip stuck_key`：24 个测试目标，1,428 通过、0 失败、11 ignored、2 filtered（包含 lib / bin 重复执行）。并行编译时 C 模式耗时有一次 12.77 ms 超线；未改测试和算法，单独复测 3.96 / 3.42 / 4.28 ms，串行整套通过。
+- `CARGO_PROFILE_RELEASE_OPT_LEVEL=z`，`cargo build --release --locked --features system-allocator --bin sorahk --bin sorahk-lite`。完整版 9,373,184 字节，MD5 `9809318049d2c9d21390c4fc82706d60`；Lite 6,616,576 字节，MD5 `14178aecad35c3d381e53bbcf693e0a4`。两者均低于 11,000,000 字节。完整版的无头模式成功导出 9 张完整版和 7 张 Lite 界面；未运行正常游戏模式、未实际改自启、未执行真实升级或登录重启。
+- 关键回归：USB 优先、PS5 / Edge 的 0x31、停震和再次开启、蓝牙勾选的 pack 往返；托盘丢失和退出、启动路径空格与中文；下载至 38% 点击关闭并从右下角重新打开、完成与取消、不同版本隔离。测试目录与正式版分开，若曾开启测试版自启，删除或换目录前先取消勾选。
+
 ## 2026-12-28：R2.22 发版交接
 
 - R2.21 后的 #50、#51、#53、#54 一起发版。基线 `98b4ce1`；运行代码仅改 `src/update/mod.rs` 的 `APP_VERSION`，未改依赖或编译参数。说明见 `docs/release/notes/R2.22.md`。

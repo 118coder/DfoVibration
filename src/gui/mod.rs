@@ -372,6 +372,9 @@ pub struct SorahkGui {
     pub(crate) update_toast_at: Option<std::time::Instant>,
     /// 已为哪个版本弹过浮窗 (同版本每会话只弹一次, 免得反复打扰)
     pub(crate) update_toast_ver: Option<String>,
+    /// 仅收起已结束的下载提示，不清除任务；下一次下载重新显示。
+    pub(crate) download_notice_hidden: bool,
+    pub(crate) update_action_error: Option<String>,
     /// ★R2.21 已解压就绪的升级包 (点"重启并升级"时执行)
     pub(crate) pending_upgrade: Option<crate::update::installer::PendingUpgrade>,
 }
@@ -560,6 +563,8 @@ impl SorahkGui {
             show_update_dialog: false,
             update_toast_at: None,
             update_toast_ver: None,
+            download_notice_hidden: false,
+            update_action_error: None,
             pending_upgrade: None,
         }
     }

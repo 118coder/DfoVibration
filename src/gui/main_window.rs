@@ -512,7 +512,7 @@ impl SorahkGui {
 
                 let button_width = 320.0;
                 let button_height = 32.0;
-                let tray_enabled = self.backend.with_config(|c| c.show_tray_icon);
+                let tray_enabled = self.backend.tray_available();
 
                 if tray_enabled {
                     let minimize_btn = egui::Button::new(

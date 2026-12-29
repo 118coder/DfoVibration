@@ -5,6 +5,31 @@
 use super::BackendService;
 
 impl BackendService {
+    /// 原生输出独立于音频开关。仅在配置保存成功后切换 writer 的设备代次。
+    pub(crate) fn set_native_output_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        use crate::ui_api::Commit;
+        let old = self.with_config(|c| c.native_haptics.enabled);
+        if let Err(err) = self.update_config(Commit::SaveConfigOnly, |c| {
+            c.native_haptics.enabled = enabled;
+        }) {
+            self.update_config(Commit::Memory, |c| c.native_haptics.enabled = old)?;
+            return Err(err);
+        }
+        crate::native_haptics::set_enabled(enabled);
+        Ok(())
+    }
+
+    /// 打开了 HID 接口不代表玩家已经感受到震动。
+    pub(crate) fn native_output_name(&self) -> Option<&'static str> {
+        use crate::native_haptics::NativePad;
+        match crate::native_haptics::active_pad() {
+            NativePad::None => None,
+            NativePad::DualSense => Some("PS5 DualSense"),
+            NativePad::SwitchPro => Some("NS Pro"),
+            NativePad::SteamLegacy | NativePad::SteamIbex => Some("Steam"),
+        }
+    }
+
     // ── 设备枚举 (只读探测，对话框打开时自行节流调用) ───────────────────
 
     pub fn enumerate_xinput_devices(&self) -> Vec<crate::xinput::XInputDeviceInfo> {

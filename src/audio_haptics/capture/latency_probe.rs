@@ -2,10 +2,9 @@
 //! 同一版解码/DSP/仲裁，单独比较定时每拍一包与生产 Clock 策略。不是声卡或手柄延迟。
 use super::*;
 use crate::audio_haptics::{
-    dsp::Analyzer,
-    finish_tick,
     mapping::EngineParams,
     pcm::{Packet, SampleKind},
+    pipeline::{Meter, Pipeline},
 };
 use crate::config::{AppConfig, AudioHapticsConfig};
 use crate::state::{AppState, audio_state::AUDIO_ALGO_D};
@@ -47,9 +46,9 @@ fn run(mode: u8, events: bool) -> Value {
     let ah = &state.audio_hap;
     let epoch = ah.audio_output_epoch();
     let token = ah.audio_config_token();
-    let mut an = Analyzer::with_test(48000.0, mode, true);
+    let mut an = Pipeline::new(48000, 2, 3, mode, true);
     let mut guard = DutyGuard::new();
-    let (mut onset, mut log) = (0, 0);
+    let mut meter = Meter::default();
     let mut pcm = Packet::new(SampleKind::F32, 48000, 2);
     let bytes: Vec<Vec<u8>> = (0..N)
         .map(|k| {
@@ -113,41 +112,20 @@ fn run(mode: u8, events: bool) -> Value {
             pcm.bytes.clear();
             pcm.bytes.extend(bytes[k].iter().copied());
             let data = pcm.decode().unwrap();
-            let (pan, signal) = if d {
-                ((1.0, 1.0), super::super::stereo_has_signal(data, 2))
-            } else {
-                an.push_interleaved(data, 2)
-            };
-            finish_tick(
-                &state,
-                &mut an,
-                &pan,
-                signal,
-                d.then_some((data, 2)),
-                &mut onset,
-                &mut log,
-                &params,
-                epoch,
-                token,
-                &mut guard,
-            );
+            an.finish_tick(&state, data, &params, epoch, token, &mut guard, &mut meter);
             total.push(arrived.elapsed().as_nanos() as u64);
             if let Some(at) = *written.lock().unwrap() {
                 to_sink.push(at.duration_since(arrived).as_nanos() as u64);
             }
         } else if d && step {
-            finish_tick(
+            an.finish_tick(
                 &state,
-                &mut an,
-                &(1.0, 1.0),
-                false,
-                None,
-                &mut onset,
-                &mut log,
+                &[],
                 &EngineParams::load(ah),
                 epoch,
                 token,
                 &mut guard,
+                &mut meter,
             );
         }
         if events {
@@ -174,7 +152,7 @@ fn run(mode: u8, events: bool) -> Value {
 #[test]
 #[ignore = "手动计时：受主机调度影响，CI 不限制墙钟时间"]
 fn audio_latency_probe() {
-    for mode in 1..=3 {
+    for mode in 1..=4 {
         let flip = std::env::var_os("SORAHK_REVERSE_PROBE").is_some() ^ (mode == 2);
         for events in [flip, !flip] {
             println!("AUDIO_TIMINGS={}", run(mode, events));

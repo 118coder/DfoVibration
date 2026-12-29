@@ -33,43 +33,15 @@ pub fn audio_status_name(status: u8) -> &'static str {
     }
 }
 
-/// ★C 模式 音频算法模式编号 (algorithm_mode 原子量取值)。
-pub const AUDIO_ALGO_A: u8 = 0; // A 经典 (智能层旁路)
-pub const AUDIO_ALGO_B: u8 = 1; // B AI 智能 (SmartEnhancer)
-pub const AUDIO_ALGO_C: u8 = 2; // C 事件模式 (B 下一代: 多带事件 + BGM 筛选)
-/// ★D 模式 独立 XBOX 音频算法（参考计算核心的 `xbox.*` 路线；
-/// 默认「Xbox 均衡」= 原版核心默认参数，其余档为 Xbox 参数变体；不走 B 增强层）。
-pub const AUDIO_ALGO_D: u8 = 3;
+// 编号、解析和显示字母取自配置契约，保留原来的公共路径。
+pub use crate::config::audio_snapshot::{
+    AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D, AUDIO_ALGO_E,
+    algorithm_mode_name, resolve_algorithm_mode,
+};
 
-/// 算法模式编号 → 名 (GUI/日志用)。
-pub fn algorithm_mode_name(m: u8) -> &'static str {
-    match m {
-        AUDIO_ALGO_B => "B",
-        AUDIO_ALGO_C => "C",
-        AUDIO_ALGO_D => "D",
-        _ => "A",
-    }
-}
-
-/// ★C/D 模式 模式解析 (纯函数, 可单测; 语义对齐设计文档 §5.2):
-/// * `Some("a"/"b"/"c"/"d")` = 显式选择 (大小写不敏感; "d" = 原版独立 Xbox 路线);
-/// * `Some(其他)` = 非法 → 降级 B (调用方记一次日志);
-/// * `None` = 旧配置无此字段 → 由 smart_enabled 推导 (升级零变化)。
-pub fn resolve_algorithm_mode(mode_cfg: Option<&str>, smart_enabled: bool) -> u8 {
-    match mode_cfg {
-        Some(m) if m.eq_ignore_ascii_case("a") => AUDIO_ALGO_A,
-        Some(m) if m.eq_ignore_ascii_case("b") => AUDIO_ALGO_B,
-        Some(m) if m.eq_ignore_ascii_case("c") => AUDIO_ALGO_C,
-        Some(m) if m.eq_ignore_ascii_case("d") => AUDIO_ALGO_D,
-        Some(_) => AUDIO_ALGO_B,
-        None => {
-            if smart_enabled {
-                AUDIO_ALGO_B
-            } else {
-                AUDIO_ALGO_A
-            }
-        }
-    }
+/// 只有 A/B/C 的频谱分析器能产生自动校准结果。
+pub const fn supports_audio_calibration(mode: u8) -> bool {
+    matches!(mode, AUDIO_ALGO_A | AUDIO_ALGO_B | AUDIO_ALGO_C)
 }
 
 /// GUI 遥测 (引擎 try_lock 写, GUI try_lock 读; 拿不到锁跳过本帧, 永不阻塞)。
@@ -181,7 +153,7 @@ pub struct AudioHapState {
     /// 持续时间/收尾影响 % 0..=100
     pub smart_duration: AtomicU32,
     // ── ★C/D 模式 参数镜像 ──
-    /// 音频算法模式 (AUDIO_ALGO_A/B/C/D; 由 audio_algorithm_mode + smart_enabled 解析)
+    /// 音频算法模式 (A–E，由 audio_algorithm_mode + smart_enabled 解析)
     pub algorithm_mode: AtomicU8,
     /// 当前模式的实验开关，和模式一起在配置代际内发布。
     pub separation_test: AtomicBool,
@@ -459,7 +431,7 @@ impl AudioHapState {
         let wl_enabled = c.whitelist_enabled || c.whitelist_filter;
         let by_process = c.whitelist_mode.eq_ignore_ascii_case("process");
         let by_macro = !c.whitelist_source.eq_ignore_ascii_case("custom");
-        let mode = resolve_algorithm_mode(c.audio_algorithm_mode.as_deref(), c.smart_enabled);
+        let mode = c.resolved_mode();
         let test = c.separation_test.enabled(mode);
         let mut reopen = self.enabled.load(rel) != c.enabled
             || self.whitelist_enabled.load(rel) != wl_enabled
@@ -516,10 +488,9 @@ impl AudioHapState {
         self.smart_enabled.store(c.smart_enabled, rel);
         self.smart_strength.store(c.smart_strength_pct.clamp(0, 100), rel);
         self.smart_duration.store(c.smart_duration_pct.clamp(0, 100), rel);
-        /* ★C/D 模式: 解析显式模式字段 (None = 旧配置按 smart_enabled 推导)。
-         * 非法字符串降级 B 并记一次日志 (不刷屏)。 */
+        // 直接比较解析出的键，避免滑杆每次变动都分配小写字符串。
         if let Some(raw) = c.audio_algorithm_mode.as_deref() {
-            if !matches!(raw.to_ascii_lowercase().as_str(), "a" | "b" | "c" | "d") {
+            if !raw.eq_ignore_ascii_case(algorithm_mode_name(mode)) {
                 static LOGGED: AtomicBool = AtomicBool::new(false);
                 if !LOGGED.swap(true, Ordering::Relaxed) {
                     crate::vibration::vib_log(&format!(
@@ -528,7 +499,7 @@ impl AudioHapState {
                 }
             }
         }
-        if reopen || mode == AUDIO_ALGO_D {
+        if reopen || !supports_audio_calibration(mode) {
             self.calibrate_until.store(0, rel);
             self.calib_result.store(0, rel);
         }
@@ -543,15 +514,16 @@ impl AudioHapState {
         /* ★R2.25 混合震动: 把开关 + DLL 接收强度推到唯一输出仲裁状态。
          * 状态只存在 arbiter 一份, 不在 audio_state 重复镜像, 避免漂移。 */
         self.output_arbiter.set_hybrid(
-            c.hybrid_enabled,
+            // 影音播放没有战斗事件。只旁路当下的门控，保留原配置和全局增益。
+            c.hybrid_enabled && mode != AUDIO_ALGO_E,
             c.dll_blend_pct,
             c.smart_output_gain_pct,
         );
         /* 结束边界: 再次同锁推进 epoch + 清 audio + dispatch；旧批次已无法进入。 */
         let _ = self.output_arbiter.invalidate_audio();
-        if !c.enabled {
-            /* 仅状态/遥测；输出已在上一行同一把仲裁锁内清空。 */
-            self.set_idle(AUDIO_STATUS_OFF);
+        if !c.enabled || reopen {
+            // 切模式或音源后，扳机读取的音频电平也不能继续沿用上次输出。
+            self.set_idle(if c.enabled { AUDIO_STATUS_WAIT_SOUND } else { AUDIO_STATUS_OFF });
         }
         self.audio_config_seq.fetch_add(1, Ordering::Release);
         drop(_writer);
@@ -612,7 +584,7 @@ impl AudioHapState {
     pub fn publish_calibration_result(&self, value: u32, token: u64) -> bool {
         let _writer = self.audio_config_write.lock().unwrap_or_else(|e| e.into_inner());
         if !self.audio_config_stable(token)
-            || self.algorithm_mode.load(Ordering::Relaxed) == AUDIO_ALGO_D
+            || !supports_audio_calibration(self.algorithm_mode.load(Ordering::Relaxed))
         {
             return false;
         }
@@ -624,7 +596,7 @@ impl AudioHapState {
     /// 结束后给出建议门槛 (写入 calib_result, 由 GUI 取走应用)。
     pub fn request_calibration(&self) {
         let _writer = self.audio_config_write.lock().unwrap_or_else(|e| e.into_inner());
-        if self.algorithm_mode.load(Ordering::Relaxed) == AUDIO_ALGO_D {
+        if !supports_audio_calibration(self.algorithm_mode.load(Ordering::Relaxed)) {
             self.calibrate_until.store(0, Ordering::Relaxed);
             self.calib_result.store(0, Ordering::Relaxed);
             return;
@@ -756,6 +728,67 @@ mod tests {
         c.attack_pct = 6;
         s.apply_config(&c);
         assert_eq!(s.d_profile_id.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn cinema_temporarily_bypasses_game_gate_but_keeps_gain_and_whitelist() {
+        use crate::vibration::output::{Contribution, OutputSink, SubmitOutcome};
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::Arc;
+
+        #[derive(Default, Clone)]
+        struct Monitor(Arc<Mutex<Contribution>>);
+        impl OutputSink for Monitor {
+            fn write(&self, frame: Contribution, _: bool) -> bool {
+                *self.0.lock().unwrap() = frame;
+                true
+            }
+        }
+
+        let sink = Monitor::default();
+        let mut state = AudioHapState::default();
+        state.set_output_sink(Box::new(sink.clone()));
+        let mut c = AudioHapticsConfig {
+            enabled: true,
+            hybrid_enabled: true,
+            dll_blend_pct: 30,
+            smart_output_gain_pct: 50,
+            whitelist_enabled: true,
+            whitelist_source: "custom".into(),
+            whitelist_processes: vec!["player.exe".into()],
+            ..Default::default()
+        };
+        let audio = Contribution { left: 30_000, right: 10_000 };
+        let submit = || state.submit_audio_block(
+            state.audio_output_epoch(), audio, true, state.audio_config_token(),
+        );
+        state.apply_config(&c);
+        assert_eq!(submit(), SubmitOutcome::Suppressed);
+        state.request_calibration();
+        c.audio_algorithm_mode = Some("E".into());
+        state.apply_config(&c);
+        assert_eq!(state.algorithm_mode.load(Relaxed), AUDIO_ALGO_E);
+        assert!(state.whitelist_enabled.load(Relaxed));
+        assert!(!state.whitelist_source_macro.load(Relaxed));
+        assert_eq!(*state.whitelist_processes.lock().unwrap(), c.whitelist_processes);
+        state.request_calibration();
+        assert_eq!(state.calibrate_until.load(Relaxed), 0);
+        assert!(!state.publish_calibration_result(111, state.audio_config_token()));
+        assert_eq!(submit(), SubmitOutcome::Sent);
+        assert_eq!(*sink.0.lock().unwrap(), Contribution { left: 15_000, right: 5_000 });
+
+        let old_epoch = state.audio_output_epoch();
+        let old_token = state.audio_config_token();
+        c.audio_algorithm_mode = Some("b".into());
+        state.apply_config(&c);
+        assert!(c.hybrid_enabled);
+        assert_eq!(state.output(), (0, 0));
+        assert_eq!(*sink.0.lock().unwrap(), Contribution::ZERO);
+        assert_eq!(
+            state.submit_audio_block(old_epoch, audio, true, old_token),
+            SubmitOutcome::RejectedEpoch,
+        );
+        assert_eq!(submit(), SubmitOutcome::Suppressed);
     }
 
     #[test]

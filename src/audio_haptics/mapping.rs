@@ -70,7 +70,7 @@ pub struct EngineParams {
     pub smart_strength: u32,
     /// 智能增强对持续时间/收尾的影响 % (0..=100)。
     pub smart_duration: u32,
-    /// ★C 模式 音频算法模式 (state::audio_state::AUDIO_ALGO_A/B/C)。
+    /// 音频算法模式 (state::audio_state::AUDIO_ALGO_A 至 AUDIO_ALGO_E)。
     pub algorithm_mode: u8,
     /// D 稳定档位身份（0..6；255兼容旧配置），独立于显示名和可调倍率。
     pub d_profile_id: u8,
@@ -684,19 +684,36 @@ pub fn xbox_profile_id_for_name(name: &str) -> Option<&'static str> {
     })
 }
 
-/// 按当前震动模式取内置预设表：A 经典 = 六档原版；B/C = 三档精简；D = Xbox 原版七档。
-pub fn presets_for_mode(mode: u8) -> &'static [Preset] {
-    use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_D};
-    if mode == AUDIO_ALGO_A {
-        CLASSIC_PRESETS
-    } else if mode == AUDIO_ALGO_D {
-        XBOX_PRESETS
-    } else {
-        PRESETS
+/// E 影音只用总强度、左右强度和起振门槛。其余字段仅用于兼容共享预设格式。
+const fn cinema_preset(name: &'static str, master_gain_pct: u32, mask_threshold: u32) -> Preset {
+    Preset {
+        name,
+        master_gain_pct,
+        low_gain_pct: 100,
+        high_gain_pct: 100,
+        mask_threshold,
+        ..PRESETS[1]
     }
 }
 
-/// 受保护的内置预设名 (不允许被自定义保存覆盖/删除; 两张表的全部内置名都受保护 ——
+pub const CINEMA_PRESETS: &[Preset] = &[
+    cinema_preset("影院标准", 100, 200),
+    cinema_preset("夜间轻柔", 55, 320),
+    cinema_preset("动作增强", 130, 150),
+];
+
+/// A 经典、B/C 智能与事件、D Xbox、E 影音各自使用对应的内置表。
+pub fn presets_for_mode(mode: u8) -> &'static [Preset] {
+    use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_D, AUDIO_ALGO_E};
+    match mode {
+        AUDIO_ALGO_A => CLASSIC_PRESETS,
+        AUDIO_ALGO_D => XBOX_PRESETS,
+        AUDIO_ALGO_E => CINEMA_PRESETS,
+        _ => PRESETS,
+    }
+}
+
+/// 受保护的内置预设名 (不允许被自定义保存覆盖/删除; 所有表的全部内置名都受保护 ——
 /// 内置预设永远在代码里, 想改手感请另存新名字)。
 pub fn is_protected_preset(name: &str) -> bool {
     preset_by_name(name).is_some()
@@ -736,7 +753,8 @@ pub fn migrate_preset_name(old: &str) -> Option<&'static str> {
 /// 只改标签、不动参数：用户听到的手感不该因为改名而变。
 /// 调用点 = 两个装配根（`main.rs` / `src/lite.rs`）载入配置之后。
 pub fn migrate_preset_label(label: &mut String, mode: u8) {
-    use crate::state::audio_state::AUDIO_ALGO_A;
+    use crate::state::audio_state::{AUDIO_ALGO_A, AUDIO_ALGO_E};
+    if mode == AUDIO_ALGO_E { return; }
     let cur = label.clone();
     if mode == AUDIO_ALGO_A {
         let classic = match cur.as_str() {
@@ -759,13 +777,14 @@ pub fn migrate_preset_label(label: &mut String, mode: u8) {
     }
 }
 
-/// 按名字取预设 (找不到 → None)。三张表都查：B/C 三档、A 经典六档、D/Xbox 七档。
+/// 按名字取预设，包含 Xbox 旧别名。
 pub fn preset_by_name(name: &str) -> Option<&'static Preset> {
     if let Some(preset) = xbox_preset_by_name(name) { return Some(preset); }
     PRESETS
         .iter()
         .chain(CLASSIC_PRESETS.iter())
         .chain(XBOX_PRESETS.iter())
+        .chain(CINEMA_PRESETS.iter())
         .find(|p| p.name == name)
 }
 

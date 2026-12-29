@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use super::BackendService;
 use crate::state::audio_state::{
-    AudioHapState, AudioTelemetry, AUDIO_ALGO_D,
+    AudioHapState, AudioTelemetry, supports_audio_calibration,
 };
 use crate::ui_api::Commit;
 
@@ -148,9 +148,7 @@ impl BackendService {
         Ok(())
     }
 
-    /// A/B/C/D 算法选择的唯一写入口：同步 `smart_enabled` + `audio_algorithm_mode`
-    /// 双字段（A = false/"a"，B = true/"b"，C = true/"c"，D = true/"d"），避免两个字段各写一半
-    /// 导致界面显示与引擎实际模式不一致。
+    /// 算法选择的唯一写入口：同步旧开关、模式键与该模式的参数快照。
     pub fn set_audio_algorithm_mode(&self, mode: u8) {
         let changed = self.cfg.update_config(&self.app, Commit::Memory, |c| {
             let changed = c.audio_haptics.switch_mode(mode, initialize_audio_mode);
@@ -195,7 +193,7 @@ impl BackendService {
         let value = self.cfg.update_config(&self.app, Commit::Memory, |c| {
             let a = &mut c.audio_haptics;
             let value = self.app.audio_hap.calib_result.swap(0, Relaxed);
-            if value == 0 || a.resolved_mode() == AUDIO_ALGO_D { return 0; }
+            if value == 0 || !supports_audio_calibration(a.resolved_mode()) { return 0; }
             a.mask_threshold = value;
             a.capture_active_mode();
             self.app.audio_hap.apply_config(a);
@@ -311,9 +309,10 @@ impl BackendService {
 
     // ── ★R2.14 B 阶段: 音频页 GUI 所需的补充 API ────────────────────────
 
-    /// 内置预设表 (audio_haptics::mapping::PRESETS 静态切片; 顺序即 UI 展示顺序)。
+    /// 按当前模式查内置表，与首次初始化和界面保持一致。
     pub fn audio_builtin_presets(&self) -> &'static [crate::audio_haptics::mapping::Preset] {
-        crate::audio_haptics::mapping::PRESETS
+        let mode = self.app.audio_hap.algorithm_mode.load(Relaxed);
+        crate::audio_haptics::mapping::presets_for_mode(mode)
     }
 
     /// 当前内置档是否已调过参数；旧别名只参与查表，不改配置名称。
@@ -474,8 +473,8 @@ mod memory_tests {
     #[test]
     fn first_visit_uses_same_name_custom_then_restores_its_snapshot() {
         let (b, path) = backend("custom_first");
-        // 覆盖四个目标模式；先到 B，保证 A 也是未访问槽。
-        for mode in 0..=3 {
+        // 覆盖五个目标模式；先到 B，保证 A 也是未访问槽。
+        for mode in 0..=4 {
             let mut a = crate::config::AudioHapticsConfig::default();
             a.audio_algorithm_mode = Some(if mode == 0 { "b" } else { "a" }.into());
             let builtin = &crate::audio_haptics::mapping::presets_for_mode(mode)[0];
@@ -508,18 +507,52 @@ mod memory_tests {
     }
 
     #[test]
-    fn calibration_updates_current_slot_and_d_rejects_it() {
+    fn calibration_updates_current_slot_and_direct_modes_reject_it() {
         let (b, path) = backend("calibration");
         b.app.audio_hap.calib_result.store(377, Relaxed);
         assert_eq!(b.audio_apply_calib().unwrap(), 377);
         b.with_config(|c| assert_eq!(c.audio_haptics.mode_snapshots.a.as_ref().unwrap().mask_threshold, 377));
-        b.set_audio_algorithm_mode(3);
-        let before = b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics));
-        b.app.audio_hap.calib_result.store(999, Relaxed);
-        assert_eq!(b.audio_apply_calib().unwrap(), 0);
-        assert_eq!(b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics)), before);
+        for mode in [3, 4] {
+            b.set_audio_algorithm_mode(mode);
+            let before = b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics));
+            b.app.audio_hap.calib_result.store(999, Relaxed);
+            assert_eq!(b.audio_apply_calib().unwrap(), 0);
+            assert_eq!(b.with_config(|c| AudioModeSnapshot::capture(&c.audio_haptics)), before);
+        }
         b.set_audio_algorithm_mode(0);
         assert_eq!(b.with_config(|c| c.audio_haptics.mask_threshold), 377);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn cinema_presets_apply_to_runtime_and_reload_with_independent_levels() {
+        use crate::state::audio_state::AUDIO_ALGO_E;
+        let (b, path) = backend("cinema");
+        b.set_audio_algorithm_mode(AUDIO_ALGO_E);
+        let table = b.audio_builtin_presets();
+        assert_eq!(table.len(), 3);
+        b.with_config(|c| assert_eq!(c.audio_haptics.preset, "影院标准"));
+        for (p, (name, gain, threshold)) in table.iter().zip([
+            ("影院标准", 100, 200), ("夜间轻柔", 55, 320), ("动作增强", 130, 150),
+        ]) {
+            assert_eq!(p.name, name);
+            assert!(b.audio_preset_protected(name));
+            assert!(b.apply_audio_preset_by_name(name).unwrap());
+            let state = &b.app.audio_hap;
+            assert_eq!(state.master_gain.load(Relaxed), gain);
+            assert_eq!(state.mask_threshold.load(Relaxed), threshold);
+            assert_eq!(state.low_gain.load(Relaxed), 100);
+            assert_eq!(state.high_gain.load(Relaxed), 100);
+            b.with_config(|c| assert!(!BackendService::audio_builtin_preset_adjusted(&c.audio_haptics)));
+        }
+        b.update_audio_config(|a| { a.low_gain_pct = 73; a.high_gain_pct = 89; });
+        b.set_audio_algorithm_mode(1);
+        b.set_audio_algorithm_mode(AUDIO_ALGO_E);
+        let saved = AppConfig::load_from_file(&path).unwrap().audio_haptics;
+        assert_eq!(saved.resolved_mode(), AUDIO_ALGO_E);
+        assert_eq!(saved.preset, "动作增强");
+        assert_eq!((saved.low_gain_pct, saved.high_gain_pct), (73, 89));
+        assert!(BackendService::audio_builtin_preset_adjusted(&saved));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

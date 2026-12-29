@@ -102,7 +102,7 @@ impl Page {
             Page::Whitelist => "只允许列表内进程使用连发, 防止误触其他程序",
             Page::Vibration => "震动参数实时生效, 进图自动驱动",
             Page::JobPresets => "按职业加载震动预设, 滑块修改自动保存到 DfoVibration.pack",
-            Page::AudioHaptics => "听游戏声音自动震手柄 (免注入, 任何游戏); 独立开关, 不影响连发与 DLL 震动",
+            Page::AudioHaptics => "让手柄跟随游戏或影片的声音震动。看电影可选「E 影音」",
             Page::DfoSmart => "默认 ACT1 特供 方案 + 混合震动(30%) + 音频震动; 只保留最常用的调节",
             Page::TriggerRumble => "Xbox LT/RT 独立震动曲线; 可叠加音频反馈混合, 让扳机跟着音量节奏震",
             Page::ForceFeedback => "北通70 力反馈扳机: 原生行程出力 / 音频实时驱动, 仅按下扳机时触发",

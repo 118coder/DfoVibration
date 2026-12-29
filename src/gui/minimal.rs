@@ -113,23 +113,20 @@ impl SorahkGui {
     }
 
 
-    /// 极简页音频区: 总开关 + 实时状态 + A/B/C 算法选择。
+    /// 极简页音频区: 总开关 + 实时状态 + 音频算法选择。
     ///
     /// 所有玩家可见（不跟随 `dfo_player` 隐藏）；配置写入统一走
-    /// `backend.update_audio_config`，A/B/C 选择由 backend 同步双字段。
+    /// `backend.update_audio_config`，模式切换由后端负责参数记忆。
     fn render_minimal_audio_section(&mut self, ui: &mut egui::Ui) {
         use crate::state::audio_state::{
-            audio_status_name, resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C,
-            AUDIO_ALGO_D, AUDIO_STATUS_NO_DEVICE, AUDIO_STATUS_OFF, AUDIO_STATUS_PAUSED, AUDIO_STATUS_RUNNING,
+            audio_status_name, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D, AUDIO_ALGO_E,
+            AUDIO_STATUS_NO_DEVICE, AUDIO_STATUS_OFF, AUDIO_STATUS_PAUSED, AUDIO_STATUS_RUNNING,
             AUDIO_STATUS_WAIT_GAME, AUDIO_STATUS_WAIT_SOUND,
         };
         let th = self.theme();
-        let (mut audio_on, mut mode) = self.backend.with_config(|c| {
+        let (mut audio_on, mode, filtering) = self.backend.with_config(|c| {
             let a = &c.audio_haptics;
-            (
-                a.enabled,
-                resolve_algorithm_mode(a.audio_algorithm_mode.as_deref(), a.smart_enabled),
-            )
+            (a.enabled, a.resolved_mode(), a.whitelist_enabled)
         });
         let status = self.backend.audio_status_code();
 
@@ -200,49 +197,21 @@ impl SorahkGui {
         );
         ui.add_space(theme::SP_XS);
 
-        // A/B/C 三段选择 (定宽 300, 与上面两个大开关同宽域)
-        // ★R2.16b: 抽到 widgets::mode_segment, 与音频震动页共用同一视觉语言
-        let mode_idx = match mode {
-            AUDIO_ALGO_B => 1,
-            AUDIO_ALGO_C => 2,
-            AUDIO_ALGO_D => 3,
-            _ => 0,
-        };
-        if let Some(picked) = widgets::mode_segment4(
-            ui,
-            &th,
-            mode_idx,
-            &["A 经典", "B 智能", "C 事件", "D XBOX 音频"],
-            &[
-                "A 经典：原手感",
-                "B 智能：远近高低自适应",
-                "C 事件：BGM 筛选 + 事件包络",
-                "D XBOX 音频：自然、强劲、轻柔等七种手感",
-            ],
-            "minimal_audio_mode",
-            300.0,
-        ) {
-            let next = match picked {
-                0 => AUDIO_ALGO_A,
-                1 => AUDIO_ALGO_B,
-                2 => AUDIO_ALGO_C,
-                _ => AUDIO_ALGO_D,
-            };
-            if next != mode {
-                self.backend.set_audio_algorithm_mode(next);
-                ui.ctx().request_repaint();
-                mode = next;
-            }
+        if self.audio_mode_selector(ui, &th, mode, true) {
+            return;
         }
         ui.add_space(theme::SP_XS);
-        ui.label(th.hint_text(match mode_idx {
-            0 => "A 经典：原手感，逐字节不变",
-            1 => "B 智能：远近高低自适应",
-            2 => "C 事件：BGM 筛选 + 事件包络",
-            _ => "D XBOX 音频：七种手感，切回保留上次设置",
+        ui.label(th.hint_text(match mode {
+            AUDIO_ALGO_B => "B 智能：远近高低自适应",
+            AUDIO_ALGO_C => "C 事件：BGM 筛选 + 事件包络",
+            AUDIO_ALGO_D => "D XBOX 音频：七种手感，切回保留上次设置",
+            AUDIO_ALGO_E => "E 影音：左右跟随音效，保留低音，减轻对白震动。原声不变。",
+            _ => "A 经典：原手感，逐字节不变",
         }));
+        if mode == AUDIO_ALGO_E && filtering {
+            ui.label(th.hint_text("白名单非空时，请加上播放器或浏览器。"));
+        }
     }
-
 
     /// 极简模式页面: 连发开关 + 预设 + 震动开关。
     ///

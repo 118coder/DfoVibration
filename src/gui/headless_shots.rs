@@ -8,6 +8,7 @@
 //! sorahk.exe --headless-shots                   # 默认 work/headless_shots, 1180x760 深色
 //! sorahk.exe --headless-shots=D:\shots --headless-size=1600x1000 --headless-ppp=2
 //! sorahk.exe --headless-shots --headless-themes=dark,light
+//! sorahk.exe --headless-shots=D:\shots --headless-cinema --headless-size=1060x1240
 //! ```
 
 use std::path::PathBuf;
@@ -33,6 +34,8 @@ pub struct ShotPlan {
     pub scroll_steps: usize,
     /// ★R2.18 只导出**简版 (Lite)** 的界面 (两个页签 × 明暗 × 开关状态)。
     pub lite: bool,
+    /// 单独导出完整版与 Lite 的 E 影音模式，不改默认截图清单。
+    pub cinema: bool,
 }
 
 impl Default for ShotPlan {
@@ -51,6 +54,7 @@ impl Default for ShotPlan {
             dialogs: true,
             scroll_steps: 3,
             lite: false,
+            cinema: false,
         }
     }
 }
@@ -105,6 +109,9 @@ impl ShotPlan {
                 }
             } else if let Some(v) = arg.strip_prefix("--headless-scroll=") {
                 plan.scroll_steps = v.parse::<usize>().unwrap_or(3);
+            } else if arg == "--headless-cinema" {
+                plan.cinema = true;
+                found = true;
             } else if arg == "--headless-no-dialogs" {
                 plan.dialogs = false;
             } else if let Some(v) = arg.strip_prefix("--headless-lite-shots") {
@@ -125,6 +132,9 @@ impl ShotPlan {
 
 /// 跑完整套导出, 返回全部截图。
 pub fn run(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot>> {
+    if plan.cinema {
+        return run_cinema(plan, base_config);
+    }
     if plan.lite {
         return run_lite(plan, base_config);
     }
@@ -201,6 +211,39 @@ pub fn run(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot>
         }
     }
 
+    Ok(shots)
+}
+
+/// 仅在内存预览后端切换模式，避免在用户的配置中留下截图用的参数。
+fn run_cinema(plan: &ShotPlan, base_config: &AppConfig) -> anyhow::Result<Vec<Shot>> {
+    use crate::gui::lite::{Density, LitePage, LiteState};
+    use crate::state::audio_state::AUDIO_ALGO_E;
+
+    let mut shots = Vec::new();
+    for &dark in &plan.themes {
+        let suffix = if dark { "dark" } else { "light" };
+        let mut cfg = base_config.clone();
+        cfg.dark_mode = dark;
+        cfg.minimal_mode = false;
+        cfg.classic_mode = false;
+        cfg.audio_haptics.enabled = true;
+        let mut app = HeadlessGui::new(cfg, plan.opts.clone())?;
+        app.gui.skip_first_run_for_shot();
+        app.gui.set_prewarmed_textures(None, None, dark);
+        app.gui.backend.set_audio_algorithm_mode(AUDIO_ALGO_E);
+        app.gui.set_page(Page::AudioHaptics);
+        let out = app.warmup(4);
+        shots.push(app.headless.shot(&out, &format!("full-cinema-{suffix}"))?);
+
+        let mut st = LiteState::default();
+        st.page = LitePage::Audio;
+        st.density = Density::Pro;
+        for _ in 0..3 {
+            app.render_lite_once(&mut st);
+        }
+        let out = app.render_lite_once(&mut st);
+        shots.push(app.headless.shot(&out, &format!("lite-cinema-{suffix}"))?);
+    }
     Ok(shots)
 }
 

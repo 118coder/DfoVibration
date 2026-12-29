@@ -897,85 +897,32 @@ pub fn group_head(ui: &mut egui::Ui, th: &Theme, text: &str) {
     ui.add_space(SP_S);
 }
 
-/// ★R2.16b A/B/C 三档分段选择器 (公共组件, 极简模式与音频页共用同一视觉语言)。
-///
-/// 自绘理由: `selectable_label` 三个并排看起来像三个独立按钮, 用户不容易意识到
-/// "只能选一个"。分段滑块 (底槽 + 滑块 + 三段文字) 一眼就能看出是互斥档位。
-///
-/// - `selected`: 当前选中下标
-/// - `labels`: 三档短标签 (建议 4 字以内, 如 "A 经典")
-/// - `tips`: 三档 hover 全文说明
-/// - `id_salt`: 调用方给定, 避免两处控件 id 冲突
-/// 返回 Some(下标) 表示用户点了新的一档。
-pub fn mode_segment(
+/// 分段选择器。标签和提示必须同样长，音频模式、Lite 详细程度共用。
+pub fn mode_segment<const N: usize>(
     ui: &mut egui::Ui,
     th: &Theme,
     selected: usize,
-    labels: &[&str; 3],
-    tips: &[&str; 3],
+    labels: &[&str; N],
+    tips: &[&str; N],
     id_salt: &'static str,
     width: f32,
 ) -> Option<usize> {
-    let seg_h = 28.0_f32;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, seg_h), egui::Sense::hover());
-    let third = rect.width() / 3.0;
-    let id = egui::Id::new(id_salt);
-
-    // 底槽 + 滑块: 用右侧的强调色块表达"当前档位"
-    ui.painter().rect_filled(rect, 8.0, th.faint);
-    let thumb = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 2.0 + third * selected as f32, rect.top() + 3.0),
-        egui::vec2(third - 4.0, seg_h - 6.0),
-    );
-    ui.painter().rect_filled(thumb, 6.0, th.accent);
-
-    let mut picked = None;
-    for i in 0..3 {
-        let cell = egui::Rect::from_x_y_ranges(
-            (rect.left() + third * i as f32)..=(rect.left() + third * (i + 1) as f32),
-            rect.top()..=rect.bottom(),
-        );
-        let resp = ui
-            .interact(cell, id.with(i), egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tips[i]);
-        if resp.clicked() {
-            picked = Some(i);
-        }
-        ui.painter().text(
-            egui::pos2(rect.left() + third * (i as f32 + 0.5), rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            labels[i].to_string(),
-            egui::FontId::proportional(12.5),
-            if i == selected { egui::Color32::WHITE } else { th.text_weak },
-        );
+    if N == 0 {
+        return None;
     }
-    picked
-}
-
-/// ★D 模式: 四段选择器 (A/B/C/D)。与三段版同视觉语言，独立函数保证三段版零改动。
-pub fn mode_segment4(
-    ui: &mut egui::Ui,
-    th: &Theme,
-    selected: usize,
-    labels: &[&str; 4],
-    tips: &[&str; 4],
-    id_salt: &'static str,
-    width: f32,
-) -> Option<usize> {
     let seg_h = 28.0_f32;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, seg_h), egui::Sense::hover());
-    let cell_w = rect.width() / 4.0;
+    let cell_w = rect.width() / N as f32;
     let id = egui::Id::new(id_salt);
     ui.painter().rect_filled(rect, 8.0, th.faint);
-    let idx = selected.min(3);
+    let idx = selected.min(N - 1);
     let thumb = egui::Rect::from_min_size(
         egui::pos2(rect.left() + 2.0 + cell_w * idx as f32, rect.top() + 3.0),
         egui::vec2(cell_w - 4.0, seg_h - 6.0),
     );
     ui.painter().rect_filled(thumb, 6.0, th.accent);
     let mut picked = None;
-    for i in 0..4 {
+    for i in 0..N {
         let cell = egui::Rect::from_x_y_ranges(
             (rect.left() + cell_w * i as f32)..=(rect.left() + cell_w * (i + 1) as f32),
             rect.top()..=rect.bottom(),
@@ -990,8 +937,8 @@ pub fn mode_segment4(
         ui.painter().text(
             egui::pos2(rect.left() + cell_w * (i as f32 + 0.5), rect.center().y),
             egui::Align2::CENTER_CENTER,
-            labels[i].to_string(),
-            egui::FontId::proportional(12.0),
+            labels[i],
+            egui::FontId::proportional(if N == 3 { 12.5 } else { 12.0 }),
             if i == idx { egui::Color32::WHITE } else { th.text_weak },
         );
     }

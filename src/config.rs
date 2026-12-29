@@ -1626,7 +1626,7 @@ pub struct AudioHapticsConfig {
     #[serde(default)]
     pub capture_device_id: String,
     /// ★R2.25 DFO 混合震动开关: DLL 战斗事件当门控, 音频信号塑形轻重/节奏。
-    /// 仅 DFO 玩家可见可开; 关闭时两路走原 max 合成, 行为与旧版逐字节一致。
+    /// 关闭时两路按原逻辑取大值。E 影音暂时旁路事件门控，保留这里的开关。
     #[serde(default)]
     pub hybrid_enabled: bool,
     /// ★R2.25 DLL 震动接收强度 % (0..=100, 默认 0):
@@ -1648,9 +1648,8 @@ pub struct AudioHapticsConfig {
     /// 智能增强对"持续时间/收尾"的影响程度 % (0..=100)。
     #[serde(default = "default_ah_smart_duration")]
     pub smart_duration_pct: u32,
-    /// ★C 模式 音频算法选择: None = 旧配置 (无此字段, 由 smart_enabled 推导 A/B,
-    /// 行为与升级前逐字节一致); Some("a"/"b"/"c") = 显式模式, "c" = B 下一代事件层。
-    /// 非法字符串降级 B (记一次日志)。C 默认关闭 (None), 升级不改变现状。
+    /// 音频算法选择：a 经典、b 智能、c 事件、d Xbox、e 影音。
+    /// 旧配置无键时由 smart_enabled 推导 A/B，显式非法字符串降级 B。
     #[serde(default)]
     pub audio_algorithm_mode: Option<String>,
     /// ★C 模式 事件层增强 % (0..=100): 0 = 整层旁路 (逐字节回 B, 无损回退旋钮),

@@ -1,7 +1,7 @@
 //! Lite 音频震动页 —— 与主版**同一套卡片**，只按「详细程度」分级显示。
 //!
 //! ## 设计原则（R2.18 修正版）
-//! - **功能不削减**：A/B/C 智能模式、模式参数、手感调节、屏蔽、高级、预设管理、
+//! - **功能不削减**：音频模式、模式参数、手感调节、屏蔽、高级、预设管理、
 //!   备份分享 —— 主版音频页有的，简版一个不少。
 //! - **门槛降低**：页面顶部一个三档开关「简单 / 进阶 / 全部」，默认**简单**。
 //!   简单只显示"开 → 选场景 → 看效果"这条主链路；想调的人自己往下切一档，
@@ -21,7 +21,7 @@ use crate::config::AudioHapticsConfig;
 use crate::gui::SorahkGui;
 use crate::gui::theme::{SP_L, SP_M, SP_S, SP_XS, Theme};
 use crate::gui::widgets;
-use crate::state::audio_state::AudioTelemetry;
+use crate::state::audio_state::{AUDIO_ALGO_E, AudioTelemetry};
 
 use super::{Density, LitePage, LiteState, effective_whitelist_count, file_name};
 
@@ -36,26 +36,28 @@ impl SorahkGui {
         st: &mut LiteState,
     ) {
         let enabled = audio.enabled;
+        let mode = audio.resolved_mode();
+        let cinema = mode == AUDIO_ALGO_E;
         let calib = self.backend.audio_calibration_result();
 
         // ── 门槛开关（本页唯一的新概念）──
-        density_bar(ui, th, st);
+        density_bar(ui, th, st, cinema);
         ui.add_space(SP_M);
 
         // ① 总开关 + 状态 + 自检/校准（主版原卡）
-        self.audio_hero(ui, th, tele, status, enabled);
+        self.audio_hero(ui, th, tele, status, audio);
 
         // ①.5 生效范围（一行结论 + 跳转；完整管理在「白名单」页签）
         self.scope_row(ui, th, audio, tele, st);
 
-        // ② A / B / C 智能模式（完整保留）
+        // ② 音频模式（完整保留）
         if self.audio_smart_card(ui, th, audio, tele, enabled && status == crate::state::audio_state::AUDIO_STATUS_RUNNING) {
             ui.ctx().request_repaint();
             return; // 下一帧使用恢复后的模式参数，不让旧快照继续参与交互。
         }
 
         // 校准建议条（引擎给出更合适的门槛时才出现）
-        self.audio_calib_strip(ui, th, calib);
+        self.audio_calib_strip(ui, th, calib, mode);
 
         // ③ 场景预设
         self.audio_presets_card(ui, th, audio);
@@ -66,7 +68,7 @@ impl SorahkGui {
         // ── 进阶：模式专属参数 + 手感调节 ──
         if st.density >= Density::Pro {
             ui.add_space(SP_L);
-            section_head(ui, th, "进阶 · 模式参数与手感");
+            section_head(ui, th, if cinema { "进阶 · 震动力度" } else { "进阶 · 模式参数与手感" });
             self.audio_mode_params_card(ui, th, audio, tele);
             self.audio_tuning_card(ui, th, audio);
         }
@@ -74,7 +76,7 @@ impl SorahkGui {
         // ── 全部：预设管理 + 备份 + 屏蔽 + 高级 ──
         if st.density == Density::All {
             ui.add_space(SP_L);
-            section_head(ui, th, "全部 · 预设管理 / 屏蔽 / 高级");
+            section_head(ui, th, if cinema { "全部 · 预设管理与备份" } else { "全部 · 预设管理 / 屏蔽 / 高级" });
             widgets::split_cols(ui, 2, SP_L, |ui, i| {
                 if i == 0 {
                     self.audio_user_presets_card(ui, th, audio);
@@ -91,6 +93,8 @@ impl SorahkGui {
         if st.density != Density::All {
             ui.horizontal(|ui| {
                 ui.label(th.hint_text(match st.density {
+                    Density::Simple if cinema => "还可以分别调节左右震动力度",
+                    _ if cinema => "还可以管理和备份预设",
                     Density::Simple => "还有模式参数、手感调节、屏蔽、高级等设置 ——",
                     _ => "还有预设管理、屏蔽、高级等设置 ——",
                 }));
@@ -132,21 +136,21 @@ impl SorahkGui {
         let (color, text) = if !filtering {
             (
                 th.warn,
-                "对哪个游戏生效：听整个电脑（名单暂不生效）".to_string(),
+                "生效范围：听整个电脑（名单暂不生效）".to_string(),
             )
         } else if entries == 0 {
             (
                 th.hint,
-                "对哪个游戏生效：只听名单 —— 名单还是空的，现在所有程序都生效".to_string(),
+                "生效范围：名单为空，当前所有程序都生效".to_string(),
             )
         } else {
             let who = match fg {
                 Some(f) => format!("当前 {f}"),
-                None => "切到游戏即可生效".to_string(),
+                None => "切到目标程序即可生效".to_string(),
             };
             (
                 th.good,
-                format!("对哪个游戏生效：名单里的 {entries} 个 · {who}"),
+                format!("生效范围：名单里的 {entries} 个程序 · {who}"),
             )
         };
 
@@ -167,8 +171,8 @@ impl SorahkGui {
 /* ═══════════════════════ 门槛开关 ═══════════════════════ */
 
 /// 三档详细程度。用主版同款分段控件（`widgets::mode_segment`），
-/// 视觉上与音频页的 A/B/C 选择器是同一套语言。
-fn density_bar(ui: &mut egui::Ui, th: &Theme, st: &mut LiteState) {
+/// 与音频模式共用分段选择器。
+fn density_bar(ui: &mut egui::Ui, th: &Theme, st: &mut LiteState, cinema: bool) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("显示").size(12.5).color(th.text_weak));
         ui.add_space(SP_XS);
@@ -184,8 +188,8 @@ fn density_bar(ui: &mut egui::Ui, th: &Theme, st: &mut LiteState) {
             &["简单", "进阶", "全部"],
             &[
                 "简单：只显示最常用的几块（开关 / 模式 / 预设 / 实时）",
-                "进阶：再加模式参数与手感调节",
-                "全部：再加预设管理、备份分享、屏蔽与高级",
+                if cinema { "进阶：调节总强度和左右力度" } else { "进阶：再加模式参数与手感调节" },
+                if cinema { "全部：再加预设管理与备份分享" } else { "全部：再加预设管理、备份分享、屏蔽与高级" },
             ],
             "lite_density_segment",
             216.0,
@@ -199,6 +203,7 @@ fn density_bar(ui: &mut egui::Ui, th: &Theme, st: &mut LiteState) {
         ui.add_space(SP_S);
         ui.label(th.hint_text(match st.density {
             Density::Simple => "默认只看常用的，功能一个没少",
+            Density::Pro if cinema => "可分别调节左右震动力度",
             Density::Pro => "模式专属参数 + 手感调节已展开",
             Density::All => "与完整版音频页一致的完整参数",
         }));

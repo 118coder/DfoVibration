@@ -5,8 +5,8 @@
 //!
 //! 纪律 (沿用项目红线):
 //! - 尽力而为: 设备打不开/写失败只记日志, 不影响 XInput 主路径;
-//! - 蓝牙默认关: 发蓝牙报告会让手柄切到完整输入报告, 可能干扰现有 RawInput 识别
-//!   (horizon 项目踩过的坑), 需显式开启;
+//! - 默认在首次非零请求时自动选择一台设备，先 USB 后蓝牙；
+//!   蓝牙报告可能切换输入模式，USB 已可用时不访问蓝牙手柄;
 //! - 独立 writer 线程: HID 写可能阻塞, 绝不在震动回调线程里直接写;
 //! - 禁用、重新启用和退出：writer 归零并释放旧设备，旧帧不得跨代写出。
 //!
@@ -70,7 +70,7 @@ impl OutputGate {
 }
 
 static OUTPUT: OutputGate = OutputGate(AtomicU64::new(0));
-static BLUETOOTH: AtomicBool = AtomicBool::new(false);
+static BLUETOOTH: AtomicBool = AtomicBool::new(true);
 /// 当前 writer 打开的设备类型 (0=none, 1=DS, 2=NS, 3=SteamLegacy, 4=SteamIbex), 供 UI/诊断查询。
 static ACTIVE_PAD: AtomicU8 = AtomicU8::new(0);
 

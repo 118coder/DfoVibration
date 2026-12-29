@@ -223,8 +223,47 @@ fn full_config() -> AppConfig {
     }];
     c.current_preset = "快照A".to_string();
     c.vibration = full_vibration();
+    c.native_haptics.enabled = false;
     c.vibration_presets = vec![full_vib_preset()];
     c
+}
+
+#[test]
+fn bluetooth_is_automatic_with_new_or_incomplete_settings() {
+    use sorahk::config::NativeHapticsConfig;
+    let default = AppConfig::default().native_haptics;
+    assert!(default.enabled && default.bluetooth);
+    for fields in ["", "enabled = true", "bluetooth = false", "bluetooth = true"] {
+        let cfg: NativeHapticsConfig = toml::from_str(fields).unwrap();
+        assert_eq!(cfg, default, "{fields}");
+    }
+}
+
+#[test]
+fn legacy_pack_cannot_disable_bluetooth_but_keeps_the_master_switch() {
+    use sorahk::pack;
+    let path = temp_path("native_bluetooth").with_file_name("DfoVibration.pack");
+    let stored_bluetooth = || {
+        let doc = pack::read_doc(&path).unwrap().unwrap();
+        doc[pack::SEC_CONFIG]["native_haptics"]["bluetooth"].as_bool().unwrap()
+    };
+    let mut config = AppConfig::load_or_create(&path).unwrap();
+    assert!(stored_bluetooth());
+    for enabled in [true, false] {
+        config.native_haptics.enabled = enabled;
+        config.native_haptics.bluetooth = false;
+        config.save_config_only(&path).unwrap();
+        assert!(!stored_bluetooth());
+        let loaded = AppConfig::load_or_create(&path).unwrap();
+        assert_eq!(loaded.native_haptics.enabled, enabled);
+        assert!(loaded.native_haptics.bluetooth);
+        assert!(!stored_bluetooth(), "加载旧包不应强制回写");
+        loaded.save_config_only(&path).unwrap();
+        assert!(stored_bluetooth());
+        let saved = AppConfig::load_or_create(&path).unwrap();
+        assert_eq!(saved.native_haptics, loaded.native_haptics);
+    }
+    cleanup(&path);
 }
 
 #[test]
@@ -245,7 +284,7 @@ fn app_config_roundtrip_preserves_every_field() {
         language, guide_seen, minimal_mode, minimal_vib_preset_job,
         switch_key, input_timeout, interval, event_duration,
         worker_count, rawinput_capture_mode, xinput_capture_mode,
-        current_preset, dfo_player, whitelist_enabled,
+        current_preset, dfo_player, whitelist_enabled, native_haptics,
     );
     assert_eq!(
         loaded.window_rect_normal, orig.window_rect_normal,

@@ -175,7 +175,7 @@ impl SorahkGui {
         /* ── 关闭请求: 有托盘时先弹确认 (最小化到托盘 / 退出 / 取消) ──
          * 系统标题栏的 ✕ 已不存在 (自绘), 但托盘"退出"和 Alt+F4 仍会走 close_requested。
          * `should_exit` 已经是真退出 → 放行; 否则拦下来问一句。 */
-        let tray_enabled = self.backend.with_config(|c| c.show_tray_icon);
+        let tray_enabled = self.backend.tray_available();
         if ctx.input(|i| i.viewport().close_requested()) && !self.backend.should_exit() {
             if tray_enabled {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

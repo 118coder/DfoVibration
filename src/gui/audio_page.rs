@@ -494,6 +494,32 @@ impl SorahkGui {
         }
     }
 
+    /// 两版只显示原生震动总开关，连接方式由设备扫描自动选择。
+    fn native_output_row(&self, ui: &mut egui::Ui, th: &Theme) {
+        let mut enabled = self.backend.with_config(|c| c.native_haptics.enabled);
+        let changed = ui.horizontal_wrapped(|ui| {
+            let changed = ui.checkbox(&mut enabled, "原生手柄震动")
+                .on_hover_text("PS5、NS Pro、Steam 自动识别有线和蓝牙，优先有线。此开关不影响 Xbox / XInput。")
+                .changed();
+            if enabled && let Some(name) = self.backend.native_output_name() {
+                ui.label(th.hint_text(format!("已打开：{name}")));
+            }
+            changed
+        }).inner;
+        let err_id = ui.id().with("native-output-error");
+        if changed {
+            let result = self.backend.set_native_output_enabled(enabled);
+            ui.data_mut(|d| match result {
+                Ok(()) => d.remove::<String>(err_id),
+                Err(err) => d.insert_temp(err_id, format!("未能保存，已恢复原设置：{err}")),
+            });
+            ui.ctx().request_repaint();
+        }
+        if let Some(error) = ui.data(|d| d.get_temp::<String>(err_id)) {
+            ui.colored_label(th.warn, error);
+        }
+    }
+
     /// ① 状态头: 图标 + 称呼 + 状态点 + 总开关 + 快捷自检/校准。
     pub(super) fn audio_hero(
         &mut self,
@@ -538,6 +564,8 @@ impl SorahkGui {
             });
 
             self.pad_brand_line(ui, th);
+            ui.add_space(SP_XS);
+            self.native_output_row(ui, th);
             ui.add_space(SP_M);
             hairline(ui, th);
             ui.add_space(SP_S);

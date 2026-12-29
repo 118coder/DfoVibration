@@ -12,6 +12,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 /// 全局分配器与主版一致 (mimalloc): 同一套内存曲线, 同一套体积基线。
+#[cfg(not(feature = "system-allocator"))]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

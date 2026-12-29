@@ -294,6 +294,7 @@ impl SorahkGui {
                             egui::ScrollArea::vertical()
                                 .max_height(scroll_max)
                                 .show(ui, |ui| {
+                                    self.settings_section_startup(ui);
                                     self.settings_section_toggle_key_and_presets(ui);
                                     self.settings_section_global(ui);
                                     self.settings_section_mappings(ui);
@@ -329,6 +330,7 @@ impl SorahkGui {
                 /* ★v24.55: 检查更新区同样是"直接改权威配置即时落盘", 不回灌会被
                  * 弹窗打开那一刻的旧值覆盖 (表现为开关/清单地址白改)。 */
                 temp_config.update = live.update.clone();
+                temp_config.native_haptics = live.native_haptics.clone();
                 /* ★v24.59 (缺陷): 音频页同上, 不回灌会把刚拖的滑条写回旧值。 */
                 temp_config.audio_haptics = live.audio_haptics.clone();
                 temp_config.whitelist_enabled = live.whitelist_enabled;
@@ -976,6 +978,54 @@ impl SorahkGui {
 
                             ui.add_space(10.0);
 
+    }
+
+    /// 自启来自 Windows 的实际条目，不跟随设置草稿保存 / 取消。两版共用。
+    pub(super) fn settings_section_startup(&self, ui: &mut egui::Ui) {
+        use crate::backend::startup::LoginEntry;
+        use std::time::{Duration, Instant};
+        type Cache = (Instant, Result<LoginEntry, String>);
+        let id = ui.id().with("login-entry");
+        let error = id.with("error");
+        let cached = ui.data(|d| d.get_temp::<Cache>(id));
+        let (_, state) = cached.filter(|(at, _)| at.elapsed() < Duration::from_secs(2))
+            .unwrap_or_else(|| {
+                let value = (Instant::now(), self.backend.login_entry().map_err(|e| e.to_string()));
+                ui.data_mut(|d| d.insert_temp(id, value.clone()));
+                value
+            });
+        let th = self.theme();
+        th.panel(ui, Some("开机自启"), |ui| {
+            match state {
+                Ok(entry) => {
+                    let mut checked = entry == LoginEntry::Current;
+                    let change = if entry == LoginEntry::Other {
+                        ui.label(th.hint_text("另一版本或目录已设置自启。切换后只启动当前程序。"));
+                        ui.add(th.secondary_button("改用当前程序自启到托盘")).clicked()
+                    } else {
+                        ui.checkbox(&mut checked, "登录 Windows 后自动启动并最小化到托盘").changed()
+                    };
+                    if change {
+                        let result = self.backend.change_login_entry(entry);
+                        ui.data_mut(|d| {
+                            d.remove::<Cache>(id);
+                            match result {
+                                Ok(()) => d.remove::<String>(error),
+                                Err(e) => d.insert_temp(error, format!("修改失败：{e}")),
+                            }
+                        });
+                        ui.ctx().request_repaint();
+                    }
+                }
+                Err(e) => { ui.colored_label(th.warn, format!("无法读取自启设置：{e}")); }
+            }
+            if let Some(text) = ui.data(|d| d.get_temp::<String>(error)) {
+                ui.colored_label(th.warn, text);
+            }
+            ui.label(th.hint_text("只对当前用户生效，立即保存。双击托盘图标可打开窗口。"));
+            ui.label(th.hint_text("如果之前手动加过启动项，请停用旧项，避免重复打开。"));
+        });
+        ui.add_space(12.0);
     }
 
     /// settings_section_global — 全局配置区 (原 617-840)

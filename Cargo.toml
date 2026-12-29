@@ -23,6 +23,10 @@ path = "src/lite_main.rs"
 name = "audio-device-probe"
 path = "src/audio_device_probe.rs"
 
+# 仅供不兼容 mimalloc 初始化的本地工具链显式回退；发行版仍默认用 mimalloc。
+[features]
+system-allocator = []
+
 [build-dependencies]
 embed-resource = "3.0.6"
 

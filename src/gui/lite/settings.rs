@@ -45,6 +45,8 @@ impl SorahkGui {
 
         ui.add_space(SP_M);
 
+        self.settings_section_startup(ui);
+
         /* ── 外观与语言 ── */
         self.lite_appearance_card(ui, th);
 

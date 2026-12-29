@@ -180,7 +180,7 @@ impl TrayIcon {
         unsafe {
             let result = Shell_NotifyIconW(NIM_ADD, &instance.nid);
             if !result.as_bool() {
-                eprintln!("Warning: Failed to add tray icon (Shell_NotifyIconW NIM_ADD)");
+                return Err(anyhow!("Failed to add tray icon (Shell_NotifyIconW NIM_ADD)"));
             }
         }
 
@@ -204,19 +204,10 @@ impl TrayIcon {
                 if !hwnd.is_invalid() {
                     let _ = ShowWindowAsync(hwnd, SW_RESTORE);
                     let _ = SetForegroundWindow(hwnd);
-                } else {
-                    crate::util::crash_log(
-                        "TRAY_RESTORE",
-                        "FindWindowW 返回无效句柄 (主窗口尚未创建?)",
-                    );
                 }
-            } else {
-                crate::util::crash_log(
-                    "TRAY_RESTORE",
-                    "FindWindowW 未找到主窗口 (标题不匹配? 请回报此日志)",
-                );
             }
         }
+        // 登录启动时主窗口尚未创建，请求位会唤起首次开窗。
         state.request_show_window();
     }
 

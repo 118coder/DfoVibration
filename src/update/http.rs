@@ -348,6 +348,11 @@ pub fn download_verified(
                     bail!("下载校验失败, 已删除文件: {e}");
                 }
             }
+            // 最后一块数据或校验期间也可能点了取消。
+            if cancel.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_file(&part);
+                bail!("已取消下载");
+            }
             std::fs::rename(&part, dest)
                 .with_context(|| format!("无法落盘到 {}", dest.display()))?;
             Ok(n)

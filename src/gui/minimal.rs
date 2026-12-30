@@ -125,9 +125,14 @@ impl SorahkGui {
             AUDIO_STATUS_WAIT_GAME, AUDIO_STATUS_WAIT_SOUND,
         };
         let th = self.theme();
-        let (mut audio_on, mode, filtering) = self.backend.with_config(|c| {
+        let (mut audio_on, mode, filtering, mut cinema_tracks) = self.backend.with_config(|c| {
             let a = &c.audio_haptics;
-            (a.enabled, a.resolved_mode(), a.whitelist_enabled)
+            (
+                a.enabled,
+                a.resolved_mode(),
+                a.whitelist_enabled,
+                [a.cinema_low_gain_pct, a.cinema_mid_gain_pct, a.cinema_high_gain_pct],
+            )
         });
         let status = self.backend.audio_status_code();
 
@@ -179,9 +184,27 @@ impl SorahkGui {
                 AUDIO_ALGO_B => "B 智能：远近高低自适应",
                 AUDIO_ALGO_C => "C 事件：BGM 筛选 + 事件包络",
                 AUDIO_ALGO_D => "D Xbox：七种手感，切回保留上次设置",
-                AUDIO_ALGO_E => "E 影音：左右跟随音效，保留低音，减轻对白震动。",
+                AUDIO_ALGO_E => "E 影音：低频、中频、高频和左右力度都能调，保留低音，减轻对白震动。",
                 _ => "A 经典：原手感，逐字节不变",
             }));
+            if mode == AUDIO_ALGO_E {
+                ui.add_space(3.0);
+                ui.label(th.weak("影音三轨（拖动即时生效）"));
+                ui.horizontal_wrapped(|ui| {
+                    for (index, label) in [(0, "低频"), (1, "中频"), (2, "高频")] {
+                        let changed = ui
+                            .add(egui::Slider::new(&mut cinema_tracks[index], 0..=200).step_by(5.0).text(label))
+                            .changed();
+                        if changed {
+                            self.backend.update_audio_config(|a| match index {
+                                0 => a.cinema_low_gain_pct = cinema_tracks[0],
+                                1 => a.cinema_mid_gain_pct = cinema_tracks[1],
+                                _ => a.cinema_high_gain_pct = cinema_tracks[2],
+                            });
+                        }
+                    }
+                });
+            }
             if mode == AUDIO_ALGO_E && filtering {
                 ui.add_space(2.0);
                 egui::Frame::NONE

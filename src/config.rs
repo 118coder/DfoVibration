@@ -1461,6 +1461,15 @@ pub struct AudioPresetConfig {
     pub low_gain_pct: u32,
     #[serde(default = "default_ah_high")]
     pub high_gain_pct: u32,
+    /// E 影音模式低频轨增益 % (0-200)。A-D 保留字段以兼容统一预设格式。
+    #[serde(default = "default_ah_cinema_low")]
+    pub cinema_low_gain_pct: u32,
+    /// E 影音模式中频轨增益 % (0-200)。默认压低中频以减轻对白拥挤。
+    #[serde(default = "default_ah_cinema_mid")]
+    pub cinema_mid_gain_pct: u32,
+    /// E 影音模式高频轨增益 % (0-200)。
+    #[serde(default = "default_ah_cinema_high")]
+    pub cinema_high_gain_pct: u32,
     #[serde(default = "default_ah_punch")]
     pub punch_pct: u32,
     #[serde(default = "default_ah_mask_threshold")]
@@ -1537,6 +1546,15 @@ pub struct AudioHapticsConfig {
     /// 高频量感 % (0-200; 右马达: 枪声/打击的"脆"劲)
     #[serde(default = "default_ah_high")]
     pub high_gain_pct: u32,
+    /// E 影音模式低频轨增益 % (0-200)。A-D 保留字段以兼容统一预设格式。
+    #[serde(default = "default_ah_cinema_low")]
+    pub cinema_low_gain_pct: u32,
+    /// E 影音模式中频轨增益 % (0-200)。默认压低中频以减轻对白拥挤。
+    #[serde(default = "default_ah_cinema_mid")]
+    pub cinema_mid_gain_pct: u32,
+    /// E 影音模式高频轨增益 % (0-200)。
+    #[serde(default = "default_ah_cinema_high")]
+    pub cinema_high_gain_pct: u32,
     /// 打击对比度 0-200 (幂律 gamma; 100=线性, <100 轻声也震, >100 只震重击)
     #[serde(default = "default_ah_punch")]
     pub punch_pct: u32,
@@ -1702,6 +1720,9 @@ impl Default for AudioHapticsConfig {
             master_gain_pct: 72,
             low_gain_pct: 100,
             high_gain_pct: 100,
+            cinema_low_gain_pct: default_ah_cinema_low(),
+            cinema_mid_gain_pct: default_ah_cinema_mid(),
+            cinema_high_gain_pct: default_ah_cinema_high(),
             punch_pct: 123,
             mask_threshold: 260,
             adaptive_threshold: true,
@@ -1900,9 +1921,16 @@ fn default_ah_c_upgrade() -> u32 { 70 }
 fn default_ah_c_sustain() -> u32 { 90 }
 fn default_ah_c_bgm_filter() -> bool { true }
 /* serde default 函数与 Default::default() 同值 (旧 Config.toml 缺字段时逐项兜底) */
+pub const DEFAULT_CINEMA_LOW_GAIN_PCT: u32 = 110;
+pub const DEFAULT_CINEMA_MID_GAIN_PCT: u32 = 65;
+pub const DEFAULT_CINEMA_HIGH_GAIN_PCT: u32 = 110;
+
 fn default_ah_master() -> u32 { 72 }
 fn default_ah_low() -> u32 { 100 }
 fn default_ah_high() -> u32 { 100 }
+fn default_ah_cinema_low() -> u32 { DEFAULT_CINEMA_LOW_GAIN_PCT }
+fn default_ah_cinema_mid() -> u32 { DEFAULT_CINEMA_MID_GAIN_PCT }
+fn default_ah_cinema_high() -> u32 { DEFAULT_CINEMA_HIGH_GAIN_PCT }
 fn default_ah_punch() -> u32 { 123 }
 fn default_ah_mask_threshold() -> u32 { 260 }
 fn default_ah_adaptive() -> bool { true }

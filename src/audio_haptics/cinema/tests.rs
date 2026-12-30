@@ -9,19 +9,113 @@ fn speech(t: f32) -> f32 {
     0.24 * tone(141.0, t) + 0.11 * tone(282.0, t) + 0.07 * tone(705.0, t) + 0.035 * tone(1551.0, t)
 }
 fn render(rate: u32, chunk: usize, f: impl Fn(f32) -> [f32; 2]) -> Vec<[f32; 2]> {
+    render_seconds(rate, 0.5, chunk, f)
+}
+fn render_seconds(
+    rate: u32,
+    seconds: f32,
+    chunk: usize,
+    f: impl Fn(f32) -> [f32; 2],
+) -> Vec<[f32; 2]> {
+    render_seconds_with_gains(rate, seconds, chunk, CinemaTrackGains::unity(), f)
+}
+fn render_seconds_with_gains(
+    rate: u32,
+    seconds: f32,
+    chunk: usize,
+    gains: CinemaTrackGains,
+    f: impl Fn(f32) -> [f32; 2],
+) -> Vec<[f32; 2]> {
     let mut engine = Cinema::new(rate, 2, 3);
-    let pcm: Vec<_> = (0..rate / 2)
+    let pcm: Vec<_> = (0..(rate as f32 * seconds) as usize)
         .flat_map(|i| f(i as f32 / rate as f32))
         .collect();
     let mut frames = vec![];
     for data in pcm.chunks(chunk * 2) {
-        engine.push(data, 200, &mut |l, r| frames.push([l, r]));
+        engine.push(data, 200, gains, &mut |l, r| frames.push([l, r]));
     }
     frames
 }
 fn avg(v: &[[f32; 2]]) -> [f32; 2] {
     assert!(!v.is_empty());
     std::array::from_fn(|i| v.iter().map(|x| x[i]).sum::<f32>() / v.len() as f32)
+}
+
+#[test]
+fn standard_51_side_layout_keeps_the_dolby_side_channels() {
+    let layout = Layout::new(6, 0x60f);
+    let (left, _) = layout.read(&[0., 0., 0., 0., 1., 0.]);
+    let (right, _) = layout.read(&[0., 0., 0., 0., 0., 1.]);
+    assert!((left[0] - SIDE_SURROUND_GAIN).abs() < 1e-6 && left[1] == 0.);
+    assert!((right[1] - SIDE_SURROUND_GAIN).abs() < 1e-6 && right[0] == 0.);
+}
+
+#[test]
+fn continuous_side_effect_survives_speech_hold() {
+    let frames = render_seconds(48_000, 3.0, 193, |t| {
+        let fx = 0.18 * tone(1220., t);
+        let voice = speech(t);
+        [voice + fx, voice]
+    });
+    let tail = avg(&frames[160..]);
+    eprintln!("cinema continuous side effect={tail:?}");
+    assert!(tail[0] > 0.10 && tail[1] < 0.04);
+}
+
+#[test]
+fn cinema_tracks_can_be_muted_independently() {
+    let cases = [(80., 0), (1220., 1), (8000., 2)];
+    for (hz, track) in cases {
+        let full = render_seconds_with_gains(48_000, 1.5, 193, CinemaTrackGains::unity(), |t| {
+            let x = 0.22 * tone(hz, t);
+            [x, 0.]
+        });
+        let mut muted = [1., 1., 1.];
+        muted[track] = 0.;
+        let muted = render_seconds_with_gains(
+            48_000,
+            1.5,
+            193,
+            CinemaTrackGains::from_pct(
+                (muted[0] * 100.) as u32,
+                (muted[1] * 100.) as u32,
+                (muted[2] * 100.) as u32,
+            ),
+            |t| {
+                let x = 0.22 * tone(hz, t);
+                [x, 0.]
+            },
+        );
+        let on = avg(&full[12..])[0];
+        let off = avg(&muted[12..])[0];
+        eprintln!("cinema track {hz}Hz on={on} off={off}");
+        assert!(on > 0.05, "频带没有产生足够输出: {hz}Hz on={on}");
+        assert!(off < on * 0.2, "关闭第 {track} 条轨没有明显减弱: {hz}Hz on={on} off={off}");
+    }
+}
+
+#[test]
+fn cinema_track_changes_take_effect_without_rebuilding_the_analyzer() {
+    let rate = 48_000;
+    let pcm: Vec<_> = (0..rate as usize)
+        .flat_map(|i| {
+            let x = 0.22 * tone(1220., i as f32 / rate as f32);
+            [x, 0.]
+        })
+        .collect();
+    let mut engine = Cinema::new(rate, 2, 3);
+    let mut on = Vec::new();
+    engine.push(&pcm, 200, CinemaTrackGains::unity(), &mut |l, r| on.push([l, r]));
+    let mut off = Vec::new();
+    engine.push(
+        &pcm,
+        200,
+        CinemaTrackGains::from_pct(100, 0, 100),
+        &mut |l, r| off.push([l, r]),
+    );
+    let on = avg(&on[10..])[0];
+    let off = avg(&off[10..])[0];
+    assert!(on > 0.05 && off < on * 0.2, "实时中频调节未生效: on={on} off={off}");
 }
 
 #[test]
@@ -86,7 +180,7 @@ fn surround_center_is_excluded_but_lfe_and_surrounds_are_routed() {
                 s[index] = 0.2 * tone(if index == 3 { 50. } else { 350. }, i as f32 / 48000.);
             }
             let mut frames = vec![];
-            c.push(&data, 200, &mut |l, r| frames.push([l, r]));
+            c.push(&data, 200, CinemaTrackGains::unity(), &mut |l, r| frames.push([l, r]));
             avg(&frames[6..])
         };
         assert_eq!(run(2), [0., 0.]);
@@ -104,16 +198,16 @@ fn mono_silence_reset_and_unknown_channel_layout_are_safe() {
         .map(|i| 0.25 * tone(50., i as f32 / 48000.))
         .collect();
     let mut end = [0.; 2];
-    c.push(&data, 200, &mut |l, r| end = [l, r]);
+    c.push(&data, 200, CinemaTrackGains::unity(), &mut |l, r| end = [l, r]);
     assert!(end[0] > 0.35 && (end[0] - end[1]).abs() < 0.001);
-    c.push(&[0.; 480], 200, &mut |l, r| end = [l, r]);
+    c.push(&[0.; 480], 200, CinemaTrackGains::unity(), &mut |l, r| end = [l, r]);
     assert_eq!(end, [0., 0.]);
-    c.push(&data[..479], 200, &mut |_, _| panic!("partial output"));
+    c.push(&data[..479], 200, CinemaTrackGains::unity(), &mut |_, _| panic!("partial output"));
     c.reset();
-    c.push(&[0.; 479], 200, &mut |_, _| panic!("stale audio"));
-    c.push(&[0.], 200, &mut |l, r| assert_eq!([l, r], [0., 0.]));
+    c.push(&[0.; 479], 200, CinemaTrackGains::unity(), &mut |_, _| panic!("stale audio"));
+    c.push(&[0.], 200, CinemaTrackGains::unity(), &mut |l, r| assert_eq!([l, r], [0., 0.]));
     let mut unknown = Cinema::new(48000, 6, 0);
-    unknown.push(&[0., 0., 1., 1., 1., 1.].repeat(4800), 200, &mut |l, r| {
+    unknown.push(&[0., 0., 1., 1., 1., 1.].repeat(4800), 200, CinemaTrackGains::unity(), &mut |l, r| {
         assert_eq!([l, r], [0., 0.])
     });
 }
@@ -125,7 +219,7 @@ fn fractional_hops_keep_time_even_when_silent() {
         let mut n = 0;
         let pcm = vec![0.; (rate / 100 * 2) as usize];
         for i in 1..=100 {
-            c.push(&pcm, 200, &mut |_, _| n += 1);
+            c.push(&pcm, 200, CinemaTrackGains::unity(), &mut |_, _| n += 1);
             assert_eq!(n, i, "rate={rate}");
         }
     }
@@ -141,14 +235,14 @@ fn short_impact_at_window_tail_reaches_only_its_side_and_stops() {
                 pcm[i * 2 + side] = if i % 2 == 0 { 0.55 } else { -0.55 };
             }
             let mut blocks = vec![];
-            c.push(&pcm, 200, &mut |l, r| blocks.push([l, r]));
+            c.push(&pcm, 200, CinemaTrackGains::unity(), &mut |l, r| blocks.push([l, r]));
             assert_eq!(blocks.len(), 2);
             assert!(blocks[0][side] > 0.2 && blocks[0][1 - side] == 0.);
             assert_eq!(blocks[1], [0., 0.]);
             for pair in pcm.chunks_exact_mut(2) {
                 pair[1 - side] = pair[side];
             }
-            c.push(&pcm, 200, &mut |l, r| assert_eq!([l, r], [0., 0.]));
+            c.push(&pcm, 200, CinemaTrackGains::unity(), &mut |l, r| assert_eq!([l, r], [0., 0.]));
         }
     }
 }

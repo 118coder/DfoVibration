@@ -90,7 +90,7 @@ impl SorahkGui {
         if st.density != Density::All {
             ui.horizontal(|ui| {
                 ui.label(th.hint_text(match st.density {
-                    Density::Simple if cinema => "还可以分别调节左右震动力度",
+                    Density::Simple if cinema => "还可以分别调节低频、中频、高频和左右力度",
                     _ if cinema => "还可以管理和备份预设",
                     Density::Simple => "还有模式参数、手感调节、屏蔽、高级等设置 ——",
                     _ => "还有预设管理、屏蔽、高级等设置 ——",
@@ -152,7 +152,7 @@ impl SorahkGui {
                 &["简单", "进阶", "全部"],
                 &[
                     "简单：只显示最常用的几块（开关 / 模式 / 预设 / 实时）",
-                    if cinema { "进阶：调节总强度和左右力度" } else { "进阶：再加模式参数与手感调节" },
+                    if cinema { "进阶：调节总强度、三轨和左右力度" } else { "进阶：再加模式参数与手感调节" },
                     if cinema { "全部：再加预设管理与备份分享" } else { "全部：再加预设管理、备份分享、屏蔽与高级" },
                 ],
                 "lite_density_segment",
@@ -167,7 +167,7 @@ impl SorahkGui {
             ui.add_space(SP_S);
             ui.label(th.hint_text(match st.density {
                 Density::Simple => "默认只看常用的",
-                Density::Pro if cinema => "可分别调节左右震动力度",
+                Density::Pro if cinema => "可分别调节低频、中频、高频和左右震动力度",
                 Density::Pro => "模式参数与手感已展开",
                 Density::All => "完整参数已展开",
             }));

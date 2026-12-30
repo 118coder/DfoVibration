@@ -13,7 +13,47 @@ const N: usize = 1024;
 const MAX_RATE: u32 = 24_000;
 const MAX_STEP: usize = (MAX_RATE / 100) as usize;
 const SCALE: f32 = 1.0 / (0.433_012_7 * N as f32);
+const SIDE_SURROUND_GAIN: f32 = 0.88;
+const BED_SURROUND_GAIN: f32 = std::f32::consts::FRAC_1_SQRT_2;
 type Bin = Complex<f32>;
+
+/// E 影音模式的三条独立频段轨道。增益在功率合成前应用，拖动滑杆后
+/// 下一次分析窗直接读取新值，不需要重建 Cinema。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CinemaTrackGains {
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+}
+
+impl CinemaTrackGains {
+    pub(super) const fn unity() -> Self {
+        Self { low: 1., mid: 1., high: 1. }
+    }
+
+    pub(super) fn from_pct(low: u32, mid: u32, high: u32) -> Self {
+        Self {
+            low: low.min(200) as f32 / 100.,
+            mid: mid.min(200) as f32 / 100.,
+            high: high.min(200) as f32 / 100.,
+        }
+    }
+
+    fn power(self) -> [f32; 3] {
+        [self.low * self.low, self.mid * self.mid, self.high * self.high]
+    }
+
+}
+
+impl Default for CinemaTrackGains {
+    fn default() -> Self {
+        Self::from_pct(
+            crate::config::DEFAULT_CINEMA_LOW_GAIN_PCT,
+            crate::config::DEFAULT_CINEMA_MID_GAIN_PCT,
+            crate::config::DEFAULT_CINEMA_HIGH_GAIN_PCT,
+        )
+    }
+}
 
 /// 根据 WAVEFORMATEXTENSIBLE 的置位顺序只在打开设备时决定路由。
 /// 未知布局保守地取前两路，不猜第 3/4 路是否为中置或 LFE。
@@ -39,8 +79,11 @@ impl Layout {
             match bit {
                 0 | 1 => sides.push((i, bit as usize, 1.)),
                 3 => lfe = Some(i),
-                4 | 6 | 9 | 12 | 15 => sides.push((i, 0, std::f32::consts::FRAC_1_SQRT_2)),
-                5 | 7 | 10 | 14 | 17 => sides.push((i, 1, std::f32::consts::FRAC_1_SQRT_2)),
+                // 5.1(side) 的 SL/SR 是杜比片中最主要的移动声道，保留更多侧向能量。
+                9 => sides.push((i, 0, SIDE_SURROUND_GAIN)),
+                10 => sides.push((i, 1, SIDE_SURROUND_GAIN)),
+                4 | 6 | 12 | 15 => sides.push((i, 0, BED_SURROUND_GAIN)),
+                5 | 7 | 14 | 17 => sides.push((i, 1, BED_SURROUND_GAIN)),
                 // 前中置多为对白，其他无左右归属的声道也不参与定位。
                 _ => {}
             }
@@ -193,6 +236,7 @@ impl Cinema {
         &mut self,
         data: &[f32],
         threshold: u32,
+        tracks: CinemaTrackGains,
         emit: &mut impl FnMut(f32, f32),
     ) -> (FrameOut, bool) {
         let mut signal = false;
@@ -220,7 +264,7 @@ impl Cinema {
             self.collected += 1;
             if self.collected == self.hop {
                 if self.active {
-                    self.analyze(threshold);
+                    self.analyze(threshold, tracks);
                 } else if self.last.mode != MODE_QUIET {
                     // 一整跳静音即停，不把上次的窗尾带进恢复后的第一个声音。
                     self.clear_history();
@@ -239,7 +283,7 @@ impl Cinema {
         (self.last.clone(), signal)
     }
 
-    fn analyze(&mut self, threshold: u32) {
+    fn analyze(&mut self, threshold: u32, tracks: CinemaTrackGains) {
         let [l, r] = self
             .history
             .each_ref()
@@ -260,7 +304,9 @@ impl Cinema {
         }
         self.fft
             .process_with_scratch(&mut self.spectrum, &mut self.scratch);
-        let mut directional = [0.; 2];
+        let mut directional_low = [0.; 2];
+        let mut directional_mid = [0.; 2];
+        let mut directional_high = [0.; 2];
         let mut deep = [0.; 2];
         let mut body = [0.; 2];
         let mut upper = [0.; 2];
@@ -290,12 +336,12 @@ impl Cinema {
             let side = (a - b).norm_sqr();
             // 很小的左右电平误差仍视作居中。绝不直接把 L-R 同时送给两侧。
             let contrast = ((side / (total + 1e-12) - 0.008) * 8.).clamp(0., 1.);
-            let weight = if hz < 250. {
-                1.
+            let (directional, weight) = if hz < 250. {
+                (&mut directional_low, 1.)
             } else if hz < 4500. {
-                0.56
+                (&mut directional_mid, 0.56)
             } else {
-                0.32
+                (&mut directional_high, 0.32)
             };
             for k in 0..2 {
                 directional[k] += (power[k] - common).clamp(0., side) * contrast * weight;
@@ -304,6 +350,8 @@ impl Cinema {
         let count = (self.stride * self.hop) as f32;
         let lfe = self.lfe_power / count;
         let impact = self.impact.estimate(count);
+        let [low_gain, mid_gain, high_gain] = tracks.power();
+        let residual_power = (residual * SCALE).powi(2);
         let floor = threshold.min(1200) as f32 / XSCALE;
         let prev = [self.last.level_l, self.last.level_r];
         let levels: [f32; 2] = std::array::from_fn(|k| {
@@ -317,7 +365,20 @@ impl Cinema {
             };
             self.previous_sub[k] = low;
             let sub = if sub > (2. * floor).powi(2) { sub } else { 0. };
-            let energy = (sub + directional[k] * (residual * SCALE).powi(2)).max(impact[k]) + lfe;
+            // 低频轨包含深低频、方向性低频和独立 LFE。中高频各自保留独立
+            // 功率，避免一个总增益把三条轨道重新混在一起。
+            let low_energy = (sub + directional_low[k] * residual_power + lfe) * low_gain;
+            let mid_energy = directional_mid[k] * residual_power * mid_gain;
+            let high_energy = directional_high[k] * residual_power * high_gain;
+            // 窗尾冲击没有独立频谱包，但当前窗的方向性频带仍能说明它属于
+            // 哪条轨。这样把某条轨调到 0 时，短促音效也不会从冲击保底支路漏出。
+            let mut impact_gain = (if directional_low[k] > 1e-10 { low_gain } else { 0. })
+                .max(if directional_mid[k] > 1e-10 { mid_gain } else { 0. })
+                .max(if directional_high[k] > 1e-10 { high_gain } else { 0. });
+            if impact_gain == 0. && (sub > 0. || lfe > 0.) {
+                impact_gain = low_gain;
+            }
+            let energy = (low_energy + mid_energy + high_energy).max(impact[k] * impact_gain);
             let rms = energy.sqrt();
             let target = ((rms - floor).max(0.) / 0.22).min(1.).sqrt();
             let level = if target > prev[k] {

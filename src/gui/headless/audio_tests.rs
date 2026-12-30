@@ -97,14 +97,20 @@ fn cinema_selector_and_presets_work_across_full_lite_and_minimal() {
                 frame(&mut app, &mut lite);
             }
             let out = frame(&mut app, &mut lite);
-            for label in ["影院标准", "夜间轻柔", "动作增强", "左侧震动", "右侧震动"] {
+            for label in [
+                "影院标准", "夜间轻柔", "动作增强", "左侧震动", "右侧震动",
+                "低频轨道", "中频轨道", "高频轨道",
+            ] {
                 assert!(label_pos(&out, label).is_some(), "缺少 {label}, lite={is_lite}");
             }
             for label in ["新算法测试", "启用混合震动", "屏蔽校准 (3 秒)", "屏蔽选项", "打击对比度"] {
                 assert!(label_pos(&out, label).is_none(), "多余选项 {label}, lite={is_lite}");
             }
             if is_lite {
-                for label in ["全局总强度", "左侧强度", "右侧强度"] {
+                for label in [
+                    "全局总强度", "左侧强度", "右侧强度",
+                    "低频轨道", "中频轨道", "高频轨道",
+                ] {
                     assert!(label_pos(&out, label).is_some(), "缺少 {label}");
                 }
             }

@@ -3,7 +3,7 @@
 //! 所有模式都在同一出口检查配置代次、马达倍率、停机和占空比。
 
 use super::{
-    cinema::Cinema,
+    cinema::{Cinema, CinemaTrackGains},
     dsp::{Analyzer, FrameOut},
     mapping::EngineParams,
 };
@@ -106,7 +106,16 @@ impl Pipeline {
                 a.process_d_pcm_with_callback(params, data, ch, &mut emit),
                 stereo_has_signal(data, ch),
             ),
-            Route::Cinema(c) => c.push(data, params.mask_threshold, &mut emit),
+            Route::Cinema(c) => c.push(
+                data,
+                params.mask_threshold,
+                CinemaTrackGains::from_pct(
+                    params.cinema_low_gain,
+                    params.cinema_mid_gain,
+                    params.cinema_high_gain,
+                ),
+                &mut emit,
+            ),
             Route::Spectral(a) => {
                 let ((pl, pr), signal) = a.push_interleaved(data, ch);
                 a.set_pan(pl, pr);
@@ -281,7 +290,18 @@ mod tests {
         let level = ah.telemetry.lock().unwrap().level_l;
         assert_eq!(last.left, (level * 0.5 * 65535.) as u16);
         let mut reference = Cinema::new(48000, 2, 3);
-        let raw = reference.push(&pcm, 200, &mut |_, _| {}).0;
+        let raw = reference
+            .push(
+                &pcm,
+                200,
+                CinemaTrackGains::from_pct(
+                    crate::config::DEFAULT_CINEMA_LOW_GAIN_PCT,
+                    crate::config::DEFAULT_CINEMA_MID_GAIN_PCT,
+                    crate::config::DEFAULT_CINEMA_HIGH_GAIN_PCT,
+                ),
+                &mut |_, _| {},
+            )
+            .0;
         assert_eq!(
             last,
             scale_d_output(raw.level_l, raw.level_r, 80, 75, 0, 50, 100)

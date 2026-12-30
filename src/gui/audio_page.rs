@@ -124,7 +124,7 @@ impl SorahkGui {
                 AUDIO_ALGO_B => "智能：近的声音更猛更脆、收得快；远的更轻、拖尾长。",
                 AUDIO_ALGO_C => "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。",
                 AUDIO_ALGO_D => "XBOX 音频：先选喜欢的手感，再微调力度。各模式会分别记住你的预设和参数。",
-                AUDIO_ALGO_E => "左右震动跟随音效方向，保留低音，自动减轻对白引起的震动。播放的声音不变。",
+                AUDIO_ALGO_E => "低频、中频、高频三轨可分别调节，左右力度用于修正声像。播放的声音不变。",
                 _ => "原手感：声音怎么响，手柄就怎么震。想调整体力度，到「手感调节」里拖滑条。",
             }));
             if mode == AUDIO_ALGO_E && audio.whitelist_enabled {
@@ -412,7 +412,7 @@ impl SorahkGui {
         th.card(ui, None, |ui| {
             egui::CollapsingHeader::new(
                 egui::RichText::new(if audio.resolved_mode() == AUDIO_ALGO_E {
-                    "更多设置　（左右力度 · 预设管理 · 备份分享）"
+                    "更多设置　（三轨与左右力度 · 预设管理 · 备份分享）"
                 } else {
                     "更多设置　（模式参数 · 手感调节 · 白名单细节 · 高级）"
                 })
@@ -744,7 +744,7 @@ impl SorahkGui {
             },
             |ui| {
                 let rec_line = if mode == AUDIO_ALGO_E {
-                    format!("看电影可先选「{}」。想让震感更轻或更强，直接换一档。", presets[0].name)
+                    format!("看电影可先选「{}」。想微调低频、中频、高频或左右声像，到「手感调节」里拖滑条。", presets[0].name)
                 } else if mode == AUDIO_ALGO_D {
                     format!(
                         "推荐从「{}」开始。想换手感就选下面的档位，想微调就调整总力度和左右力度；切换模式会保留你的设置。",
@@ -928,10 +928,33 @@ impl SorahkGui {
             |ui| {
                 if stereo_output(mode) {
                     ui.label(th.hint_text(if cinema {
-                        "先调总强度。如果左右手感不均衡，再单独调一边。不会改变播放器音量。"
+                        "先调影音三轨，再用左右强度修正声像。拖动后实时生效，不会改变播放器音量。"
                     } else {
                         "这里调整总力度和左右力度，不会改变选中预设的手感类型。\n切换到其他模式再回来，会恢复这次的选择和微调。"
                     }));
+                    if cinema {
+                        group_head(ui, th, "影音三轨（实时）");
+                        split_cols(ui, 3, SP_L, |ui, i| match i {
+                            0 => dirty |= audio_slider!(
+                                self, ui, th, audio, cinema_low_gain_pct, 0..=200u32, 5.0, "%",
+                                ic::WAVE_TRIANGLE, "低频轨道",
+                                "低频约 18–250 Hz · 默认 110%",
+                                "只调整低频轨道，包括爆炸、低音和下潜感。设为 0% 可以检查低频是否被单独关闭。"
+                            ),
+                            1 => dirty |= audio_slider!(
+                                self, ui, th, audio, cinema_mid_gain_pct, 0..=200u32, 5.0, "%",
+                                ic::WAVE_SINE, "中频轨道",
+                                "中频约 250–4500 Hz · 默认 65%",
+                                "只调整中频轨道，包括对白和主体音色。默认压低中频，减少对白拥挤。"
+                            ),
+                            _ => dirty |= audio_slider!(
+                                self, ui, th, audio, cinema_high_gain_pct, 0..=200u32, 5.0, "%",
+                                ic::WAVE_SINE, "高频轨道",
+                                "高频约 4500 Hz 以上 · 默认 110%",
+                                "只调整高频轨道，包括清脆打击和空间细节。设高一些会更突出清脆和空间感。"
+                            ),
+                        });
+                    }
                     group_head(ui, th, "力度");
                     split_cols(ui, 2, SP_L, |ui, i| {
                         if i == 0 {

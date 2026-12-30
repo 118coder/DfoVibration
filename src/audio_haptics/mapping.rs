@@ -27,6 +27,10 @@ pub struct EngineParams {
     pub low: u32,
     /// 高频量感 % (0..=200) —— 右马达 (高频带) 的出力倍率。
     pub high: u32,
+    /// E 影音模式低频/中频/高频轨增益，独立于左右马达倍率。
+    pub cinema_low_gain: u32,
+    pub cinema_mid_gain: u32,
+    pub cinema_high_gain: u32,
     /// ★打击对比度 0..=200 (幂律 gamma, [`punch_gamma`])。
     pub punch_pct: u32,
     /// 屏蔽门槛 (int16 尺度 RMS; 比这更小的声音不震)。
@@ -91,6 +95,9 @@ impl EngineParams {
             master: ah.master_gain.load(Relaxed),
             low: ah.low_gain.load(Relaxed),
             high: ah.high_gain.load(Relaxed),
+            cinema_low_gain: ah.cinema_low_gain.load(Relaxed),
+            cinema_mid_gain: ah.cinema_mid_gain.load(Relaxed),
+            cinema_high_gain: ah.cinema_high_gain.load(Relaxed),
             punch_pct: ah.punch_pct.load(Relaxed),
             mask_threshold: ah.mask_threshold.load(Relaxed),
             adaptive_threshold: ah.adaptive_threshold.load(Relaxed),
@@ -684,7 +691,7 @@ pub fn xbox_profile_id_for_name(name: &str) -> Option<&'static str> {
     })
 }
 
-/// E 影音只用总强度、左右强度和起振门槛。其余字段仅用于兼容共享预设格式。
+/// E 影音使用总强度、三条频段轨、左右强度和起振门槛。其余字段仅用于兼容共享预设格式。
 const fn cinema_preset(name: &'static str, master_gain_pct: u32, mask_threshold: u32) -> Preset {
     Preset {
         name,

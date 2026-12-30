@@ -111,6 +111,10 @@ pub struct AudioHapState {
     pub master_gain: AtomicU32, // % 0..=150 全局总强度
     pub low_gain: AtomicU32,    // % 低频量感 (左马达)
     pub high_gain: AtomicU32,   // % 高频量感 (右马达)
+    /// E 影音模式三条频段轨道。和 low_gain/high_gain 的左右马达倍率分开。
+    pub cinema_low_gain: AtomicU32,
+    pub cinema_mid_gain: AtomicU32,
+    pub cinema_high_gain: AtomicU32,
     pub punch_pct: AtomicU32,   // 0..=200 打击对比度 (幂律 gamma)
     pub mask_threshold: AtomicU32, // 屏蔽门槛 (int16 尺度 0..=1200)
     pub adaptive_threshold: AtomicBool, // 自适应底噪
@@ -204,6 +208,9 @@ impl Default for AudioHapState {
             master_gain: AtomicU32::new(g.master_gain_pct),
             low_gain: AtomicU32::new(g.low_gain_pct),
             high_gain: AtomicU32::new(g.high_gain_pct),
+            cinema_low_gain: AtomicU32::new(crate::config::DEFAULT_CINEMA_LOW_GAIN_PCT),
+            cinema_mid_gain: AtomicU32::new(crate::config::DEFAULT_CINEMA_MID_GAIN_PCT),
+            cinema_high_gain: AtomicU32::new(crate::config::DEFAULT_CINEMA_HIGH_GAIN_PCT),
             punch_pct: AtomicU32::new(g.punch_pct),
             mask_threshold: AtomicU32::new(g.mask_threshold),
             adaptive_threshold: AtomicBool::new(g.adaptive_threshold),
@@ -443,6 +450,9 @@ impl AudioHapState {
         self.master_gain.store(c.master_gain_pct.clamp(0, 150), rel);
         self.low_gain.store(c.low_gain_pct.clamp(0, 200), rel);
         self.high_gain.store(c.high_gain_pct.clamp(0, 200), rel);
+        self.cinema_low_gain.store(c.cinema_low_gain_pct.clamp(0, 200), rel);
+        self.cinema_mid_gain.store(c.cinema_mid_gain_pct.clamp(0, 200), rel);
+        self.cinema_high_gain.store(c.cinema_high_gain_pct.clamp(0, 200), rel);
         self.punch_pct.store(c.punch_pct.clamp(0, 200), rel);
         self.mask_threshold.store(c.mask_threshold.clamp(0, 1200), rel);
         self.adaptive_threshold.store(c.adaptive_threshold, rel);
@@ -861,6 +871,9 @@ mod tests {
         assert_eq!(c.master_gain_pct, g.master_gain_pct);
         assert_eq!(c.low_gain_pct, g.low_gain_pct);
         assert_eq!(c.high_gain_pct, g.high_gain_pct);
+        assert_eq!(c.cinema_low_gain_pct, crate::config::DEFAULT_CINEMA_LOW_GAIN_PCT);
+        assert_eq!(c.cinema_mid_gain_pct, crate::config::DEFAULT_CINEMA_MID_GAIN_PCT);
+        assert_eq!(c.cinema_high_gain_pct, crate::config::DEFAULT_CINEMA_HIGH_GAIN_PCT);
         assert_eq!(c.punch_pct, g.punch_pct);
         assert_eq!(c.mask_threshold, g.mask_threshold);
         assert_eq!(c.adaptive_threshold, g.adaptive_threshold);

@@ -59,7 +59,7 @@ impl SorahkGui {
     }
 
 
-    /// 极简模式顶栏: 品牌 + 预设快切 + 主题 + 返回完整界面 (永远可见)。
+    /// 极简模式顶栏: 品牌 · 极简模式 …… 返回完整界面（描边次级按钮）+ 主题 + 窗口按钮。
     pub(super) fn render_minimal_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let th = self.theme();
         // 拖动区先于按钮注册 (同完整顶栏)
@@ -68,17 +68,18 @@ impl SorahkGui {
             ui.add_space(2.0);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 5, th.accent);
-            // 短品牌名 (小窗放不下完整标题)
+            // 小窗顶栏宽度有限，只保留主品牌名，避免与右侧「完整界面」按钮碰撞
             ui.label(
                 egui::RichText::new("DfoVibration-V3")
-                    .size(13.0)
+                    .size(13.5)
                     .strong()
                     .family(Theme::font_bold())
                     .color(th.title),
             );
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.render_window_controls(ui, ctx);
-                ui.add_space(theme::SP_S);
+                ui.add_space(theme::SP_XS);
                 if widgets::icon_button(ui, &th, widgets::Icon::Theme, "切换主题").clicked() {
                     self.dark_mode = !self.dark_mode;
                     /* ★R2.14: 主题持久化走 backend (Save 档) */
@@ -91,16 +92,16 @@ impl SorahkGui {
                     }
                 }
                 ui.add_space(theme::SP_XS);
-                // 返回完整界面 (顶栏常驻)
+                // 返回完整界面降级为描边次级按钮（与完整版顶栏「设置」一致），不抢主开关焦点
                 if ui
                     .add(
                         egui::Button::new(
                             egui::RichText::new("⤺ 完整界面")
                                 .size(11.5)
-                                .strong()
-                                .color(egui::Color32::WHITE),
+                                .color(th.heading),
                         )
-                        .fill(th.btn_primary)
+                        .fill(th.card)
+                        .stroke(egui::Stroke::new(1.0, th.stroke_strong))
                         .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
                         .min_size(egui::vec2(0.0, 26.0)),
                     )
@@ -113,7 +114,7 @@ impl SorahkGui {
     }
 
 
-    /// 极简页音频区: 总开关 + 实时状态 + 音频算法选择。
+    /// 极简页音频区卡片: 总开关 + 实时状态 + 满宽模式分段槽 + 简短说明。
     ///
     /// 所有玩家可见（不跟随 `dfo_player` 隐藏）；配置写入统一走
     /// `backend.update_audio_config`，模式切换由后端负责参数记忆。
@@ -130,94 +131,75 @@ impl SorahkGui {
         });
         let status = self.backend.audio_status_code();
 
-        // 音频总开关 (与连发/震动大开关同规格)
-        let (text, fg, bg) = if audio_on {
-            ("音频震动 · 开启", th.good, th.good_soft)
-        } else {
-            ("音频震动 · 关闭", th.hint, th.faint)
-        };
-        let audio_btn = egui::Button::new(egui::RichText::new(text).size(16.0).strong().color(fg))
-            .fill(bg)
-            .corner_radius(egui::CornerRadius::same(12))
-            .min_size(egui::vec2(260.0, 46.0));
-        if ui.add_sized([280.0, 46.0], audio_btn).clicked() {
-            let next = !audio_on;
-            self.backend.update_audio_config(|a| a.enabled = next);
-            audio_on = next;
-        }
-        ui.add_space(theme::SP_XS);
-
-        // 状态行: 关闭时说明未开启; 开启后直接显示引擎状态
-        let (dot, pulsing, stat_text) = if !audio_on {
-            (th.hint, false, "音频震动未开启".to_string())
-        } else {
-            match status {
-                AUDIO_STATUS_RUNNING => (
-                    th.good,
-                    true,
-                    format!("音频震动 · {}", audio_status_name(status)),
-                ),
-                AUDIO_STATUS_WAIT_GAME | AUDIO_STATUS_WAIT_SOUND => (
-                    th.warn,
-                    false,
-                    format!("音频震动 · {}", audio_status_name(status)),
-                ),
-                AUDIO_STATUS_NO_DEVICE | AUDIO_STATUS_PAUSED => (
-                    th.warn,
-                    false,
-                    format!("音频震动 · {}", audio_status_name(status)),
-                ),
-                AUDIO_STATUS_OFF => (th.info, false, "音频震动 · 启动中".to_string()),
-                _ => (
-                    th.hint,
-                    false,
-                    format!("音频震动 · {}", audio_status_name(status)),
-                ),
+        mini_card(ui, &th, |ui| {
+            let full_w = ui.available_width();
+            // 音频总开关（与连发/震动大开关同宽同高同圆角）
+            let (text, fg, bg) = if audio_on {
+                ("音频震动 · 开启", th.good, th.good_soft)
+            } else {
+                ("音频震动 · 关闭", th.hint, th.faint)
+            };
+            let audio_btn = egui::Button::new(egui::RichText::new(text).size(14.0).strong().color(fg))
+                .fill(bg)
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+                .min_size(egui::vec2(full_w, 32.0));
+            if ui.add_sized([full_w, 32.0], audio_btn).clicked() {
+                let next = !audio_on;
+                self.backend.update_audio_config(|a| a.enabled = next);
+                audio_on = next;
             }
-        };
-        let dot_w = 4.5 * 2.4;
-        let stat_w = ui
-            .painter()
-            .layout_no_wrap(
-                stat_text.clone(),
-                egui::FontId::proportional(12.0),
-                egui::Color32::WHITE,
-            )
-            .size()
-            .x;
-        let gap = theme::SP_XS + ui.spacing().item_spacing.x;
-        let _ = ui.allocate_ui_with_layout(
-            egui::vec2(dot_w + gap + stat_w, 18.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                widgets::status_dot(ui, dot, pulsing, 4.5);
-                ui.add_space(theme::SP_XS);
-                ui.label(th.weak(stat_text.clone()));
-            },
-        );
-        ui.add_space(theme::SP_XS);
+            ui.add_space(4.0);
 
-        if self.audio_mode_selector(ui, &th, mode, true) {
-            return;
-        }
-        ui.add_space(theme::SP_XS);
-        ui.label(th.hint_text(match mode {
-            AUDIO_ALGO_B => "B 智能：远近高低自适应",
-            AUDIO_ALGO_C => "C 事件：BGM 筛选 + 事件包络",
-            AUDIO_ALGO_D => "D XBOX 音频：七种手感，切回保留上次设置",
-            AUDIO_ALGO_E => "E 影音：左右跟随音效，保留低音，减轻对白震动。原声不变。",
-            _ => "A 经典：原手感，逐字节不变",
-        }));
-        if mode == AUDIO_ALGO_E && filtering {
-            ui.label(th.hint_text("白名单非空时，请加上播放器或浏览器。"));
-        }
+            // 状态行: 左对齐贴齐卡内边距，避免与上方满宽开关脱节
+            let (dot, pulsing, stat_text) = if !audio_on {
+                (th.hint, false, "未开启".to_string())
+            } else {
+                match status {
+                    AUDIO_STATUS_RUNNING => (th.good, true, audio_status_name(status).to_string()),
+                    AUDIO_STATUS_WAIT_GAME
+                    | AUDIO_STATUS_WAIT_SOUND
+                    | AUDIO_STATUS_NO_DEVICE
+                    | AUDIO_STATUS_PAUSED => (th.warn, false, audio_status_name(status).to_string()),
+                    AUDIO_STATUS_OFF => (th.info, false, "启动中".to_string()),
+                    _ => (th.hint, false, audio_status_name(status).to_string()),
+                }
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SP_XS;
+                widgets::status_dot(ui, dot, pulsing, 4.0);
+                ui.label(th.weak(format!("状态：{stat_text}")));
+            });
+            ui.add_space(3.0);
+
+            if self.audio_mode_selector(ui, &th, mode, true) {
+                return;
+            }
+            ui.add_space(3.0);
+            ui.label(th.hint_text(match mode {
+                AUDIO_ALGO_B => "B 智能：远近高低自适应",
+                AUDIO_ALGO_C => "C 事件：BGM 筛选 + 事件包络",
+                AUDIO_ALGO_D => "D Xbox：七种手感，切回保留上次设置",
+                AUDIO_ALGO_E => "E 影音：左右跟随音效，保留低音，减轻对白震动。",
+                _ => "A 经典：原手感，逐字节不变",
+            }));
+            if mode == AUDIO_ALGO_E && filtering {
+                ui.add_space(2.0);
+                egui::Frame::NONE
+                    .fill(th.card_alt)
+                    .stroke(egui::Stroke::new(1.0, th.stroke))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(th.hint_text("白名单非空时，请加上播放器或浏览器。"));
+                    });
+            }
+        });
     }
 
-    /// 极简模式页面: 连发开关 + 预设 + 震动开关。
+    /// 极简模式页面: 三张等宽圆角卡片（连发 / 游戏震动 / 音频震动）+ 底部等宽状态条。
     ///
-    /// 布局用单层 `top_down(Align::Center)`: 所有元素自动水平居中。
-    /// 不要在此处嵌套 horizontal_centered —— 它是 centered_and_justified 语义,
-    /// 会垂直占满剩余空间并把后续内容挤出视口 (曾导致文字全部消失)。
+    /// 所有主开关、分段槽、下拉框和卡片均共享同一条左右基准线（保持原配色与原圆角令牌）。
     pub(super) fn render_minimal_page(&mut self, ui: &mut egui::Ui, frame_state: &FrameState) {
         let th = self.theme();
         /* ★R2.14: 帧首一次性收集 (震动运行态 + dfo_player + 预设来源路线) */
@@ -228,208 +210,123 @@ impl SorahkGui {
                 c.vib_legacy_client,
             )
         });
+        let running = !frame_state.is_paused;
+        let label_col_w = 66.0_f32;
 
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            ui.add_space(theme::SP_L);
-
-            // 品牌
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
-            crate::gui::widgets::Icon::Gamepad.paint(ui.painter(), rect, th.accent);
-            ui.add_space(theme::SP_XS);
-            ui.label(th.h1("极简模式"));
-            ui.add_space(theme::SP_XS);
-            ui.label(th.hint_text("连发 / 震动 / 音频，一页启停"));
-            ui.add_space(theme::SP_M);
-
-            // 连发大开关
-            let running = !frame_state.is_paused;
+        // 卡片 1: 连发总开关 + 映射预设（满宽对齐）
+        mini_card(ui, &th, |ui| {
+            let full_w = ui.available_width();
             let (ltext, lfg, lbg) = if running {
                 ("连发 · 开启中", th.good, th.good_soft)
             } else {
                 ("连发 · 已暂停", th.hint, th.faint)
             };
             let turbo_btn = egui::Button::new(
-                egui::RichText::new(ltext).size(16.0).strong().color(lfg),
+                egui::RichText::new(ltext).size(14.0).strong().color(lfg),
             )
             .fill(lbg)
-            .corner_radius(egui::CornerRadius::same(12))
-            .min_size(egui::vec2(260.0, 50.0));
-            if ui.add_sized([280.0, 50.0], turbo_btn).clicked() {
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+            .min_size(egui::vec2(full_w, 32.0));
+            if ui.add_sized([full_w, 32.0], turbo_btn).clicked() {
                 self.toggle_with_notify();
             }
-            ui.add_space(theme::SP_S);
+            ui.add_space(4.0);
 
-            // 预设快切 (极简模式中间)
             let presets_empty = self.backend.with_config(|c| c.presets.is_empty());
-            if presets_empty {
-                ui.label(th.hint_text("无预设"));
-            } else {
-                // egui 的 main_align 不作用于水平行的摆放 (只对齐按钮内文字),
-                // 行级居中须自测内容宽度 → 定宽子块交给 top_down(Center) 父级居中。
-                // 块高取 interact_size.y (= ComboBox 内部 horizontal 条带高度):
-                // combo 在条带内顶部锚定, 块与条带同高则位置确定;
-                // label 用 ui.put 精确对齐到 combo 垂直中心 (两者不再差 ~2.5px)。
-                // RTL: 先画 combo (占右端), 再按其 rect 反推 label 位置。
-                let label_w = ui
-                    .painter()
-                    .layout_no_wrap(
-                        "连发与映射".to_owned(),
-                        egui::FontId::proportional(12.0),
-                        egui::Color32::WHITE,
-                    )
-                    .size()
-                    .x;
-                let combo_w = 130.0; // render_preset_switch 里 ComboBox::width(130)
-                let gap = theme::SP_XS + ui.spacing().item_spacing.x;
-                let row_w = label_w + gap + combo_w;
-                let _preset_row = ui.allocate_ui_with_layout(
-                    egui::vec2(row_w, ui.spacing().interact_size.y),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let combo = self.render_preset_switch(ui);
-                        let label_rect = egui::Rect::from_center_size(
-                            egui::pos2(
-                                combo.rect.left() - gap - label_w / 2.0,
-                                combo.rect.center().y,
-                            ),
-                            egui::vec2(label_w, combo.rect.height()),
-                        );
-                        ui.put(label_rect, egui::Label::new(th.weak("连发与映射")));
-                    },
-                );
-            }
-            ui.add_space(theme::SP_S);
-
-            // 震动大开关
-            // 非 DFO 玩家: 整段震动 UI 隐藏 (连发功能不受影响)
-            if dfo_player {
-            let (vtext, vfg, vbg) = if vib_on {
-                ("震动 · 开启", th.good, th.good_soft)
-            } else {
-                ("震动 · 关闭", th.hint, th.faint)
-            };
-            let vib_btn = egui::Button::new(
-                egui::RichText::new(vtext).size(16.0).strong().color(vfg),
-            )
-            .fill(vbg)
-            .corner_radius(egui::CornerRadius::same(12))
-            .min_size(egui::vec2(260.0, 50.0));
-            if ui.add_sized([280.0, 50.0], vib_btn).clicked() {
-                /* ★R2.14: 总开关切换走 backend (config + 运行态镜像 + 落盘,
-                 * 替代旧的"只翻原子"写法 —— 单一写路径, 重启不再回滚) */
-                self.backend
-                    .dispatch(crate::ui_api::UiCommand::SetVibrationEnabled(!vib_on));
-            }
-            ui.add_space(theme::SP_S);
-
-            /* ── 震动预设: 通用预设 / 全职业预设 互斥切换 ──
-             * 两者互斥: 应用任一侧预设会自动关闭另一侧 (应用层互斥) */
-            let mode_job = self.minimal_vib_preset_job;
-            let seg_id = egui::Id::new("minimal_vib_preset_mode");
-            let seg_w = 130.0_f32;
-            let seg_h = 26.0_f32;
-            let (seg_rect, _) =
-                ui.allocate_exact_size(egui::vec2(seg_w * 2.0 + 4.0, seg_h), egui::Sense::hover());
-
-            let left_rect = egui::Rect::from_x_y_ranges(
-                seg_rect.left()..=seg_rect.center().x,
-                seg_rect.top()..=seg_rect.bottom(),
-            );
-            let right_rect = egui::Rect::from_x_y_ranges(
-                seg_rect.center().x..=seg_rect.right(),
-                seg_rect.top()..=seg_rect.bottom(),
-            );
-            let l_resp = ui
-                .interact(left_rect, seg_id.with("l"), egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let r_resp = ui
-                .interact(right_rect, seg_id.with("r"), egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            /* 容器底 + 滑块 (150ms 动画) */
-            ui.painter().rect_filled(seg_rect, 8, th.faint);
-            let t = ui.ctx().animate_value_with_time(seg_id, if mode_job { 1.0 } else { 0.0 }, 0.15);
-            let thumb_w = seg_w - 6.0;
-            let thumb_x = seg_rect.left() + 3.0 + t * (seg_rect.width() - thumb_w - 6.0);
-            let thumb = egui::Rect::from_min_size(
-                egui::pos2(thumb_x, seg_rect.top() + 3.0),
-                egui::vec2(thumb_w, seg_h - 6.0),
-            );
-            ui.painter().rect_filled(thumb, 6, th.accent);
-            /* 两段文字: 选中侧 = 滑块上的白色; 未选侧 = text_weak (按主题, 浅色下白字不可见) */
-            let unselected = |a: f32| -> egui::Color32 {
-                let mut c = th.text_weak;
-                c = egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a as u8);
-                c
-            };
-            let selected_white = |a: f32| -> egui::Color32 {
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, a as u8)
-            };
-            ui.painter().text(
-                egui::pos2(left_rect.center().x, seg_rect.center().y),
-                egui::Align2::CENTER_CENTER,
-                "通用预设",
-                egui::FontId::proportional(12.0),
-                if mode_job { unselected(200.0) } else { selected_white(255.0) },
-            );
-            ui.painter().text(
-                egui::pos2(right_rect.center().x, seg_rect.center().y),
-                egui::Align2::CENTER_CENTER,
-                "全职业预设",
-                egui::FontId::proportional(12.0),
-                if mode_job { selected_white(255.0) } else { unselected(200.0) },
-            );
-            if l_resp.clicked() {
-                self.minimal_vib_preset_job = false;
-                /* ★保险B: 切回通用预设段 = 自动停用全职业预设 (与快捷卡一致) */
-                if self.vib_job_enabled {
-                    self.disable_job_vibration_preset();
+            ui.horizontal(|ui| {
+                ui.add_sized([label_col_w, 22.0], egui::Label::new(th.weak("连发与映射")));
+                if presets_empty {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(th.hint_text("无预设（可在完整界面保存）"));
+                    });
+                } else {
+                    let combo_w = (ui.available_width() - 2.0).max(120.0);
+                    self.render_preset_switch_sized(ui, combo_w);
                 }
-                let _ = self.backend.update_config(
-                    crate::ui_api::Commit::Save,
-                    |c| c.minimal_vib_preset_job = false,
-                );
-            }
-            if r_resp.clicked() {
-                self.minimal_vib_preset_job = true;
-                /* 切到全职业预设: 直接启用当前选中职业 (无需再点应用) */
-                let jobs = crate::job_presets::available_jobs(vib_legacy);
-                let base_sel = self.vib_job_base.min(jobs.len().saturating_sub(1));
-                let class_sel = self.vib_job_class.min(jobs[base_sel].classes.len().saturating_sub(1));
-                self.apply_job_vibration_preset(jobs[base_sel].base_job, &jobs[base_sel].classes[class_sel]);
-                self.vib_job_loaded = Some((base_sel, class_sel));
-                let _ = self.backend.update_config(
-                    crate::ui_api::Commit::Save,
-                    |c| c.minimal_vib_preset_job = true,
-                );
-            }
+            });
+        });
+
+        // 卡片 2: 游戏震动（仅 DFO 玩家可见，与连发/音频卡等宽共轴）
+        if dfo_player {
             ui.add_space(theme::SP_XS);
-
-            /* 预设选择 (来源由上面的分段开关决定) */
-            if !mode_job {
-                self.ensure_act1_preset_listed();
-                /* ★v19: 用真实下标, 修过滤下标错位
-                 * ★R2.14: 自定义预设表/路线标记从 backend 读 */
-                let (vpresets, legacy) = self.backend.with_config(|c| {
-                    (c.vibration_presets.clone(), c.vib_legacy_client)
-                });
-                let entries = crate::config::visible_preset_entries(&vpresets, legacy);
-                let sel_pos = entries
-                    .iter()
-                    .position(|(real, _)| *real == self.vib_preset_idx)
-                    .unwrap_or(0);
-                if let Some((real, _)) = entries.get(sel_pos) {
-                    self.vib_preset_idx = *real;
+            mini_card(ui, &th, |ui| {
+                let full_w = ui.available_width();
+                let (vtext, vfg, vbg) = if vib_on {
+                    ("震动 · 开启", th.good, th.good_soft)
+                } else {
+                    ("震动 · 关闭", th.hint, th.faint)
+                };
+                let vib_btn = egui::Button::new(
+                    egui::RichText::new(vtext).size(14.0).strong().color(vfg),
+                )
+                .fill(vbg)
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+                .min_size(egui::vec2(full_w, 32.0));
+                if ui.add_sized([full_w, 32.0], vib_btn).clicked() {
+                    /* ★R2.14: 总开关切换走 backend (config + 运行态镜像 + 落盘) */
+                    self.backend
+                        .dispatch(crate::ui_api::UiCommand::SetVibrationEnabled(!vib_on));
                 }
-                let selected = entries.get(sel_pos).map(|(_, n)| n.clone()).unwrap_or_default();
-                /* ComboBox 内嵌 horizontal 不被父级居中 → 定宽子块居中法 (同连发与映射行) */
-                let combo_w = 200.0_f32;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(combo_w, ui.spacing().interact_size.y),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
+                ui.add_space(4.0);
+
+                /* 通用预设 / 全职业预设：统一走 widgets::mode_segment，满宽 + th.btn_primary 保证对比度 */
+                let mode_job = self.minimal_vib_preset_job;
+                if let Some(pick) = widgets::mode_segment(
+                    ui,
+                    &th,
+                    if mode_job { 1 } else { 0 },
+                    &["通用预设", "全职业预设"],
+                    &[
+                        "使用通用型震动预设（切换后自动停用全职业预设）",
+                        "按所选职业自动加载专属震动预设",
+                    ],
+                    "minimal_vib_preset_mode_seg",
+                    full_w,
+                ) {
+                    if pick == 0 && mode_job {
+                        self.minimal_vib_preset_job = false;
+                        if self.vib_job_enabled {
+                            self.disable_job_vibration_preset();
+                        }
+                        let _ = self.backend.update_config(
+                            crate::ui_api::Commit::Save,
+                            |c| c.minimal_vib_preset_job = false,
+                        );
+                    } else if pick == 1 && !mode_job {
+                        self.minimal_vib_preset_job = true;
+                        let jobs = crate::job_presets::available_jobs(vib_legacy);
+                        let base_sel = self.vib_job_base.min(jobs.len().saturating_sub(1));
+                        let class_sel = self.vib_job_class.min(jobs[base_sel].classes.len().saturating_sub(1));
+                        self.apply_job_vibration_preset(jobs[base_sel].base_job, &jobs[base_sel].classes[class_sel]);
+                        self.vib_job_loaded = Some((base_sel, class_sel));
+                        let _ = self.backend.update_config(
+                            crate::ui_api::Commit::Save,
+                            |c| c.minimal_vib_preset_job = true,
+                        );
+                    }
+                }
+                ui.add_space(4.0);
+
+                if !mode_job {
+                    self.ensure_act1_preset_listed();
+                    let (vpresets, legacy) = self.backend.with_config(|c| {
+                        (c.vibration_presets.clone(), c.vib_legacy_client)
+                    });
+                    let entries = crate::config::visible_preset_entries(&vpresets, legacy);
+                    let sel_pos = entries
+                        .iter()
+                        .position(|(real, _)| *real == self.vib_preset_idx)
+                        .unwrap_or(0);
+                    if let Some((real, _)) = entries.get(sel_pos) {
+                        self.vib_preset_idx = *real;
+                    }
+                    let selected = entries.get(sel_pos).map(|(_, n)| n.clone()).unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.add_sized([label_col_w, 22.0], egui::Label::new(th.weak("当前预设")));
+                        let combo_w = (ui.available_width() - 2.0).max(120.0);
                         egui::ComboBox::from_id_salt("minimal_vib_general")
                             .selected_text(selected)
-                            .width(200.0)
+                            .width(combo_w)
                             .show_ui(ui, |ui| {
                                 for (pos, (real, n)) in entries.iter().enumerate() {
                                     if ui.selectable_label(pos == sel_pos, n).clicked() {
@@ -438,124 +335,151 @@ impl SorahkGui {
                                     }
                                 }
                             });
-                    },
-                );
-            } else {
-                /* 全职业: 基础职业 → 转职 两级选择 (选中转职立即应用) */
-                let jobs = crate::job_presets::available_jobs(vib_legacy);
-                let base_sel = self.vib_job_base.min(jobs.len().saturating_sub(1));
-                let classes = &jobs[base_sel].classes;
-                let class_sel = self.vib_job_class.min(classes.len().saturating_sub(1));
-                let _cur_active = self.vib_job_active.clone();
-                let _job_enabled = self.vib_job_enabled;
-                let combo_w = 150.0_f32;
-                /* 块宽用上一帧实测值 (首帧兜底 316): combo 实际渲染宽度 ≠ width() 设定值,
-                 * 手工估算总有几像素偏差, 实测值才能让内容严丝合缝填满居中的块 */
-                let gap = theme::SP_XS + ui.spacing().item_spacing.x;
-                let block_w = if self.minimal_job_block_w > 0.0 {
-                    self.minimal_job_block_w
+                    });
                 } else {
-                    combo_w * 2.0 + gap
-                };
-                let _combo_h = ui.spacing().interact_size.y;
-                let slot_h = 26.0_f32; // 两 combo 统一槽高
-                let class_nudge = -1.5_f32; // 转职槽累计上调 (用户微调: 原 -3.0, 回调 1.5)
-                let _block = ui.allocate_ui_with_layout(
-                    egui::vec2(block_w, slot_h),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        let inner = ui.max_rect();
-                        /* 基础职业: 左槽 */
-                        ui.allocate_new_ui(
-                            egui::UiBuilder::new()
-                                .max_rect(egui::Rect::from_min_size(
-                                    egui::pos2(inner.left(), inner.top()),
-                                    egui::vec2(combo_w, slot_h),
-                                ))
-                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                            |ui| {
-                                egui::ComboBox::from_id_salt("minimal_vib_job_base")
-                                    .selected_text(jobs[base_sel].base_job)
-                                    .width(combo_w)
-                                    .show_ui(ui, |ui| {
-                                        for (i, j) in jobs.iter().enumerate() {
-                                            if ui.selectable_label(i == base_sel, j.base_job).clicked() {
-                                                self.vib_job_base = i;
-                                                self.vib_job_class = 0;
-                                            }
+                    let jobs = crate::job_presets::available_jobs(vib_legacy);
+                    let base_sel = self.vib_job_base.min(jobs.len().saturating_sub(1));
+                    let classes = &jobs[base_sel].classes;
+                    let class_sel = self.vib_job_class.min(classes.len().saturating_sub(1));
+                    widgets::split_cols(ui, 2, theme::SP_S, |ui, col| {
+                        let cw = (ui.available_width() - 2.0).max(100.0);
+                        if col == 0 {
+                            egui::ComboBox::from_id_salt("minimal_vib_job_base")
+                                .selected_text(jobs[base_sel].base_job)
+                                .width(cw)
+                                .show_ui(ui, |ui| {
+                                    for (i, j) in jobs.iter().enumerate() {
+                                        if ui.selectable_label(i == base_sel, j.base_job).clicked() {
+                                            self.vib_job_base = i;
+                                            self.vib_job_class = 0;
                                         }
-                                    });
-                            },
-                        );
-                        /* 转职: 右槽, 累计上调 (class_nudge) */
-                        ui.allocate_new_ui(
-                            egui::UiBuilder::new()
-                                .max_rect(egui::Rect::from_min_size(
-                                    egui::pos2(inner.left() + combo_w + gap, inner.top() + class_nudge),
-                                    egui::vec2(combo_w, slot_h),
-                                ))
-                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                            |ui| {
-                                egui::ComboBox::from_id_salt("minimal_vib_job_class")
-                                    .selected_text(classes[class_sel].name)
-                                    .width(combo_w)
-                                    .show_ui(ui, |ui| {
-                                        for (i, c) in classes.iter().enumerate() {
-                                            if ui.selectable_label(i == class_sel, c.name).clicked() {
-                                                self.vib_job_class = i;
-                                                self.apply_job_vibration_preset(jobs[base_sel].base_job, c);
-                                            }
+                                    }
+                                });
+                        } else {
+                            egui::ComboBox::from_id_salt("minimal_vib_job_class")
+                                .selected_text(classes[class_sel].name)
+                                .width(cw)
+                                .show_ui(ui, |ui| {
+                                    for (i, c) in classes.iter().enumerate() {
+                                        if ui.selectable_label(i == class_sel, c.name).clicked() {
+                                            self.vib_job_class = i;
+                                            self.apply_job_vibration_preset(jobs[base_sel].base_job, c);
                                         }
-                                    });
-                            },
-                        );
-                    },
-                );
+                                    }
+                                });
+                        }
+                    });
+                }
+            });
+        }
 
-                /* 全职业预设启用状态由分段开关自动管理 (切到全职业即启用当前职业; 切回通用自动恢复) */
-                ui.add_space(theme::SP_S);
-            }
-            }
+        // 卡片 3: 音频震动（所有玩家可见）
+        ui.add_space(theme::SP_XS);
+        self.render_minimal_audio_section(ui);
 
-            // 音频震动: 所有玩家可见（不跟随 dfo_player 隐藏）
-            ui.add_space(theme::SP_S);
-            self.render_minimal_audio_section(ui);
-
-            // 状态行 (居中原理同预设行: 测宽 + 定宽子块)
-            let audio_on = self.backend.with_config(|c| c.audio_haptics.enabled);
-            let game_on = dfo_player && vib_on;
-            let dot = if running || game_on || audio_on { th.good } else { th.hint };
-            let stat_text = format!(
-                "连发{} · 游戏震动{} · 音频震动{}",
-                if running { "运行" } else { "暂停" },
-                if game_on { "开" } else { "关" },
-                if audio_on { "开" } else { "关" },
-            );
-            let dot_w = 4.5 * 2.4; // status_dot 内部 allocate 的宽度
-            let stat_w = ui
-                .painter()
-                .layout_no_wrap(
-                    stat_text.to_owned(),
-                    egui::FontId::proportional(12.0),
-                    egui::Color32::WHITE,
-                )
-                .size()
-                .x;
-            let gap = theme::SP_XS + ui.spacing().item_spacing.x;
-            let _status_row = ui.allocate_ui_with_layout(
-                egui::vec2(dot_w + gap + stat_w, 18.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    widgets::status_dot(ui, dot, running, 4.5);
-                    ui.add_space(theme::SP_XS);
-                    ui.label(th.weak(stat_text));
-                },
-            );
-            ui.add_space(theme::SP_S);
-            ui.label(th.hint_text("顶栏「⤺ 完整界面」返回"));
-        });
+        // 底部等宽状态栏（复用 th.card_alt 原色与 RADIUS_CTRL）
+        ui.add_space(theme::SP_XS);
+        let audio_on = self.backend.with_config(|c| c.audio_haptics.enabled);
+        let game_on = dfo_player && vib_on;
+        let dot = if running || game_on || audio_on { th.good } else { th.hint };
+        egui::Frame::NONE
+            .fill(th.card_alt)
+            .stroke(egui::Stroke::new(1.0, th.stroke))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SP_XS;
+                    widgets::status_dot(ui, dot, running, 4.0);
+                    ui.label(th.weak(format!(
+                        "连发{} · 震动{} · 音频{}",
+                        if running { "运行" } else { "暂停" },
+                        if game_on { "开" } else { "关" },
+                        if audio_on { "开" } else { "关" },
+                    )));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(th.hint_text("顶栏可返回"));
+                    });
+                });
+            });
     }
 
     /* ═══════════════════ 自绘窗口标题栏 (无边框窗口) ═══════════════════ */
 
+}
+
+/// 极简小窗专用紧凑卡片：完全复用 `th.card` 的底色、描边、阴影与 `RADIUS_CARD` 圆角，仅收紧内边距。
+fn mini_card(ui: &mut egui::Ui, th: &Theme, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::NONE
+        .fill(th.card)
+        .stroke(egui::Stroke::new(1.0, th.stroke))
+        .shadow(if th.dark {
+            egui::epaint::Shadow::NONE
+        } else {
+            egui::epaint::Shadow {
+                offset: [0, 2],
+                blur: 6,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(18),
+            }
+        })
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(egui::Margin::symmetric(12, 7))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            add(ui);
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::gui::headless::{HeadlessGui, HeadlessOptions};
+
+    #[test]
+    fn minimal_mode_renders_aligned_dark_and_light_frames() {
+        for (dark, job, suffix) in [
+            (false, false, "light-general"),
+            (true, false, "dark-general"),
+            (false, true, "light-job"),
+            (true, true, "dark-job"),
+        ] {
+            let mut cfg = AppConfig::default();
+            cfg.dark_mode = dark;
+            cfg.guide_seen = true;
+            cfg.minimal_mode = true;
+            cfg.classic_mode = false;
+            cfg.dfo_player = true;
+            cfg.minimal_vib_preset_job = job;
+            cfg.audio_haptics.enabled = true;
+            cfg.audio_haptics.whitelist_enabled = true;
+
+            let out_dir = std::env::var("SORAHK_MINIMAL_SHOT_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|_| std::env::temp_dir().join("sorahk_minimal_test"));
+            let opts = HeadlessOptions {
+                width: 430.0,
+                height: 520.0,
+                pixels_per_point: 1.0,
+                out_dir,
+            };
+            let mut app = HeadlessGui::new(cfg, opts).expect("build headless minimal");
+            app.gui.skip_first_run_for_shot();
+            app.gui.set_prewarmed_textures(None, None, dark);
+            app.gui
+                .backend
+                .set_audio_algorithm_mode(crate::state::audio_state::AUDIO_ALGO_E);
+            let out = app.warmup(4);
+            let rgb = app.headless.rasterize(&out);
+            assert_eq!(rgb.len(), 430 * 520 * 3);
+            if std::env::var("SORAHK_MINIMAL_SHOT_DIR").is_ok() {
+                app.headless
+                    .shot(&out, &format!("minimal-{suffix}"))
+                    .expect("write minimal shot");
+            }
+        }
+    }
 }

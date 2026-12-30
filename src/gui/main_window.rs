@@ -921,7 +921,7 @@ impl SorahkGui {
                 .frame(
                     egui::Frame::NONE
                         .fill(th.surface)
-                        .inner_margin(egui::Margin::symmetric(10, 9)),
+                        .inner_margin(egui::Margin::symmetric(10, 6)),
                 )
                 .show_separator_line(false)
                 .show(ctx, |ui| {
@@ -931,7 +931,7 @@ impl SorahkGui {
                 .frame(
                     egui::Frame::central_panel(&ctx.style())
                         .fill(th.bg)
-                        .inner_margin(egui::Margin::same(16)),
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
                 )
                 .show(ctx, |ui| {
                     widgets::paint_top_glow(ui, &th);
@@ -1265,6 +1265,15 @@ impl SorahkGui {
 
     /// 预设快切下拉 (切换即保存并热重载; 完整顶栏与极简页面共用)。
     pub(super) fn render_preset_switch(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        self.render_preset_switch_sized(ui, 130.0)
+    }
+
+    /// 可指定宽度的预设快切下拉（极简模式按卡片剩余宽度撑满对齐）。
+    pub(super) fn render_preset_switch_sized(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+    ) -> egui::Response {
         let no_preset = self.translations.no_preset().to_owned();
         // 收起时不应为一个标题克隆所有预设里的键位、序列和说明。
         let current_preset = self.backend.with_config(|c| c.current_preset.clone());
@@ -1277,7 +1286,7 @@ impl SorahkGui {
         let mut picked: Option<Option<String>> = None; // None = 切"无"; Some(名字) = 切预设
         let combo_ir = egui::ComboBox::from_id_salt("titlebar_preset_selector")
             .selected_text(current_name)
-            .width(130.0)
+            .width(width)
             .show_ui(ui, |ui| {
                 if ui
                     .selectable_label(current_preset.is_empty(), &no_preset)

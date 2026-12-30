@@ -73,12 +73,12 @@ impl SorahkGui {
         mode: u8,
         compact: bool,
     ) -> bool {
-        let width = if compact {
-            ui.available_width().min(320.0)
+        let width = ui.available_width();
+        let xbox = if compact || width < 440.0 {
+            "D Xbox"
         } else {
-            ui.available_width()
+            "D XBOX 音频"
         };
-        let xbox = if width < 440.0 { "D Xbox" } else { "D XBOX 音频" };
         let modes = [AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D, AUDIO_ALGO_E];
         let selected = modes.iter().position(|&id| id == mode).unwrap_or_default();
         let picked = widgets::mode_segment(

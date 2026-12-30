@@ -1,7 +1,7 @@
 //! ★R2.2 音频震动页 —— 界面重排版 (只动排版与视觉, 引擎/配置语义零改动)。
 //!
 //! 版面自上而下: ①状态头 (开关 + 状态 + 快捷自检/校准) → ②校准建议条 →
-//! ③预设宫格 → ④实时监测 (A/B/C: 频谱/马达/统计/判定; D: 左右马达电平) →
+//! ③预设宫格 → ④实时监测 (A/B/C: 频谱/马达/统计/判定; D/E: 左右马达电平) →
 //! ⑤手感调节 (双列分组) → ⑥屏蔽选项 → ⑦只听指定游戏 → ⑧高级 (折叠) → ⑨说明。
 //!
 //! 设计口径 (用户验收要求: **所有设置必须看得懂**): 每个滑条都配一句"调大/调小会怎样"
@@ -24,7 +24,9 @@ use crate::gui::theme::{SP_L, SP_M, SP_S, SP_XS, Theme};
 use crate::gui::{widgets, SorahkGui};
 use crate::update::APP_VERSION;
 use crate::state::audio_state::{
-    audio_status_name, AudioTelemetry, AUDIO_STATUS_OFF, AUDIO_STATUS_RUNNING,
+    audio_status_name, supports_audio_calibration, AudioTelemetry, AUDIO_ALGO_A, AUDIO_ALGO_B,
+    AUDIO_ALGO_C, AUDIO_ALGO_D,
+    AUDIO_ALGO_E, AUDIO_STATUS_OFF, AUDIO_STATUS_RUNNING,
     AUDIO_STATUS_WAIT_GAME, AUDIO_STATUS_WAIT_SOUND,
 };
 
@@ -57,13 +59,49 @@ macro_rules! audio_check {
     }};
 }
 
+/// D/E 直接对左右声道做处理，不使用 A/B/C 的频谱、屏蔽和校准参数。
+fn stereo_output(mode: u8) -> bool {
+    matches!(mode, AUDIO_ALGO_D | AUDIO_ALGO_E)
+}
+
 impl SorahkGui {
-    /// ★R2.16b 模式卡（首屏精简版）: A/B/C/D 四档 + 一句话说明。
-    ///
-    /// 旧版这里一上来就摊 4 个滑杆 + 一大段小字, 新用户根本不知道该看哪。
-    /// 现在参数全部收进「更多设置 → 模式参数」, 按当前模式只显示用得上的那几项。
-    /// 纯算法, 无模型。A 模式 (smart_enabled=false) 输出与旧版逐字节一致。
-    /// ★2026-12-06: D = 原版独立 Xbox 算法路线（非 B 增强层）。
+    /// 完整、Lite、极简共用同一组按键，切换后旧帧不再写回配置。
+    pub(super) fn audio_mode_selector(
+        &self,
+        ui: &mut egui::Ui,
+        th: &Theme,
+        mode: u8,
+        compact: bool,
+    ) -> bool {
+        let width = ui.available_width();
+        let xbox = if compact || width < 440.0 {
+            "D Xbox"
+        } else {
+            "D XBOX 音频"
+        };
+        let modes = [AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D, AUDIO_ALGO_E];
+        let selected = modes.iter().position(|&id| id == mode).unwrap_or_default();
+        let picked = widgets::mode_segment(
+            ui, th, selected, &["A 经典", "B 智能", "C 事件", xbox, "E 影音"],
+            &[
+                "原手感，声音直接映射成震动。",
+                "判断声音远近与高低，近的更猛更脆，远的更轻。",
+                "在智能模式上突出单次冲击，压低背景音乐。",
+                "按左右声音驱动马达，提供自然、强劲、轻柔等七种手感。",
+                "左右震动跟随音效方向，保留低音，减轻对白震动。不会改变播放的声音。",
+            ],
+            if compact { "minimal_audio_mode" } else { "audio_page_mode" },
+            width,
+        );
+        if let Some(i) = picked && i != selected {
+            self.backend.set_audio_algorithm_mode(modes[i]);
+            ui.ctx().request_repaint();
+            return true;
+        }
+        false
+    }
+
+    /// 首屏只展示当前模式适用的操作和运行状态。
     pub(super) fn audio_smart_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -73,70 +111,44 @@ impl SorahkGui {
         running: bool,
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
-        use crate::state::audio_state::{
-            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_B, AUDIO_ALGO_C, AUDIO_ALGO_D,
-        };
         let mut dirty = false;
-        let mode =
-            resolve_algorithm_mode(audio.audio_algorithm_mode.as_deref(), audio.smart_enabled);
-        let (is_a, is_b, is_c, is_d) = (
-            mode == AUDIO_ALGO_A,
-            mode == AUDIO_ALGO_B,
-            mode == AUDIO_ALGO_C,
-            mode == AUDIO_ALGO_D,
-        );
+        let mode = audio.resolved_mode();
         th.card(ui, Some("震动模式"), |ui| {
-            /* 分段选择器: 与极简模式共用 widgets::mode_segment, 三段互斥一眼可见。
-             * 宽度自适应 (最多 420), 窄窗口下也不会挤成一团。 */
-            let seg_w = ui.available_width().min(420.0).max(240.0);
-            let sel = if is_a { 0 } else if is_b { 1 } else if is_c { 2 } else { 3 };
-            if let Some(picked) = widgets::mode_segment4(
-                ui,
-                th,
-                sel,
-                &["A 经典", "B 智能", "C 事件", "D XBOX 音频"],
-                &[
-                    "原手感：声音直接映射成震动，和老版本逐字节一致。没有专属参数。",
-                    "智能：判断声音远近与高低，近的更猛更脆、远的更轻。不装模型、不联网。",
-                    "事件：在 B 上再分出「一记一记」的冲击，纯算法压低 BGM 背景。",
-                    "XBOX 音频：按左右声音驱动马达，提供自然、强劲、轻柔等七种手感；切回时保留上次设置。",
-                ],
-                "audio_page_mode",
-                seg_w,
-            ) {
-                let next = match picked {
-                    0 => AUDIO_ALGO_A,
-                    1 => AUDIO_ALGO_B,
-                    2 => AUDIO_ALGO_C,
-                    _ => AUDIO_ALGO_D,
-                };
-                self.backend.set_audio_algorithm_mode(next);
-                // 模式快照由后端一次保存/恢复，绘制不能再改标签或套默认档。
-                ui.ctx().request_repaint();
+            if self.audio_mode_selector(ui, th, mode, false) {
                 dirty = true;
+                return;
             }
 
-            // 选中档的一句话说明放在按钮下方 (先选模式再看解释, 符合操作顺序)
             ui.add_space(SP_XS);
-            let one_liner = if is_a {
-                "原手感：声音怎么响，手柄就怎么震。想调整体力度，到「手感调节」里拖滑条。"
-            } else if is_b {
-                "智能：近的声音更猛更脆、收得快；远的更轻、拖尾长。"
-            } else if is_c {
-                "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
-            } else if is_d {
-                "XBOX 音频：先选喜欢的手感，再微调力度。各模式会分别记住你的预设和参数。"
-            } else {
-                "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。"
-            };
-            ui.label(th.hint_text(one_liner));
-            if is_b || is_c {
+            ui.label(th.hint_text(match mode {
+                AUDIO_ALGO_B => "智能：近的声音更猛更脆、收得快；远的更轻、拖尾长。",
+                AUDIO_ALGO_C => "事件：在 B 的基础上再分出「一记一记」的冲击，并压低 BGM 背景。",
+                AUDIO_ALGO_D => "XBOX 音频：先选喜欢的手感，再微调力度。各模式会分别记住你的预设和参数。",
+                AUDIO_ALGO_E => "左右震动跟随音效方向，保留低音，自动减轻对白引起的震动。播放的声音不变。",
+                _ => "原手感：声音怎么响，手柄就怎么震。想调整体力度，到「手感调节」里拖滑条。",
+            }));
+            if mode == AUDIO_ALGO_E && audio.whitelist_enabled {
+                ui.add_space(SP_XS);
+                egui::Frame::NONE
+                    .fill(th.card_alt)
+                    .stroke(egui::Stroke::new(1.0, th.stroke))
+                    .corner_radius(egui::CornerRadius::same(crate::gui::theme::RADIUS_CTRL))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(ic::INFO).size(13.0).color(th.accent_text));
+                            ui.label(th.hint_text("如果白名单里已有其他程序，请把播放器或浏览器也加进去。"));
+                        });
+                    });
+            }
+            if matches!(mode, AUDIO_ALGO_B | AUDIO_ALGO_C) {
                 ui.label(th.hint_text(
                     "切换窗口的时候产生震动是正常的，是智能算法正在提取样本进行重新识别",
                 ));
             }
             ui.add_space(SP_XS);
-            if !is_a && !dirty {
+            if matches!(mode, AUDIO_ALGO_B | AUDIO_ALGO_C | AUDIO_ALGO_D) {
                 let mut test = audio.separation_test.enabled(mode);
                 if check_row(
                     ui, th, &mut test, "新算法测试",
@@ -152,7 +164,7 @@ impl SorahkGui {
              * 总开关关着时这里干脆不显示状态 —— 上面 hero 卡已经说了"未开启",
              * 再说一遍既重复又容易和旧版的"运行中"文案打架。 */
             if running && let Some(t) = tele {
-                let line = if is_c {
+                let line = if mode == AUDIO_ALGO_C {
                     let music_txt = match t.c_music_state {
                         MUSIC_LOCK => "BGM 锁定",
                         MUSIC_UNKNOWN => "过渡中",
@@ -164,7 +176,7 @@ impl SorahkGui {
                         t.c_conf,
                         if t.c_degraded { " · 已降级到 B" } else { "" }
                     )
-                } else if t.smart_active || is_d {
+                } else if t.smart_active || stereo_output(mode) {
                     format!("运行中 · 左/右马达 {:.0}% / {:.0}%", t.level_l * 100.0, t.level_r * 100.0)
                 } else {
                     "运行中 · 智能层未参与输出".to_string()
@@ -186,6 +198,10 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
+        // 影音模式不等待 DFO 战斗事件，切回游戏模式时保留原来的混合设置。
+        if audio.resolved_mode() == AUDIO_ALGO_E {
+            return false;
+        }
         let dfo = self.backend.with_config(|c| c.dfo_player);
         if !dfo {
             return false; // 非 DFO 玩家: 整张卡片不出现
@@ -247,13 +263,11 @@ impl SorahkGui {
         tele: &Option<AudioTelemetry>,
     ) -> bool {
         use crate::audio_haptics::c_mode::{MUSIC_LOCK, MUSIC_UNKNOWN};
-        use crate::state::audio_state::{
-            resolve_algorithm_mode, AUDIO_ALGO_A, AUDIO_ALGO_C, AUDIO_ALGO_D,
-        };
+        let mode = audio.resolved_mode();
+        if mode == AUDIO_ALGO_E {
+            return false;
+        }
         let mut dirty = false;
-        let mode =
-            resolve_algorithm_mode(audio.audio_algorithm_mode.as_deref(), audio.smart_enabled);
-
         th.card(ui, Some("模式参数（当前模式专属）"), |ui| {
             if mode == AUDIO_ALGO_A {
                 ui.label(th.hint_text(
@@ -370,13 +384,13 @@ impl SorahkGui {
         let tele: Option<AudioTelemetry> = self.backend.audio_telemetry();
 
         /* ★R2.16b 分级排版 (用户拍板): 首屏只留 5 块 ——
-         *   总开关 / A·B·C 模式 / 白名单开关 / 预设宫格 / 实时监测。
+         *   总开关 / 震动模式 / 白名单开关 / 预设宫格 / 实时监测。
          * 其余 (模式参数、预设管理、手感调节、屏蔽、高级、说明) 全部收进
          * 一个「更多设置」折叠区, 默认收起。折叠状态由 egui 按 id_salt 记忆,
          * 不额外存字段; 所有写入路径与引擎逻辑零改动。 */
         // ① 开不开
-        self.audio_hero(ui, &th, &tele, status, enabled);
-        // ② 模式 (精简: A/B/C/D 四档 + 一句话 + 一行状态)
+        self.audio_hero(ui, &th, &tele, status, &audio);
+        // ② 模式、说明和运行状态
         if self.audio_smart_card(ui, &th, &audio, &tele, enabled && status == AUDIO_STATUS_RUNNING) {
             ctx.request_repaint();
             return; // 本帧其余控件不能再用切换前的配置快照写回。
@@ -387,7 +401,7 @@ impl SorahkGui {
             return; // 配置已写, 本帧后续控件用的旧快照失效
         }
         // 校准建议条 (有建议才出现, 属于"下一步该干什么", 留首屏)
-        self.audio_calib_strip(ui, &th, calib);
+        self.audio_calib_strip(ui, &th, calib, audio.resolved_mode());
         // ③ 听谁的声音（白名单开关）: 决定"这个功能对哪个游戏生效"
         self.audio_whitelist_card(ui, &th, &audio, &tele);
         // ④ 预设宫格
@@ -395,33 +409,40 @@ impl SorahkGui {
         // ⑤ 实时监测
         self.audio_monitor_card(ui, &th, &tele, enabled, &audio);
 
-        ui.add_space(SP_M);
-        egui::CollapsingHeader::new(
-            egui::RichText::new("更多设置　（模式参数 · 手感调节 · 白名单细节 · 高级）")
-                .size(13.0)
-                .color(th.text_weak),
-        )
-        .id_salt("audio_more_settings")
-        .default_open(false)
-        .show(ui, |ui| {
-            ui.add_space(SP_S);
-            // 模式专属参数 (A 无 / B 两项 / C 四项 / D 仅说明)
-            self.audio_mode_params_card(ui, &th, &audio, &tele);
-            ui.add_space(SP_M);
-            // 预设管理: 我的预设 / 备份分享, 并排两块
-            split_cols(ui, 2, SP_L, |ui, i| {
-                if i == 0 {
-                    self.audio_user_presets_card(ui, &th, &audio);
+        th.card(ui, None, |ui| {
+            egui::CollapsingHeader::new(
+                egui::RichText::new(if audio.resolved_mode() == AUDIO_ALGO_E {
+                    "更多设置　（左右力度 · 预设管理 · 备份分享）"
                 } else {
-                    self.audio_backup_card(ui, &th, &audio);
+                    "更多设置　（模式参数 · 手感调节 · 白名单细节 · 高级）"
+                })
+                    .size(13.0)
+                    .strong()
+                    .color(th.heading),
+            )
+            .id_salt("audio_more_settings")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(SP_S);
+                if audio.resolved_mode() != AUDIO_ALGO_E {
+                    self.audio_mode_params_card(ui, &th, &audio, &tele);
+                    ui.add_space(SP_M);
                 }
+                // 预设管理: 我的预设 / 备份分享, 并排两块
+                split_cols(ui, 2, SP_L, |ui, i| {
+                    if i == 0 {
+                        self.audio_user_presets_card(ui, &th, &audio);
+                    } else {
+                        self.audio_backup_card(ui, &th, &audio);
+                    }
+                });
+                ui.add_space(SP_M);
+                // 手感调节 → 屏蔽 → 高级 → 说明
+                self.audio_tuning_card(ui, &th, &audio);
+                self.audio_mask_card(ui, &th, &audio);
+                self.audio_advanced_card(ui, &th, &audio);
+                self.audio_notes_card(ui, &th, audio.resolved_mode());
             });
-            ui.add_space(SP_M);
-            // 手感调节 → 屏蔽 → 高级 → 说明
-            self.audio_tuning_card(ui, &th, &audio);
-            self.audio_mask_card(ui, &th, &audio);
-            self.audio_advanced_card(ui, &th, &audio);
-            self.audio_notes_card(ui, &th);
         });
 
         let _ = ctx; // 状态点呼吸动画已负责请求重绘
@@ -433,6 +454,7 @@ impl SorahkGui {
         let th = self.theme();
         let thv = &th;
         let audio = self.backend.audio_frame();
+        let cinema = audio.resolved_mode() == AUDIO_ALGO_E;
 
         th.card_with_actions(
             ui,
@@ -441,10 +463,11 @@ impl SorahkGui {
                 th.badge(ui, "ACT1 特供", th.good, th.good_soft);
             },
             |ui| {
-                ui.label(th.hint_text(
-                    "已按「ACT1 特供」方案配好：混合震动（DLL 权重 30%）+ 音频震动。\n\
-                     这里只保留最常用的调节，其余专业参数由智能方案自动处理。",
-                ));
+                ui.label(th.hint_text(if cinema {
+                    "正在使用 E 影音，暂时不混合战斗事件。到「音频震动」切回 A、B、C 或 D 即可恢复原设置。"
+                } else {
+                    "已按「ACT1 特供」方案配好：混合震动（DLL 权重 30%）+ 音频震动。\n这里只保留最常用的调节，其余专业参数由智能方案自动处理。"
+                }));
             },
         );
 
@@ -457,13 +480,15 @@ impl SorahkGui {
                 "音频震动与 DLL 震动混合（相加）之后的最终输出整体缩放：调大整体更猛，调小更温柔，100% 为原始强度。"
             );
             ui.add_space(SP_XS);
-            dirty |= audio_check!(
-                self, ui, thv, audio, hybrid_enabled,
-                "混合震动模式",
-                "开：DLL 事件决定何时震，音频塑形 + DLL 按权重混合；关：两路各自独立",
-                "混合模式专给 DFO 玩家：DLL 事件门控 + 音频信号塑形。关闭后回到两路取大的老行为。"
-            );
-            if audio.hybrid_enabled {
+            if !cinema {
+                dirty |= audio_check!(
+                    self, ui, thv, audio, hybrid_enabled,
+                    "混合震动模式",
+                    "开：DLL 事件决定何时震，音频塑形 + DLL 按权重混合；关：两路各自独立",
+                    "混合模式专给 DFO 玩家：DLL 事件门控 + 音频信号塑形。关闭后回到两路取大的老行为。"
+                );
+            }
+            if !cinema && audio.hybrid_enabled {
                 ui.add_space(SP_XS);
                 dirty |= audio_slider!(
                     self, ui, thv, audio, dll_blend_pct, 0..=100u32, 1.0, "%",
@@ -527,16 +552,10 @@ impl SorahkGui {
         th: &Theme,
         tele: &Option<AudioTelemetry>,
         status: u8,
-        enabled: bool,
+        audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
-        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
-        /* ★2026-12-06: D 原版 Xbox 的屏蔽门槛来自预设，校准按钮在 D 下无意义 → 隐藏。 */
-        let is_d = self.backend.with_config(|c| {
-            resolve_algorithm_mode(
-                c.audio_haptics.audio_algorithm_mode.as_deref(),
-                c.audio_haptics.smart_enabled,
-            ) == AUDIO_ALGO_D
-        });
+        let enabled = audio.enabled;
+        let mode = audio.resolved_mode();
         let mut toggled = None;
         th.card(ui, None, |ui| {
             ui.horizontal(|ui| {
@@ -547,7 +566,11 @@ impl SorahkGui {
                 ui.add_space(SP_S);
 
                 ui.vertical(|ui| {
-                    ui.label(th.h2(if enabled { "音频震动已开启" } else { "音频震动已关闭" }));
+                    ui.horizontal(|ui| {
+                        ui.label(th.h2(if enabled { "音频震动已开启" } else { "音频震动已关闭" }));
+                        ui.add_space(SP_S);
+                        self.native_output_row(ui, th);
+                    });
                     ui.add_space(2.0);
                     ui.label(th.hint_text("独立开关：只影响音频震动，关掉它不会动到别的功能"));
                 });
@@ -564,9 +587,7 @@ impl SorahkGui {
             });
 
             self.pad_brand_line(ui, th);
-            ui.add_space(SP_XS);
-            self.native_output_row(ui, th);
-            ui.add_space(SP_M);
+            ui.add_space(SP_S);
             hairline(ui, th);
             ui.add_space(SP_S);
 
@@ -592,7 +613,11 @@ impl SorahkGui {
                         Some(t) => format!(
                             "{} · {}",
                             audio_status_name(status),
-                            if is_d { "XBOX 音频" } else { mapping::mode_name(t.mode) }
+                            match mode {
+                                AUDIO_ALGO_D => "XBOX 音频",
+                                AUDIO_ALGO_E => "影音",
+                                _ => mapping::mode_name(t.mode),
+                            }
                         ),
                         None => audio_status_name(status).to_string(),
                     }
@@ -603,7 +628,7 @@ impl SorahkGui {
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !is_d
+                    if supports_audio_calibration(mode)
                         && ui
                             .add(th.secondary_button("屏蔽校准 (3 秒)"))
                             .on_hover_text(
@@ -643,16 +668,10 @@ impl SorahkGui {
 
     /// ② 校准建议条 (引擎给出建议门槛, 一键应用)。无建议时不出现在版面上。
     /// ★R2.14: 校准读数由帧首快照传入。
-    pub(super) fn audio_calib_strip(&mut self, ui: &mut egui::Ui, th: &Theme, calib: u32) -> bool {
-        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
-        /* ★2026-12-06: D 原版 Xbox 的门槛由预设锁定，校准建议不适用 → 不显示。 */
-        let is_d = self.backend.with_config(|c| {
-            resolve_algorithm_mode(
-                c.audio_haptics.audio_algorithm_mode.as_deref(),
-                c.audio_haptics.smart_enabled,
-            ) == AUDIO_ALGO_D
-        });
-        if calib == 0 || is_d {
+    pub(super) fn audio_calib_strip(
+        &mut self, ui: &mut egui::Ui, th: &Theme, calib: u32, mode: u8,
+    ) -> bool {
+        if calib == 0 || !supports_audio_calibration(mode) {
             return false;
         }
         let mut applied = false;
@@ -689,7 +708,7 @@ impl SorahkGui {
         applied
     }
 
-    /// ④ 预设宫格: A 经典 6 档 / B·C 3 档 / D Xbox 7 档, 选中有描边 + 勾, 推荐档有星标。
+    /// ④ 预设宫格: A 经典 6 档 / B·C·E 3 档 / D Xbox 7 档, 选中有描边 + 勾, 推荐档有星标。
     pub(super) fn audio_presets_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -703,16 +722,13 @@ impl SorahkGui {
         } else { audio.preset.clone() };
         /* ★R2.19c: 预设按当前震动模式分表 —— A 经典六档原样、B/C 智能三档精简。
          * 简版复用本卡片，所以两版自动一致，不需要在 gui/lite 里另画一份。 */
-        let mode = crate::state::audio_state::resolve_algorithm_mode(
-            audio.audio_algorithm_mode.as_deref(),
-            audio.smart_enabled,
-        );
-        if !is_user && mode != crate::state::audio_state::AUDIO_ALGO_D {
+        let mode = audio.resolved_mode();
+        if !is_user && !stereo_output(mode) {
             mapping::migrate_preset_label(&mut current, mode);
         }
         let presets = crate::audio_haptics::mapping::presets_for_mode(mode);
         let adjusted = crate::backend::BackendService::audio_builtin_preset_adjusted(audio);
-        let retained = mode == crate::state::audio_state::AUDIO_ALGO_D
+        let retained = mode == AUDIO_ALGO_D
             && !is_user && mapping::xbox_preset_by_name(&audio.preset).is_some()
             && audio.d_profile_revision == 0;
         let current_label = if retained { format!("{current} · 保留旧调校") }
@@ -727,7 +743,9 @@ impl SorahkGui {
                 th.badge(ui, &format!("当前：{current_label}"), th.accent_text, th.accent_soft);
             },
             |ui| {
-                let rec_line = if mode == crate::state::audio_state::AUDIO_ALGO_D {
+                let rec_line = if mode == AUDIO_ALGO_E {
+                    format!("看电影可先选「{}」。想让震感更轻或更强，直接换一档。", presets[0].name)
+                } else if mode == AUDIO_ALGO_D {
                     format!(
                         "推荐从「{}」开始。想换手感就选下面的档位，想微调就调整总力度和左右力度；切换模式会保留你的设置。",
                         presets[0].name
@@ -742,14 +760,14 @@ impl SorahkGui {
                 if retained {
                     ui.label(th.hint_text("已保留升级前的手感；点击下方预设才应用新版调校。"));
                 }
-                if mode == crate::state::audio_state::AUDIO_ALGO_D {
+                if mode == AUDIO_ALGO_D {
                     ui.label(th.hint_text("轻柔档可能不响应很轻、很短的声音；清晰档减轻持续反馈，不会识别或分离音乐。"));
                 }
                 ui.add_space(SP_M);
 
                 let total = ui.available_width();
                 let gap = SP_S;
-                // A 经典 6 档 / B·C 3 档 / D 7 档: 宽屏一行 3 个, 窄屏 2 列; 描述一行放得下
+                // 宽屏每行三个，窄屏每行两个。
                 let cols = if total >= 640.0 {
                     3
                 } else {
@@ -808,7 +826,23 @@ impl SorahkGui {
         enabled: bool,
         audio: &crate::config::AudioHapticsConfig,
     ) {
-        th.card(ui, Some("实时监测"), |ui| {
+        let mode = audio.resolved_mode();
+        let active_out = tele
+            .as_ref()
+            .is_some_and(|t| t.level_l > 0.01 || t.level_r > 0.01);
+        th.card_with_actions(
+            ui,
+            Some("实时监测"),
+            |ui| {
+                if enabled && tele.is_some() {
+                    if active_out {
+                        th.badge(ui, "输出中", th.good, th.good_soft);
+                    } else {
+                        th.badge(ui, "待机", th.hint, th.card_alt);
+                    }
+                }
+            },
+            |ui| {
             if !enabled {
                 // 空态做成一行, 不占版面 (原来整块空出 ~150px)
                 ui.horizontal(|ui| {
@@ -822,9 +856,11 @@ impl SorahkGui {
                             .color(th.heading),
                     );
                     ui.add_space(SP_XS);
-                    ui.label(th.hint_text(
-                        "打开上面的总开关，这里就会显示频谱、两条马达电平和当前判定。",
-                    ));
+                    ui.label(th.hint_text(if stereo_output(mode) {
+                        "打开上面的总开关，这里就会显示左右马达的实时力度。"
+                    } else {
+                        "打开上面的总开关，这里就会显示频谱、两条马达电平和当前判定。"
+                    }));
                 });
                 return;
             }
@@ -833,37 +869,28 @@ impl SorahkGui {
                 return;
             };
 
-            /* ★2026-12-06: D 原版 Xbox 走独立 PCM→XboxChannel 路径，不产出 B 的
-             * 频谱/判定；这里只显示左右马达实时电平，避免展示 0 值的假统计。 */
-            if crate::state::audio_state::resolve_algorithm_mode(
-                audio.audio_algorithm_mode.as_deref(),
-                audio.smart_enabled,
-            ) == crate::state::audio_state::AUDIO_ALGO_D
-            {
-                ui.label(th.hint_text(
-                    "这里显示左右马达的实时力度。D 模式按左右声音响应，不显示其他模式的声音分类。",
-                ));
-                ui.add_space(SP_M);
-                split_cols(ui, 2, SP_L, |ui, i| {
-                    if i == 0 {
-                        motor_bar(ui, th, "左马达 低频", t.level_l, th.motor_l);
-                    } else {
-                        motor_bar(ui, th, "右马达 高频", t.level_r, th.motor_r);
-                    }
-                });
-                return;
-            }
-
-            draw_spectrum(ui, th, t);
-            ui.add_space(SP_M);
-
-            split_cols(ui, 2, SP_L, |ui, i| {
-                if i == 0 {
-                    motor_bar(ui, th, "左马达 低频", t.level_l, th.motor_l);
+            if stereo_output(mode) {
+                ui.label(th.hint_text(if mode == AUDIO_ALGO_E {
+                    "看两侧的力度变化就能分辨音效方向。居中的低音可让两边同时震动。"
                 } else {
-                    motor_bar(ui, th, "右马达 高频", t.level_r, th.motor_r);
+                    "这里显示左右马达的实时力度。D 模式按左右声音响应，不显示其他模式的声音分类。"
+                }));
+            } else {
+                draw_spectrum(ui, th, t);
+            }
+            ui.add_space(SP_M);
+            split_cols(ui, 2, crate::gui::theme::SP_2XL, |ui, i| {
+                if i == 0 {
+                    let label = if mode == AUDIO_ALGO_E { "左侧震动" } else { "左马达 低频" };
+                    motor_bar(ui, th, label, t.level_l, th.motor_l);
+                } else {
+                    let label = if mode == AUDIO_ALGO_E { "右侧震动" } else { "右马达 高频" };
+                    motor_bar(ui, th, label, t.level_r, th.motor_r);
                 }
             });
+            if stereo_output(mode) {
+                return;
+            }
 
             ui.add_space(SP_M);
             hairline(ui, th);
@@ -878,7 +905,8 @@ impl SorahkGui {
 
             ui.add_space(SP_M);
             mode_banner(ui, th, t.mode);
-        });
+            },
+        );
     }
 
     /// ⑦ 手感调节: 三组滑条, 组内双列。
@@ -888,13 +916,9 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
-        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
         let mut dirty = false;
-        let mode = resolve_algorithm_mode(
-            audio.audio_algorithm_mode.as_deref(),
-            audio.smart_enabled,
-        );
-        let is_d = mode == AUDIO_ALGO_D;
+        let mode = audio.resolved_mode();
+        let cinema = mode == AUDIO_ALGO_E;
         th.card_with_actions(
             ui,
             Some("手感调节"),
@@ -902,38 +926,47 @@ impl SorahkGui {
                 th.badge(ui, "拖动即时生效", th.good, th.good_soft);
             },
             |ui| {
-                /* ★2026-12-06: D 原版 Xbox 的算法参数全部来自预设，只有三个输出倍率
-                 * 允许微调；其它滑条在 D 下无效（还会破坏预设指纹），直接不显示。 */
-                if is_d {
-                    ui.label(th.hint_text(
-                        "这里调整总力度和左右力度，不会改变选中预设的手感类型。\n\
-                         切换到其他模式再回来，会恢复这次的选择和微调。",
-                    ));
+                if stereo_output(mode) {
+                    ui.label(th.hint_text(if cinema {
+                        "先调总强度。如果左右手感不均衡，再单独调一边。不会改变播放器音量。"
+                    } else {
+                        "这里调整总力度和左右力度，不会改变选中预设的手感类型。\n切换到其他模式再回来，会恢复这次的选择和微调。"
+                    }));
                     group_head(ui, th, "力度");
                     split_cols(ui, 2, SP_L, |ui, i| {
                         if i == 0 {
                             dirty |= audio_slider!(self, ui, th, audio, master_gain_pct, 0..=150u32, 1.0, "%",
                                 ic::SPEAKER_HIGH, "全局总强度",
-                                "调大整体更猛，调小更温柔 · 默认 100",
-                                "D 模式下它只是所有震动的总输出倍率，不改 Xbox 算法参数。默认 100%；觉得整体太猛就往下调，觉得没劲就往上调。"
+                                "调大整体更猛，调小更温柔",
+                                "同时调整左右马达的最终力度，调到 0 时两侧都不震。"
                             );
                         }
                     });
 
                     group_head(ui, th, "双马达输出倍率");
-                    split_cols(ui, 2, SP_L, |ui, i| {
+                    split_cols(ui, 2, crate::gui::theme::SP_2XL, |ui, i| {
                         if i == 0 {
-                            dirty |= audio_slider!(self, ui, th, audio, low_gain_pct, 0..=200u32, 5.0, "%",
-                                ic::WAVE_TRIANGLE, "低频量感（左马达）",
-                                "左马达输出倍率 · 调 0 = 左马达不震",
-                                "D 模式下只缩放左马达的最终输出，不改变原版算法的左/右分配。调 0 = 左马达不震。"
-                            );
+                            let mut v = audio.low_gain_pct;
+                            if slider_row_tinted(
+                                ui, th, th.motor_l, if cinema { "左侧强度" } else { "低频量感（左马达）" },
+                                "调到 0 时左马达不震",
+                                "只改变左侧马达的力度，右侧不变。",
+                                &mut v, 0..=200u32, 5.0, "%",
+                            ) {
+                                self.backend.update_audio_config(|a| a.low_gain_pct = v);
+                                dirty = true;
+                            }
                         } else {
-                            dirty |= audio_slider!(self, ui, th, audio, high_gain_pct, 0..=200u32, 5.0, "%",
-                                ic::WAVE_SINE, "高频量感（右马达）",
-                                "右马达输出倍率 · 调 0 = 右马达不震",
-                                "D 模式下只缩放右马达的最终输出，不改变原版算法的左/右分配。调 0 = 右马达不震。"
-                            );
+                            let mut v = audio.high_gain_pct;
+                            if slider_row_tinted(
+                                ui, th, th.motor_r, if cinema { "右侧强度" } else { "高频量感（右马达）" },
+                                "调到 0 时右马达不震",
+                                "只改变右侧马达的力度，左侧不变。",
+                                &mut v, 0..=200u32, 5.0, "%",
+                            ) {
+                                self.backend.update_audio_config(|a| a.high_gain_pct = v);
+                                dirty = true;
+                            }
                         }
                     });
                     return;
@@ -1020,14 +1053,7 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
-        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
-        /* ★2026-12-06: D 原版 Xbox 的屏蔽/分类参数由预设锁定，这组通用开关在 D 下
-         * 不参与算法；整卡隐藏，避免"拖了没反应"并防止改动预设指纹。 */
-        if resolve_algorithm_mode(
-            audio.audio_algorithm_mode.as_deref(),
-            audio.smart_enabled,
-        ) == AUDIO_ALGO_D
-        {
+        if stereo_output(audio.resolved_mode()) {
             return false;
         }
         let mut dirty = false;
@@ -1087,66 +1113,73 @@ impl SorahkGui {
             ui,
             Some("听哪些声音"),
             |ui| {
-                /* ★R2.16c: 卡头不再放含义模糊的开关。
-                 * 旧版一个开关 + "听整个电脑/只听名单里的"两句话, 用户分不清
-                 * 开到底是听白名单还是听全部。改成正文里两个明确选项。 */
-                ui.label(th.hint_text(if on { "当前：只听白名单" } else { "当前：听整个电脑" }));
+                /* ★R2.16c: 卡头徽章与预设卡保持同一种风格 */
+                th.badge(
+                    ui,
+                    if on { "当前：只听白名单" } else { "当前：听整个电脑" },
+                    th.accent_text,
+                    th.accent_soft,
+                );
             },
             |ui| {
-                /* ★R2.16c 二选一: 明确写出两个选项本身, 而不是让用户猜开关的含义。
-                 * 默认（首次运行）= 只听白名单。名单为空时引擎自动不过滤, 不会静音。 */
+                /* ★R2.16c 二选一 + 统一左列标签对齐 */
                 ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(on, egui::RichText::new("只听白名单").size(13.0).strong())
-                        .on_hover_text("推荐：只有当白名单里的游戏在前台时才读它的声音，QQ 音乐/网页视频/语音一律不理。名单为空时自动不过滤。")
-                        .clicked()
-                        && !on
-                    {
-                        toggle = Some(true);
+                    ui.add_sized([64.0, 28.0], egui::Label::new(th.weak("监听范围")));
+                    if let Some(pick) = widgets::mode_segment(
+                        ui,
+                        th,
+                        if on { 0 } else { 1 },
+                        &["只听白名单", "听整个电脑"],
+                        &[
+                            "把游戏、播放器或浏览器加入白名单后，切到对应窗口生效。名单为空时听整个电脑。",
+                            "任何程序在放声音都读：游戏 + 音乐 + 视频 + 语音通话。适合只有一个游戏、懒得填名单的情况。",
+                        ],
+                        "audio_wl_scope_seg",
+                        228.0,
+                    ) {
+                        let next = pick == 0;
+                        if next != on {
+                            toggle = Some(next);
+                        }
                     }
                     ui.add_space(SP_S);
-                    if ui
-                        .selectable_label(!on, egui::RichText::new("听整个电脑").size(13.0).strong())
-                        .on_hover_text("任何程序在放声音都读：游戏 + 音乐 + 视频 + 语音通话。适合只有一个游戏、懒得填名单的情况。")
-                        .clicked()
-                        && on
-                    {
-                        toggle = Some(false);
-                    }
+                    ui.label(th.hint_text(if on {
+                        "名单为空时听整个电脑"
+                    } else {
+                        "当前听整个电脑（含音乐/视频/语音）"
+                    }));
                 });
-                ui.add_space(SP_S);
-                ui.label(th.hint_text(if on {
-                    "只听白名单里的游戏；名单是空的就先听整个电脑，不会没声音。"
-                } else {
-                    "现在听整个电脑的声音（音乐、视频、语音全算）。想只对游戏生效，点上面的「只听白名单」。"
-                }));
 
                 // ★R2.16b: 选了"听整个电脑"时细节全部收起
                 if on {
                     // 条目来源: 默认复用连发白名单 (玩家只维护一份)
                     let src_macro = !audio.whitelist_source.eq_ignore_ascii_case("custom");
-                    ui.add_space(SP_M);
+                    ui.add_space(SP_S);
                     ui.horizontal(|ui| {
-                        ui.label(th.hint_text("名单用"));
-                        if ui
-                            .selectable_label(src_macro, egui::RichText::new("连发白名单那份").size(12.5))
-                            .on_hover_text("与「连发映射」页的白名单共用同一份列表（只读，不会改它）。推荐。")
-                            .clicked()
-                            && !src_macro
-                        {
-                            self.backend
-                                .update_audio_config(|a| a.whitelist_source = "macro".to_string());
-                            dirty = true;
-                        }
-                        if ui
-                            .selectable_label(!src_macro, egui::RichText::new("单独填一份").size(12.5))
-                            .on_hover_text("音频震动单独一份名单，和连发白名单互不影响。")
-                            .clicked()
-                            && src_macro
-                        {
-                            self.backend
-                                .update_audio_config(|a| a.whitelist_source = "custom".to_string());
-                            dirty = true;
+                        ui.add_sized([64.0, 28.0], egui::Label::new(th.weak("名单来源")));
+                        if let Some(pick) = widgets::mode_segment(
+                            ui,
+                            th,
+                            if src_macro { 0 } else { 1 },
+                            &["连发白名单那份", "单独填一份"],
+                            &[
+                                "与「连发映射」页的白名单共用同一份列表（只读，不会改它）。推荐。",
+                                "音频震动单独一份名单，和连发白名单互不影响。",
+                            ],
+                            "audio_wl_source_seg",
+                            228.0,
+                        ) {
+                            let want_macro = pick == 0;
+                            if want_macro != src_macro {
+                                self.backend.update_audio_config(|a| {
+                                    a.whitelist_source = if want_macro {
+                                        "macro".to_string()
+                                    } else {
+                                        "custom".to_string()
+                                    };
+                                });
+                                dirty = true;
+                            }
                         }
 
                         // 右侧: 命中判定 (开名单后"到底有没有生效"一眼可见)
@@ -1156,7 +1189,7 @@ impl SorahkGui {
                                     th.badge(ui, "未启用 · 全局听", th.text_weak, th.card_alt);
                                 }
                                 (true, Some(t)) if t.wl_matched => {
-                                    th.badge(ui, "命中 · 正在读这个游戏", th.good, th.good_soft);
+                                    th.badge(ui, "命中 · 正在读这个程序", th.good, th.good_soft);
                                 }
                                 (true, Some(t)) if t.wl_entries == 0 => {
                                     th.badge(ui, "暂未过滤", th.hint, th.card_alt);
@@ -1192,10 +1225,10 @@ impl SorahkGui {
                         }
                     }
 
-                    // 细节行: 来源 / 条目 / 前台 (只有开了名单才有意义)
-                    if on {
-                        if let Some(t) = tele {
-                            ui.add_space(SP_S);
+                    // 细节行收进内嵌圆角面板 (与外卡片保持同心圆角)
+                    if let Some(t) = tele {
+                        ui.add_space(SP_S);
+                        th.panel(ui, None, |ui| {
                             ui.label(th.hint_text(format!(
                                 "来源 {} · 条目 {} · 前台 {}",
                                 if t.wl_source.is_empty() { "-" } else { &t.wl_source },
@@ -1210,13 +1243,13 @@ impl SorahkGui {
                             if t.wl_entries == 0 {
                                 ui.label(
                                     egui::RichText::new(
-                                        "名单还是空的，现在先听整个电脑（不会没声音）。想只对游戏生效：去左边「白名单修改」加一个游戏，或切到「单独填一份」。",
+                                        "名单为空，当前听整个电脑。选「单独填一份」即可为音频震动添加指定程序。",
                                     )
                                     .color(th.hint)
                                     .size(11.5),
                                 );
                             } else if !t.wl_matched {
-                                ui.label(th.hint_text("把游戏切到前台，这里就会变成「命中」。"));
+                                ui.label(th.hint_text("切到名单里的程序，这里就会变成「命中」。"));
                             }
                             if !t.wl_error.is_empty() {
                                 ui.label(
@@ -1234,11 +1267,13 @@ impl SorahkGui {
                                     .size(11.5),
                                 );
                             }
-                        }
+                        });
                     }
 
                     // 监听方式属于排障项, 收起, 不占版面
                     ui.add_space(SP_S);
+                    hairline(ui, th);
+                    ui.add_space(SP_XS);
                     egui::CollapsingHeader::new(
                         egui::RichText::new("监听方式（默认就够用）")
                             .size(12.0)
@@ -1267,7 +1302,7 @@ impl SorahkGui {
                         if ui
                             .checkbox(&mut process_mode, "只监听名单进程的声音（Win10 2004+）")
                             .on_hover_text(
-                                "开 = 只收名单里那个游戏的声音，别的程序的声音根本不进采集。\n关 = 只要前台在名单里就听整个设备的声音（兼容旧系统）。",
+                                "开 = 只收名单中目标程序的声音。\n关 = 只要前台在名单里就听整个设备的声音（兼容旧系统）。",
                             )
                             .changed()
                         {
@@ -1281,7 +1316,7 @@ impl SorahkGui {
                             dirty = true;
                         }
                         if process_mode {
-                            ui.label(th.hint_text("监听游戏及其子进程"));
+                            ui.label(th.hint_text("监听指定程序及其子进程"));
                         }
                     });
                 }
@@ -1306,14 +1341,7 @@ impl SorahkGui {
         th: &Theme,
         audio: &crate::config::AudioHapticsConfig,
     ) -> bool {
-        use crate::state::audio_state::{resolve_algorithm_mode, AUDIO_ALGO_D};
-        /* ★2026-12-06: D 原版 Xbox 的双马达/频带/响度标尺全部来自预设，
-         * 这里的通用高级项在 D 下无效且会改预设指纹 → 整卡隐藏。 */
-        if resolve_algorithm_mode(
-            audio.audio_algorithm_mode.as_deref(),
-            audio.smart_enabled,
-        ) == AUDIO_ALGO_D
-        {
+        if stereo_output(audio.resolved_mode()) {
             return false;
         }
         let mut dirty = false;
@@ -1383,13 +1411,20 @@ impl SorahkGui {
     }
 
     /// ⑩ 说明 (预期管理: 六条, 双列排布)。
-    fn audio_notes_card(&mut self, ui: &mut egui::Ui, th: &Theme) {
+    fn audio_notes_card(&mut self, ui: &mut egui::Ui, th: &Theme, mode: u8) {
+        if mode == AUDIO_ALGO_E {
+            th.card(ui, Some("影音提示"), |ui| {
+                ui.label(th.hint_text("建议用立体声音轨。单声道没有左右方向，偏向一侧或混有低音的对白仍可能触发震动。"));
+                ui.label(th.hint_text("影音模式不需要游戏事件。切回游戏模式时，会恢复之前的混合震动设置。"));
+            });
+            return;
+        }
         const NOTES: [&str; 6] = [
             "本引擎是纯算法（频带分析 / Xbox 原版包络），不需要下载任何模型文件。",
             "Xbox 手柄只有 2 颗马达（低频 + 高频），震动层次受马达物理限制，不是软件问题。",
             "与 DLL 震动同时开启时两者取最大值合并（互不覆盖）；DNF 内建议只用 DLL 模式（受击更精准），音频模式适合免注入场景与其他游戏。",
             "马达保护：持续高输出 10 秒自动限幅 60% 持续 5 秒（防马达过热）。",
-            "换了耳机/音箱/环境之后，建议重新点一次「屏蔽校准」（D 原版 Xbox 模式除外：该模式使用预设参数）。",
+            "A、B、C 模式更换耳机或音箱后，可以重新点一次「屏蔽校准」。D 和 E 模式不用校准。",
             "白名单条目默认直接复用连发白名单；关掉音频震动时，连发/组合键/DLL 注入行为与旧版完全一致。",
         ];
         th.card(ui, Some("说明"), |ui| {
@@ -1659,14 +1694,10 @@ impl SorahkGui {
         dirty
     }
 
-    /// 当前震动模式的推荐档名：A 经典 = 「音效清晰」，B/C = 「清晰音效」，D = 「Xbox 均衡」。
+    /// 当前模式的第一档内置预设即推荐档。
     fn recommended_preset_name(&self) -> &'static str {
         self.backend.with_config(|c| {
-            let a = &c.audio_haptics;
-            let mode = crate::state::audio_state::resolve_algorithm_mode(
-                a.audio_algorithm_mode.as_deref(),
-                a.smart_enabled,
-            );
+            let mode = c.audio_haptics.resolved_mode();
             crate::audio_haptics::mapping::presets_for_mode(mode)[0].name
         })
     }
@@ -1919,6 +1950,9 @@ pub(super) fn preset_copy(name: &str) -> (&'static str, &'static str) {
         "D 包络饱满" | "XBOX 余震绵长" => ("喜欢柔长的收尾", "短音效之后缓缓收尾，余震更长"),
         "D 多频厚重" | "XBOX 厚重有力" => ("爆炸 / 大场面", "突出左侧低频马达，震动更有分量"),
         "D 干净利落" | "XBOX 音效清晰" => ("偏爱一下一下的反馈", "减轻持续背景反馈，短音效收尾更快"),
+        "影院标准" => ("日常观影", "左右音效有方向，低音有分量"),
+        "夜间轻柔" => ("夜间观影", "两侧力度更轻，适合长时间观看"),
+        "动作增强" => ("动作片", "爆炸、撞击的震感更强"),
         _ => ("排障用", "总强度 0%：引擎在跑但不震，用来确认其它环节"),
     }
 }
@@ -2060,41 +2094,84 @@ fn draw_spectrum(ui: &mut egui::Ui, th: &Theme, t: &AudioTelemetry) {
     }
 }
 
-/// 单颗马达电平条 (标签 + 满宽滑条 + 右对齐百分比)。
+/// 带色点语义的滑条行（左右马达强弱调节与实时监测条使用同一对马达语义色）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn slider_row_tinted(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    dot_color: egui::Color32,
+    label: &str,
+    hint: &str,
+    tip: &str,
+    value: &mut u32,
+    range: RangeInclusive<u32>,
+    step: f64,
+    suffix: &str,
+) -> bool {
+    ui.horizontal(|ui| {
+        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot_rect.center(), 3.5, dot_color);
+        ui.label(egui::RichText::new(label).size(13.0).color(th.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(format!("{value}{suffix}"))
+                    .size(13.0)
+                    .strong()
+                    .family(Theme::font_bold())
+                    .color(dot_color),
+            );
+        });
+    });
+
+    let old = ui.spacing().slider_width;
+    ui.spacing_mut().slider_width = (ui.available_width() - 6.0).max(80.0);
+    let resp = ui
+        .add(egui::Slider::new(value, range).step_by(step).show_value(false))
+        .on_hover_text(tip);
+    ui.spacing_mut().slider_width = old;
+
+    if !hint.is_empty() {
+        ui.label(egui::RichText::new(hint).size(11.5).color(th.hint));
+    }
+    ui.add_space(SP_XS);
+    resp.changed()
+}
+
+/// 单颗马达电平条 (上行: 圆点+标签 … 右对齐百分比; 下行: 满列宽 10px 刻度轨)。
 fn motor_bar(ui: &mut egui::Ui, th: &Theme, label: &str, lvl: f32, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 26.0),
-        egui::Sense::hover(),
-    );
-    if !ui.is_rect_visible(rect) { return; }
-    let p = ui.painter_at(rect);
     let lvl = lvl.clamp(0.0, 1.0);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot_rect.center(), 3.5, color);
+            ui.label(egui::RichText::new(label).size(12.5).color(th.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("{:.0}%", lvl * 100.0))
+                        .size(12.5)
+                        .strong()
+                        .family(Theme::font_bold())
+                        .color(color),
+                );
+            });
+        });
 
-    p.text(
-        egui::pos2(rect.left(), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(12.0),
-        th.text_weak,
-    );
-    p.text(
-        egui::pos2(rect.right(), rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        format!("{:.0}%", lvl * 100.0),
-        egui::FontId::proportional(12.0),
-        color,
-    );
-
-    let x0 = rect.left() + 72.0;
-    let x1 = rect.right() - 40.0;
-    if x1 - x0 > 24.0 {
-        let bar_h = 8.0;
-        let bar = egui::Rect::from_min_size(
-            egui::pos2(x0, rect.center().y - bar_h / 2.0),
-            egui::vec2(x1 - x0, bar_h),
+        let bar_h = 10.0;
+        let (bar, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), bar_h),
+            egui::Sense::hover(),
         );
+        if !ui.is_rect_visible(bar) {
+            return;
+        }
+        let p = ui.painter_at(bar);
         p.rect_filled(bar, bar_h / 2.0, th.faint);
-        let w = (x1 - x0) * lvl;
+        for q in [0.25_f32, 0.5, 0.75] {
+            let x = bar.left() + bar.width() * q;
+            p.vline(x, bar.y_range().shrink(2.0), egui::Stroke::new(1.0, th.stroke));
+        }
+        let w = bar.width() * lvl;
         if w > 1.0 {
             p.rect_filled(
                 egui::Rect::from_min_size(bar.min, egui::vec2(w, bar_h)),
@@ -2102,5 +2179,5 @@ fn motor_bar(ui: &mut egui::Ui, th: &Theme, label: &str, lvl: f32, color: egui::
                 color,
             );
         }
-    }
+    });
 }

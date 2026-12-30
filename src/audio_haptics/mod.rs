@@ -4,11 +4,12 @@
 //!
 //! ```text
 //! [audio_engine 线程] 本模块
-//!   WASAPI 环回 (默认输出设备或按进程环回, 事件唤醒/定时回退) → 单声道混音
+//!   WASAPI 环回 (默认输出设备或按进程环回, 事件唤醒/定时回退) → 校验交错 PCM
 //!     └─ 融合引擎 (dsp.rs): 频带电平跟随 + 噪声底自适应门槛 + 内容三分类
 //!        (骨架=xbox-audio-rumble-studio, 映射=audio-to-controller-vibration)
 //!   D: 原始左右 PCM → 每384帧回调 → 倍率/保护 → 统一输出仲裁
-//!   A/B/C: 原有分析结果 → 倍率/保护 → 统一输出仲裁
+//!   E: 设备布局 → 立体声分析 / 抑制对白 → 每约 10ms 独立发布左右震动
+//!   A/B/C: 单声道混音与声像 → 倍率/保护 → 统一输出仲裁
 //! [vibration_thread] 发布未混音游戏贡献；仲裁锁内合流并发送
 //! AudioHapState.out_l/out_r 仅保留最新电平显示，不传输 D 窗口序列
 //! ```
@@ -37,6 +38,8 @@
 
 pub mod c_mode;
 mod capture;
+mod cinema;
+mod pipeline;
 pub mod d_mode;
 pub mod dsp;
 pub mod mapping;
@@ -58,7 +61,8 @@ use crate::state::{
     AUDIO_STATUS_WAIT_SOUND,
 };
 use mapping::EngineParams;
-use crate::vibration::output::{Contribution, DutyGuard, Epoch, scale_d_output};
+use crate::vibration::output::{Contribution, DutyGuard};
+use pipeline::{Pipeline, Meter};
 
 /// 启动音频引擎线程 (main.rs 在 vibration::run 之后调用; 默认关时线程空转)。
 /// spawn_supervised 是 FnMut (panic 后最多重启 10 次) → 每次调用 clone 一份 Arc。
@@ -86,6 +90,7 @@ struct Loopback {
     stream: capture::Shared,
     packet: Packet,
     channels: usize,
+    channel_mask: u32,
     sample_rate: u32,
     pid: Option<u32>,
     /// ★R2.21 实际绑定的设备显示名 (仅设备环回有值, 写进启动日志便于验证)
@@ -122,6 +127,7 @@ fn open_process_loopback(
         stream,
         packet: Packet::new(SampleKind::F32, 48_000, 2),
         channels: 2,
+        channel_mask: 3,
         sample_rate: 48000,
         pid: Some(pid),
         device_name: String::new(),
@@ -221,6 +227,7 @@ fn open_device_loopback(device_id: &str) -> Result<(Loopback, SampleKind), Strin
             stream,
             packet: Packet::new(sample_kind, sample_rate, channels),
             channels,
+            channel_mask: format.get_dwchannelmask(),
             sample_rate,
             pid: None,
             device_name,
@@ -316,19 +323,6 @@ impl Loopback {
     }
 }
 
-/// D 不做下混/声像。只在前两个声道上判定状态栏的 RMS，有明确声音时提前退出。
-fn stereo_has_signal(data: &[f32], channels: usize) -> bool {
-    let frames = (data.len() / channels).max(1) as f32;
-    let (mut l, mut r) = (0.0, 0.0);
-    for f in data.chunks_exact(channels) {
-        l += f[0] * f[0];
-        let right = if channels == 1 { f[0] } else { f[1] };
-        r += right * right;
-        if l + r > frames * 1e-10 { return true; }
-    }
-    (l / frames).sqrt() + (r / frames).sqrt() > 1e-5
-}
-
 const PACKET_GRACE: Duration = Duration::from_millis(40);
 
 /// 引擎主循环：到包即醒，关闭/等设备时可由配置或自检主动唤醒。
@@ -337,7 +331,7 @@ fn engine_loop(state: Arc<AppState>) {
     let _com = ComGuard::init();
 
     let mut capture: Option<Loopback> = None;
-    let mut analyzer: Option<dsp::Analyzer> = None;
+    let mut analyzer: Option<Pipeline> = None;
     let mut last_wl_check = Instant::now() - Duration::from_secs(1);
     let mut whitelisted = true;
     let mut last_window = -1isize;
@@ -353,12 +347,13 @@ fn engine_loop(state: Arc<AppState>) {
     let mut last_retry = Instant::now() - Duration::from_secs(10);
     // 每个 D 块发布前保护；A/B/C 仍每次计算后应用同一规则。
     let mut duty_guard = DutyGuard::new();
+    // 配置只在换代时整体搬运。校准截止时间可独立更新，需每轮刷新。
+    let mut params = EngineParams::load(&state.audio_hap);
     let mut last_config_token = u64::MAX;
     let mut last_capture_seq = u64::MAX;
     let mut quieted = false;
     // 两次起振的间隔不等于声音到手柄的端到端延迟。
-    let mut last_onset_ms: u64 = 0;
-    let mut last_interval_log = 0u64;
+    let mut meter = Meter::default();
     // ★v24.50.1 状态机日志: 状态翻转才记一行 (排查"引擎没反应"不再靠猜)
     let mut last_status = 255u8;
 
@@ -376,6 +371,7 @@ fn engine_loop(state: Arc<AppState>) {
         }
         if last_config_token != config_token {
             let capture_seq = ah.capture_seq.load(Ordering::Relaxed);
+            params = EngineParams::load(ah);
             if !ah.audio_config_stable(config_token) { continue; }
             if last_capture_seq != capture_seq {
                 // 音源、白名单、模式或实验开关变化：整代丢弃，含旧的 PID 宽限。
@@ -397,7 +393,7 @@ fn engine_loop(state: Arc<AppState>) {
                     last_retry = Instant::now() - Duration::from_secs(10);
                 }
             }
-            last_onset_ms = 0;
+            meter = Meter::default();
             quieted = false;
             last_config_token = config_token;
         }
@@ -612,35 +608,25 @@ fn engine_loop(state: Arc<AppState>) {
             }
         }
         // ── 采集 + 分析 ──
-        let params = EngineParams::load(ah);
-        let test = ah.separation_test.load(Ordering::Relaxed);
+        params.calibrate_until_ms = ah.calibrate_until.load(Ordering::Relaxed);
         if !ah.audio_config_stable(config_token) { continue; }
         let Some(cap) = capture.as_mut() else { continue; };
-        let ch = cap.channels;
-        let is_d = params.algorithm_mode == crate::state::audio_state::AUDIO_ALGO_D;
         let an = analyzer.get_or_insert_with(|| {
-            dsp::Analyzer::with_test(cap.sample_rate as f32, params.algorithm_mode, test)
+            Pipeline::new(cap.sample_rate, cap.channels, cap.channel_mask, params.algorithm_mode,
+                ah.separation_test.load(Ordering::Relaxed))
         });
+        let is_d = an.is_xbox();
         let period = Duration::from_millis(if is_d { 8 } else { 10 });
         match cap.read(period) {
             Ok(CaptureRead::Pcm(data)) => {
                 last_data = Instant::now();
                 quieted = false;
-                let (pan, signal) = if is_d {
-                    ((1.0, 1.0), stereo_has_signal(data, ch))
-                } else {
-                    an.push_interleaved(data, ch)
-                };
-                finish_tick(
-                    &state, an, &pan, signal, is_d.then_some((data, ch)),
-                    &mut last_onset_ms, &mut last_interval_log,
-                    &params, audio_epoch, config_token, &mut duty_guard,
-                );
+                an.finish_tick(&state, data, &params, audio_epoch, config_token, &mut duty_guard, &mut meter);
             }
             Ok(CaptureRead::Spurious) => {}
             Ok(CaptureRead::Empty) => {
                 // D 空队列立即发布零，原版部分窗口与 core 冻结；不补造 PCM。
-                // ABC 短暂缺包保持当前输出，绝不重复激励最后一帧；断流只清一次。
+                // ABC/E 短暂缺包保持当前输出，绝不重复激励最后一帧；断流只清一次。
                 let gap = !is_d && !quieted && last_data.elapsed() >= PACKET_GRACE;
                 if gap {
                     // 归零不依赖倍率快照；即使本 tick 正好在改马达倍率也不能悬挂旧输出。
@@ -652,11 +638,7 @@ fn engine_loop(state: Arc<AppState>) {
                 if is_d || gap || (quieted && (an.calibrating()
                     || params.calibrate_until_ms > crate::vibration::now_ms_u64()))
                 {
-                    finish_tick(
-                        &state, an, &(1.0, 1.0), false, None,
-                        &mut last_onset_ms, &mut last_interval_log,
-                        &params, audio_epoch, config_token, &mut duty_guard,
-                    );
+                    an.finish_tick(&state, &[], &params, audio_epoch, config_token, &mut duty_guard, &mut meter);
                 }
             }
             Ok(CaptureRead::Invalid) => {
@@ -694,146 +676,6 @@ fn log_status_change(ah: &AudioHapState, last: &mut u8) {
     if s != *last {
         *last = s;
         crate::vibration::vib_log(&format!("[AUDIO] 状态 -> {}", audio_status_name(s)));
-    }
-}
-
-/// 单个 tick 的收尾: 处理 DSP → 写输出原子量 + 遥测 + 起振自证日志。
-fn finish_tick(
-    state: &Arc<AppState>,
-    an: &mut dsp::Analyzer,
-    pan: &(f32, f32),
-    signal: bool,
-    d_pcm: Option<(&[f32], usize)>,
-    last_onset_ms: &mut u64,
-    last_interval_log: &mut u64,
-    params: &EngineParams,
-    audio_epoch: Epoch,
-    config_token: u64,
-    duty_guard: &mut DutyGuard,
-) {
-    let ah = &state.audio_hap;
-    if !ah.audio_config_stable(config_token) || state.should_exit() { return; }
-    let now = crate::vibration::now_ms_u64();
-    let motor_token = ah.motor_config_token();
-    if !ah.motor_config_stable(motor_token) { return; }
-    // ★C 模式: 左右平衡系数给 C 事件级声道路由 (B 的最终 pan 乘法保持不变)
-    an.set_pan(pan.0, pan.1);
-
-    /* ★D 模式：独立原版 Xbox 路径。
-     * 完全跳过 B/C 的 FFT 频带映射、Smart、公共 gamma、公共 attack/release/deadzone。
-     * 这里只处理原始 PCM 的 8ms 块 RMS，输出直接来自 XboxChannel。 */
-    let is_d = params.algorithm_mode == crate::state::audio_state::AUDIO_ALGO_D;
-    let out = if is_d {
-        let (data, channels) = d_pcm.unwrap_or((&[], 0));
-        // 入口 Packet::decode 已校验整包；DMode 仍单独保护公开的离线 PCM 入口。
-        if data.is_empty() || channels == 0 {
-            duty_guard.apply(now, Contribution::ZERO);
-            ah.publish_audio_idle_block(audio_epoch, config_token);
-        }
-        let motor_l = state.vibration_motor_l_gain.load(Ordering::Relaxed);
-        let motor_r = state.vibration_motor_r_gain.load(Ordering::Relaxed);
-        an.process_d_pcm_with_callback(params, data, channels, &mut |left, right| {
-            if state.should_exit() { return; }
-            let value = scale_d_output(
-                left, right, params.master, params.low, params.high, motor_l, motor_r,
-            );
-            let value = duty_guard.apply(crate::vibration::now_ms_u64(), value);
-            let _ = ah.submit_audio_block_checked(audio_epoch, value, true, config_token, motor_token);
-        })
-    } else {
-        an.process(now, params)
-    };
-
-    /* 立体声平衡系数：只用于 B/C 的旧路径。D 的左右来自原始 L/R RMS，
-     * 再乘采集层 pan 会是二次声像；D 分支固定 1.0/1.0。
-     * master/low/high 是 D 的用户输出倍率，只在这里乘一次。 */
-    let (level_l, level_r) = if is_d {
-        let master = params.master as f32 / 100.0;
-        let low = params.low as f32 / 100.0;
-        let high = params.high as f32 / 100.0;
-        (
-            (out.level_l * master * low).clamp(0.0, 1.0),
-            (out.level_r * master * high).clamp(0.0, 1.0),
-        )
-    } else {
-        (
-            (out.level_l * pan.0.clamp(0.6, 1.4)).clamp(0.0, 1.0),
-            (out.level_r * pan.1.clamp(0.6, 1.4)).clamp(0.0, 1.0),
-        )
-    };
-
-    // D 已逐块发布；不得在末尾再次发送末块。ABC 保留每轮计算结果。
-    if !is_d {
-        let ml = state.vibration_motor_l_gain.load(Ordering::Relaxed) as f32 / 100.0;
-        let mr = state.vibration_motor_r_gain.load(Ordering::Relaxed) as f32 / 100.0;
-        let value = Contribution {
-            left: (level_l * ml * 65535.0).clamp(0.0, 65535.0) as u16,
-            right: (level_r * mr * 65535.0).clamp(0.0, 65535.0) as u16,
-        };
-        let value = duty_guard.apply(now, value);
-        let _ = ah.submit_audio_block_checked(audio_epoch, value, false, config_token, motor_token);
-    }
-    if !ah.audio_config_stable(config_token) || state.should_exit() { return; }
-    /* ★v24.51: "运行中" 必须真有信号。旧实现无条件写 RUNNING, 导致"引擎正常"
-     * 的假象 —— 实际 out 恒 0, 日志里连 [XW] NO-PAD 都不会出现。 */
-    ah.status.store(
-        if signal {
-            AUDIO_STATUS_RUNNING
-        } else {
-            AUDIO_STATUS_WAIT_SOUND
-        },
-        Ordering::Relaxed,
-    );
-
-    // 电平从低跳到高视为一次起振，只能反映相邻起振间隔。
-    let hit = (level_l > 0.30 && out.prev_l <= 0.15) || (level_r > 0.30 && out.prev_r <= 0.15);
-    if hit {
-        let interval = now.saturating_sub(*last_onset_ms);
-        if *last_onset_ms != 0
-            && interval <= 200
-            && now.saturating_sub(*last_interval_log) > 1000
-        {
-            *last_interval_log = now;
-            crate::vibration::vib_log(&format!(
-                "[AUDIO] 相邻起振间隔 {interval}ms"
-            ));
-        }
-        *last_onset_ms = now;
-    }
-
-    // 校准结果 (引擎产出建议门槛; GUI 取走后写入滑条)
-    if let Some(v) = out.calibrated {
-        if ah.publish_calibration_result(v, config_token) {
-            crate::vibration::vib_log(&format!(
-                "[AUDIO] 屏蔽校准完成: 建议门槛 {v} (音频页可一键应用)"
-            ));
-        }
-    }
-
-    // 遥测 (GUI 读; 拿不到锁就跳过, 不阻塞引擎)
-    if let Ok(mut t) = ah.telemetry.try_lock() {
-        t.bands = out.bands;
-        t.band_peak = out.band_peak;
-        t.level_l = level_l;
-        t.level_r = level_r;
-        t.mode = out.mode;
-        t.noise_floor = out.noise_floor;
-        t.transient = out.transient;
-        t.threshold_eff = out.threshold_eff;
-        t.smart_active = out.smart_active;
-        t.smart_proximity = out.smart_proximity;
-        t.smart_pitch = out.smart_pitch;
-        t.smart_duration_ms = out.smart_duration_ms;
-        t.c_active = out.c_active;
-        t.c_music = out.c_music;
-        t.c_conf = out.c_conf;
-        t.c_music_state = out.c_music_state;
-        t.c_beat_lock = out.c_beat_lock;
-        t.c_event_state = out.c_event_state;
-        t.c_degraded = out.c_degraded;
-        if hit {
-            t.last_onset_ms = now;
-        }
     }
 }
 

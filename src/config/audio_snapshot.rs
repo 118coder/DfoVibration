@@ -89,27 +89,55 @@ audio_parameters! {
     d_profile_revision: u8,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct AudioModeSnapshots {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub a: Option<AudioModeSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub b: Option<AudioModeSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub c: Option<AudioModeSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub d: Option<AudioModeSnapshot>,
+// 编号、配置键和快照槽是一份契约。由同一张表生成，防止新增模式能选中却不能保存。
+macro_rules! audio_modes {
+    ($($id:ident = $code:literal => $key:ident, $label:literal;)+) => {
+        $(pub const $id: u8 = $code;)+
+
+        #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+        pub struct AudioModeSnapshots {
+            $(
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub $key: Option<AudioModeSnapshot>,
+            )+
+        }
+
+        impl AudioModeSnapshots {
+            pub fn get(&self, mode: u8) -> Option<&AudioModeSnapshot> {
+                match mode { $($id => self.$key.as_ref(),)+ _ => None }
+            }
+
+            fn set(&mut self, mode: u8, snapshot: AudioModeSnapshot) {
+                match mode { $($id => self.$key = Some(snapshot),)+ _ => () }
+            }
+        }
+
+        pub(crate) fn algorithm_mode_key(mode: u8) -> Option<&'static str> {
+            match mode { $($id => Some(stringify!($key)),)+ _ => None }
+        }
+
+        pub fn algorithm_mode_name(mode: u8) -> &'static str {
+            match mode { $($id => $label,)+ _ => "A" }
+        }
+
+        /// 兼容早期没有模式键的配置。显式非法值仍回退到 B。
+        pub fn resolve_algorithm_mode(raw: Option<&str>, smart_enabled: bool) -> u8 {
+            match raw {
+                $(Some(s) if s.eq_ignore_ascii_case(stringify!($key)) => $id,)+
+                Some(_) => AUDIO_ALGO_B,
+                None if smart_enabled => AUDIO_ALGO_B,
+                None => AUDIO_ALGO_A,
+            }
+        }
+    };
 }
 
-impl AudioModeSnapshots {
-    pub fn get(&self, mode: u8) -> Option<&AudioModeSnapshot> {
-        match mode { 0 => &self.a, 1 => &self.b, 2 => &self.c, 3 => &self.d, _ => return None }.as_ref()
-    }
-
-    fn set(&mut self, mode: u8, snapshot: AudioModeSnapshot) {
-        let slot = match mode { 0 => &mut self.a, 1 => &mut self.b, 2 => &mut self.c, 3 => &mut self.d, _ => return };
-        *slot = Some(snapshot);
-    }
+audio_modes! {
+    AUDIO_ALGO_A = 0 => a, "A"; // 经典
+    AUDIO_ALGO_B = 1 => b, "B"; // 智能
+    AUDIO_ALGO_C = 2 => c, "C"; // 事件
+    AUDIO_ALGO_D = 3 => d, "D"; // Xbox
+    AUDIO_ALGO_E = 4 => e, "E"; // 影音
 }
 
 /// 稳定运行态编码；255 保留给未知/未迁移的旧配置。
@@ -133,18 +161,18 @@ pub struct SeparationTest {
 impl SeparationTest {
     pub fn enabled(&self, mode: u8) -> bool {
         match mode {
-            1 => self.b,
-            2 => self.c,
-            3 => self.d,
+            AUDIO_ALGO_B => self.b,
+            AUDIO_ALGO_C => self.c,
+            AUDIO_ALGO_D => self.d,
             _ => false,
         }
     }
 
     pub fn set(&mut self, mode: u8, enabled: bool) {
         match mode {
-            1 => self.b = enabled,
-            2 => self.c = enabled,
-            3 => self.d = enabled,
+            AUDIO_ALGO_B => self.b = enabled,
+            AUDIO_ALGO_C => self.c = enabled,
+            AUDIO_ALGO_D => self.d = enabled,
             _ => (),
         }
     }
@@ -153,18 +181,11 @@ impl SeparationTest {
 impl AudioHapticsConfig {
     /// 与旧 smart_enabled 推导契约一致；不引入 config -> state 依赖。
     pub fn resolved_mode(&self) -> u8 {
-        match self.audio_algorithm_mode.as_deref() {
-            Some(m) if m.eq_ignore_ascii_case("a") => 0,
-            Some(m) if m.eq_ignore_ascii_case("b") => 1,
-            Some(m) if m.eq_ignore_ascii_case("c") => 2,
-            Some(m) if m.eq_ignore_ascii_case("d") => 3,
-            Some(_) => 1,
-            None => u8::from(self.smart_enabled),
-        }
+        resolve_algorithm_mode(self.audio_algorithm_mode.as_deref(), self.smart_enabled)
     }
 
     pub fn migrate_legacy_d_profile(&mut self) {
-        if self.resolved_mode() != 3 || self.d_profile_id.is_some() { return; }
+        if self.resolved_mode() != AUDIO_ALGO_D || self.d_profile_id.is_some() { return; }
         // 精确保持旧引擎的选择。未匹配旧指纹也是均衡，不能按名字猜。
         let id = match (self.punch_pct, self.music_mask_pct, self.attack_pct, self.release_pct, self.dual_motor) {
             (135, 65, 62, 8, true) => "impact",
@@ -188,11 +209,12 @@ impl AudioHapticsConfig {
     /// 一个配置写锁内完成：捕获旧模式、精确恢复新模式、同步双字段。
     /// 首访初始化由后端提供；同模式不触碰任何字段。
     pub fn switch_mode(&mut self, mode: u8, initialize: impl FnOnce(&mut Self, u8)) -> bool {
-        if mode > 3 || mode == self.resolved_mode() { return false; }
+        let Some(key) = algorithm_mode_key(mode) else { return false };
+        if mode == self.resolved_mode() { return false; }
         self.capture_active_mode();
         let saved = self.mode_snapshots.get(mode).cloned();
-        self.smart_enabled = mode != 0;
-        self.audio_algorithm_mode = Some(["a", "b", "c", "d"][mode as usize].to_owned());
+        self.smart_enabled = mode != AUDIO_ALGO_A;
+        self.audio_algorithm_mode = Some(key.to_owned());
         if let Some(snapshot) = saved {
             snapshot.restore(self);
         } else {

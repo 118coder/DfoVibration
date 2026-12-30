@@ -71,7 +71,7 @@ impl SorahkGui {
         });
     }
 
-    /// 经典标题栏: 拖动区 + 品牌 + 预设快切 (老宿主同位) + 图标按钮组 + 返回完整界面。
+    /// 经典标题栏: 品牌 · 经典模式 + 预设快切 (垂直居中) …… [典|简] + 图标按钮组 + 返回完整界面（描边次级）。
     pub(super) fn render_classic_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let th = self.theme();
         /* 拖动区先于按钮注册 (同完整顶栏, 反了按钮全灭) */
@@ -80,45 +80,59 @@ impl SorahkGui {
             ui.add_space(2.0);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 5, th.accent);
-            ui.label(
-                egui::RichText::new("DfoVibration-V3")
-                    .size(13.0)
-                    .strong()
-                    .family(Theme::font_bold())
-                    .color(th.title),
+
+            // 与完整版顶栏一致：标题 + `·` + 模式副标共享同一条基线
+            let mut title_job = egui::text::LayoutJob::default();
+            title_job.append(
+                "DfoVibration-V3",
+                0.0,
+                egui::TextFormat::simple(
+                    egui::FontId::new(14.0, Theme::font_bold()),
+                    th.title,
+                ),
             );
-            ui.label(th.hint_text("经典模式"));
-            ui.add_space(theme::SP_L);
-            /* 老宿主: 预设下拉在标题栏 */
-            self.render_preset_switch(ui);
+            title_job.append(
+                "·",
+                7.0,
+                egui::TextFormat::simple(egui::FontId::proportional(12.0), th.hint),
+            );
+            title_job.append(
+                "经典模式",
+                5.0,
+                egui::TextFormat::simple(egui::FontId::proportional(12.0), th.hint),
+            );
+            let title_galley = ui.painter().layout_job(title_job);
+            let (galley_rect, _) =
+                ui.allocate_exact_size(title_galley.size(), egui::Sense::hover());
+            ui.painter()
+                .galley(galley_rect.left_top(), title_galley, th.title);
+
+            ui.add_space(theme::SP_M);
+            /* 老宿主: 预设下拉在标题栏（复用垂直居中包裹，消除下沉错位） */
+            self.render_preset_switch_centered(ui);
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.render_window_controls(ui, ctx);
                 ui.add_space(theme::SP_S);
-                /* 返回完整界面 */
+                /* 返回完整界面降级为描边次级按钮（与完整版「设置」/ 极简版保持同一层级） */
                 if ui
                     .add(
                         egui::Button::new(
                             egui::RichText::new("⤺ 完整界面")
-                                .size(11.5)
-                                .strong()
-                                .color(egui::Color32::WHITE),
+                                .size(12.0)
+                                .color(th.heading),
                         )
-                        .fill(th.btn_primary)
+                        .fill(th.card)
+                        .stroke(egui::Stroke::new(1.0, th.stroke_strong))
                         .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
-                        .min_size(egui::vec2(0.0, 26.0)),
+                        .min_size(egui::vec2(0.0, 28.0)),
                     )
-                    .on_hover_text("返回完整模式 (左侧导航五页)")
+                    .on_hover_text("返回完整模式 (左侧导航)")
                     .clicked()
                 {
                     self.set_classic_mode(ctx, false);
                 }
                 ui.add_space(theme::SP_XS);
-                if widgets::icon_button(ui, &th, widgets::Icon::Info, "关于").clicked() {
-                    self.show_about_dialog = true;
-                }
-                if widgets::icon_button(ui, &th, widgets::Icon::Devices, "设备").clicked() {
-                    self.show_device_manager = true;
-                }
                 if widgets::icon_button(ui, &th, widgets::Icon::Question, "使用说明 / 重新选择向导")
                     .clicked()
                 {
@@ -140,36 +154,63 @@ impl SorahkGui {
                         temp_config.dark_mode = self.dark_mode;
                     }
                 }
+                if widgets::icon_button(ui, &th, widgets::Icon::Info, "关于").clicked() {
+                    self.show_about_dialog = true;
+                }
+                if widgets::icon_button(ui, &th, widgets::Icon::Devices, "设备").clicked() {
+                    self.show_device_manager = true;
+                }
                 /* ★v20.5: 共用打开入口 (自带 temp_config 快照/暂停前置, 缺了会崩) */
                 if widgets::icon_button(ui, &th, widgets::Icon::Gear, "设置").clicked() {
                     self.open_settings_dialog();
                 }
-                /* ★v20.5: 经典窗口也能切极简 (互斥逻辑在 set_minimal_mode 内) */
-                if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new("简")
-                                .size(14.0)
-                                .strong()
-                                .color(th.btn_secondary_text),
-                        )
-                        .fill(th.btn_secondary)
-                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
-                        .min_size(egui::vec2(30.0, 26.0)),
-                    )
-                    .on_hover_text("极简模式: 只保留连发/震动两个开关的小窗")
-                    .clicked()
-                {
-                    self.set_minimal_mode(ctx, true);
-                }
+                ui.add_space(theme::SP_XS);
+                /* 与完整版顶栏一致：模式切换「典 / 简」收进同一个紧凑圆角槽 */
+                egui::Frame::NONE
+                    .fill(th.faint)
+                    .stroke(egui::Stroke::new(1.0, th.stroke))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
+                    .inner_margin(egui::Margin::same(2))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("简")
+                                        .size(12.5)
+                                        .color(th.btn_secondary_text),
+                                )
+                                .fill(egui::Color32::TRANSPARENT)
+                                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CHIP))
+                                .min_size(egui::vec2(26.0, 24.0)),
+                            )
+                            .on_hover_text("极简模式: 只保留连发/震动/音频的小窗")
+                            .clicked()
+                        {
+                            self.set_minimal_mode(ctx, true);
+                        }
+                        let _ = ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("典")
+                                        .size(12.5)
+                                        .strong()
+                                        .color(th.heading),
+                                )
+                                .fill(th.card)
+                                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CHIP))
+                                .min_size(egui::vec2(26.0, 24.0)),
+                            )
+                            .on_hover_text("当前：经典模式");
+                    });
             });
         });
     }
 
-    /// 经典页签行 (老宿主为标题栏下三颗 110×26 圆角按钮; ★v20.5 补齐 手柄映射/白名单,
-    /// 与完整版五页互通 —— 内容全部复用同一渲染器, 改一处两边同步)。
+    /// 经典页签行：合并为单一圆角标签槽（与 Lite 顶栏页签一致），右置实时提示。
     pub(super) fn render_classic_tabs(&mut self, ui: &mut egui::Ui) {
         let th = self.theme();
+        let dfo_player = self.backend.with_config(|c| c.dfo_player);
         /* 页签定义: (稳定索引, 名称)。1/2 为震动页, 非 DFO 玩家隐藏 (与侧边栏过滤一致) */
         const TAB_NAMES: [&str; 5] = [
             "连发映射",
@@ -183,10 +224,8 @@ impl SorahkGui {
             .enumerate()
             .filter(|&(i, _)| {
                 /* ★v24.4: 「手柄映射」(i=3) 已从经典模式移除 (用户要求: 经典就应该经典);
-                 * 手柄映射仍在完整模式侧边栏可用。1/2 为震动页, 非 DFO 玩家隐藏。
-                 * ★R2.14: dfo_player 从 backend 读 */
-                i != 3
-                    && (self.backend.with_config(|c| c.dfo_player) || (i != 1 && i != 2))
+                 * 手柄映射仍在完整模式侧边栏可用。1/2 为震动页, 非 DFO 玩家隐藏。 */
+                i != 3 && (dfo_player || (i != 1 && i != 2))
             })
             .map(|(i, n)| (i, *n))
             .collect();
@@ -194,35 +233,41 @@ impl SorahkGui {
             self.classic_tab = 0;
         }
         ui.horizontal(|ui| {
-            ui.add_space(2.0);
-            for (idx, name) in &tabs {
-                let selected = self.classic_tab == *idx;
-                let btn = egui::Button::new(
-                    egui::RichText::new(*name)
-                        .size(12.5)
-                        .strong()
-                        .color(if selected {
-                            egui::Color32::WHITE
-                        } else {
-                            th.btn_secondary_text
-                        }),
-                )
-                .fill(if selected { th.btn_primary } else { th.faint })
+            egui::Frame::NONE
+                .fill(th.faint)
+                .stroke(egui::Stroke::new(1.0, th.stroke))
                 .corner_radius(egui::CornerRadius::same(theme::RADIUS_CTRL))
-                .min_size(egui::vec2(110.0, 26.0));
-                if ui.add(btn).clicked() {
-                    self.classic_tab = *idx;
-                }
-                ui.add_space(theme::SP_XS);
-            }
+                .inner_margin(egui::Margin::same(3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (idx, name) in &tabs {
+                        let selected = self.classic_tab == *idx;
+                        let btn = egui::Button::new(
+                            egui::RichText::new(*name)
+                                .size(12.5)
+                                .strong()
+                                .color(if selected {
+                                    egui::Color32::WHITE
+                                } else {
+                                    th.text_weak
+                                }),
+                        )
+                        .fill(if selected {
+                            th.btn_primary
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CHIP))
+                        .min_size(egui::vec2(84.0, 26.0));
+                        if ui.add(btn).clicked() {
+                            self.classic_tab = *idx;
+                        }
+                    }
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 /* ★v24.10: 「仅用连发」不显示震动相关文案 */
-                if self.backend.with_config(|c| c.dfo_player) {
-                    ui.label(
-                        egui::RichText::new("震动参数实时生效, 进图自动驱动")
-                            .size(11.0)
-                            .color(th.hint),
-                    );
+                if dfo_player {
+                    ui.label(th.hint_text("震动参数实时生效，进图自动驱动"));
                 }
             });
         });
@@ -276,11 +321,15 @@ impl SorahkGui {
                     self.backend
                         .dispatch(crate::ui_api::UiCommand::SetVibrationEnabled(!vib_on));
                 }
-                ui.add_space(theme::SP_S);
+                ui.add_space(theme::SP_XS);
+                let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
+                ui.painter()
+                    .vline(sep.center().x, sep.y_range(), egui::Stroke::new(1.0, th.stroke));
+                ui.add_space(theme::SP_XS);
                 ui.label(th.weak("震动预设"));
                 egui::ComboBox::from_id_salt("classic_vib_quick_preset")
                     .selected_text(cur_name.clone())
-                    .width(150.0)
+                    .width(156.0)
                     .show_ui(ui, |ui| {
                         for (pos, (_, n)) in entries.iter().enumerate() {
                             if ui.selectable_label(pos == sel_pos, n).clicked() {
@@ -288,14 +337,16 @@ impl SorahkGui {
                             }
                         }
                     });
-                if ui.add(th.secondary_button("应用")).clicked() {
+                if ui.add(th.primary_button("应用")).clicked() {
                     apply_name = Some(entries[next_pos].1.clone());
                 }
-                ui.add_space(theme::SP_S);
-                if ui.add(th.secondary_button("震动调校 →")).clicked() {
-                    goto_tune = true;
-                }
-                ui.label(th.hint_text("与「通用型震动设定」同一套预设, 应用后实时生效"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(th.ghost_button("震动调校 →")).clicked() {
+                        goto_tune = true;
+                    }
+                    ui.add_space(theme::SP_S);
+                    ui.label(th.hint_text("与「通用型震动设定」共用预设，应用后实时生效"));
+                });
             });
         });
         if let Some((real, _)) = entries.get(next_pos) {
@@ -323,6 +374,53 @@ impl SorahkGui {
             4 => self.render_whitelist_page(ui),
             /* 连发映射: 状态 hero + 预设管理(含切换键) + 映射列表 + 可编辑全局配置 */
             _ => self.render_turbo_page(ui, ctx, frame_state),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::gui::headless::{HeadlessGui, HeadlessOptions};
+
+    #[test]
+    fn classic_mode_renders_all_tabs_cleanly() {
+        for (dark, tab, slug) in [
+            (false, 0, "light-turbo"),
+            (true, 0, "dark-turbo"),
+            (false, 1, "light-vibration"),
+            (false, 2, "light-jobs"),
+            (false, 4, "light-whitelist"),
+        ] {
+            let mut cfg = AppConfig::default();
+            cfg.dark_mode = dark;
+            cfg.guide_seen = true;
+            cfg.classic_mode = true;
+            cfg.minimal_mode = false;
+            cfg.dfo_player = true;
+            let out_dir = std::env::var("SORAHK_CLASSIC_SHOT_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|_| std::env::temp_dir().join("sorahk_classic_test"));
+            let opts = HeadlessOptions {
+                width: CLASSIC_SIZE.x,
+                height: CLASSIC_SIZE.y,
+                pixels_per_point: 1.0,
+                out_dir,
+            };
+            let mut app = HeadlessGui::new(cfg, opts).expect("build headless classic");
+            app.gui.skip_first_run_for_shot();
+            app.gui.classic_tab = tab;
+            app.warmup(1);
+            app.prewarm_textures();
+            let out = app.warmup(3);
+            let rgb = app.headless.rasterize(&out);
+            assert_eq!(rgb.len(), 900 * 600 * 3);
+            if std::env::var("SORAHK_CLASSIC_SHOT_DIR").is_ok() {
+                app.headless
+                    .shot(&out, &format!("classic-{slug}"))
+                    .expect("write classic shot");
+            }
         }
     }
 }

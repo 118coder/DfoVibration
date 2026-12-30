@@ -200,12 +200,11 @@ impl OutputState {
         }
     }
 
-    /// ★设置混合模式。切换时清「上次发送」确保下一帧按新策略重算并写出。
+    /// 保留最后成功写出的电平。策略切换后若新值为零，dispatch 必须能发一次停震。
     pub fn set_hybrid(&mut self, enabled: bool, dll_blend_pct: u32, smart_gain_pct: u32) {
         self.hybrid_enabled = enabled;
         self.dll_blend_pct = dll_blend_pct.clamp(0, 100);
         self.smart_gain_pct = smart_gain_pct.clamp(0, 150);
-        self.forget_last_sent();
     }
 
     /// 音频边界: 只失效/清空 audio，**不碰 game、不碰 stopped**。
@@ -272,11 +271,8 @@ impl OutputState {
             return SubmitOutcome::RejectedEpoch;
         }
         self.audio = value;
-        /* ★混合模式: DLL 门控优先于 force —— game 为零时合成帧恒零,
-         * 即使 D 模式每块 force=true 也不许音频把零帧写出去 (规则一)。 */
-        if self.hybrid_enabled && mix_hybrid(self.audio, self.game, self.dll_blend_pct).is_zero() {
-            return SubmitOutcome::Suppressed;
-        }
+        // 混合门控只取消强制重发。刚从有震动变成零时仍需写出一次，失败后允许重试。
+        let force = force && !(self.hybrid_enabled && self.mixed_level().is_zero());
         self.dispatch(force, now_ms, refresh_ms, sink)
     }
 
@@ -341,7 +337,15 @@ impl OutputState {
         self.dispatch(force, now_ms, refresh_ms, sink)
     }
 
-    /// 把当前贡献合成（逐马达 max）并按 `should_send` 决策后实际写出。
+    pub(crate) fn mixed_level(&self) -> Contribution {
+        if self.hybrid_enabled {
+            mix_hybrid(self.audio, self.game, self.dll_blend_pct)
+        } else {
+            self.audio.max_with(self.game)
+        }
+    }
+
+    /// 把当前贡献合成并按 `should_send` 决策后实际写出。
     pub(crate) fn dispatch(
         &mut self,
         force: bool,
@@ -356,11 +360,7 @@ impl OutputState {
         }
         /* ★混合模式: DLL 事件门控 + 音频塑形 + DLL 接收强度滑杆;
          * 关闭时走原 max 合成 —— 老行为逐字节不变。 */
-        let mixed = if self.hybrid_enabled {
-            mix_hybrid(self.audio, self.game, self.dll_blend_pct)
-        } else {
-            self.audio.max_with(self.game)
-        };
+        let mixed = self.mixed_level();
         /* ★R2.22 DFO智能震动「全局震动强度」: 混合/合成后的最终帧整体缩放。 */
         let frame = apply_output_gain(mixed, self.smart_gain_pct);
         let elapsed = now_ms.saturating_sub(self.last_sent_at_ms);
@@ -686,14 +686,36 @@ mod hybrid_tests {
         let ge = s.begin_game_epoch();
         // 关 hybrid: 音频单独可写 (老行为)
         assert_eq!(s.submit_audio(ae, c(30000, 30000), true, 0, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
-        // 开 hybrid, game 仍为零: 音频提交被合成成零 → should_send 首次零不写
+        // 与生产 set_hybrid 一样立即重算并停震，后续的连续零不重发。
         s.set_hybrid(true, 0, 100);
+        assert_eq!(s.dispatch(false, 1, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(sink.rows().last().unwrap().0, Contribution::ZERO);
         let n = sink.rows().len();
         assert_eq!(s.submit_audio(ae, c(30000, 30000), true, 1, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Suppressed);
         assert_eq!(sink.rows().len(), n, "混合模式 game=0 时音频不得写出");
         // game 有事件: 0% 用音频强度写出
         assert_eq!(s.submit_game(ge, c(1000, 1000), true, false, 2, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
         assert_eq!(sink.rows().last().unwrap().0, c(30000, 30000), "0% 应输出音频强度");
+    }
+
+    #[test]
+    fn returning_from_cinema_with_a_game_event_sends_one_stop() {
+        let sink = RecordingSink::default();
+        let mut s = OutputState::new();
+        let ge = s.begin_game_epoch();
+        let ae = s.begin_audio_epoch();
+        s.submit_game(ge, c(1500, 300), false, false, 0, DEFAULT_REFRESH_MS, &sink);
+        s.submit_audio(ae, c(21000, 32000), false, 1, DEFAULT_REFRESH_MS, &sink);
+        let next = s.invalidate_audio(2, DEFAULT_REFRESH_MS, &sink);
+        assert_eq!(sink.rows().last().unwrap().0, c(1500, 300));
+        s.set_hybrid(true, 0, 100);
+        assert_eq!(s.dispatch(false, 3, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(sink.rows().last().unwrap().0, Contribution::ZERO);
+        assert_eq!(s.submit_audio(next, Contribution::ZERO, true, 4, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Suppressed);
+        // 游戏事件仍在，纯音频的下一次停震同样要能穿过混合门控。
+        s.submit_audio(next, c(0, 901), true, 5, DEFAULT_REFRESH_MS, &sink);
+        assert_eq!(s.submit_audio(next, Contribution::ZERO, true, 6, DEFAULT_REFRESH_MS, &sink), SubmitOutcome::Sent);
+        assert_eq!(sink.rows().last().unwrap().0, Contribution::ZERO);
     }
 
     /// ★R2.22 DFO智能震动「全局震动强度」生效：合成后的最终帧再整体缩放写出。

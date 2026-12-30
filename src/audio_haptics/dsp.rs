@@ -22,9 +22,10 @@
 
 use std::collections::VecDeque;
 
-use rustfft::{num_complex::Complex, FftPlanner};
+mod spectrum;
+use spectrum::Spectrum;
 
-use super::c_mode::{self, CFrameInput, N_GROUPS as C_GROUPS};
+use super::c_mode;
 use super::d_mode;
 use super::separation::SpectralSplit;
 use super::mapping::{
@@ -153,50 +154,6 @@ pub struct FrameOut {
     pub c_event_state: u8,
     /// C 层故障旁路中 (自动降级 B)
     pub c_degraded: bool,
-}
-
-/// 一个采集会话一套工作区。D 不创建 FFT；A/B 不创建 C 的两秒历史。
-struct Spectrum {
-    fft: std::sync::Arc<dyn rustfft::Fft<f32>>,
-    window: Vec<f32>,
-    frame: Vec<Complex<f32>>,
-    scratch: Vec<Complex<f32>>,
-    // bin → (频率, 显示频带, C 对数谱组)。255 表示范围外。
-    bins: Vec<(f32, u8, u8)>,
-}
-
-impl Spectrum {
-    fn new(rate: f32) -> Self {
-        let fft = FftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
-        let edges: [f32; C_GROUPS + 1] = std::array::from_fn(|g| {
-            c_mode::GROUP_LO_HZ
-                * (c_mode::GROUP_HI_HZ / c_mode::GROUP_LO_HZ).powf(g as f32 / C_GROUPS as f32)
-        });
-        let bins = (0..FFT_SIZE / 2).map(|i| {
-            let hz = i as f32 * rate / FFT_SIZE as f32;
-            let group = edges.windows(2).position(|e| hz >= e[0] && hz < e[1]);
-            (hz, band_of_bin(i, rate, FFT_SIZE).map_or(255, |b| b as u8),
-                group.map_or(255, |g| g as u8))
-        }).collect();
-        Self {
-            frame: vec![Complex::default(); FFT_SIZE],
-            scratch: vec![Complex::default(); fft.get_inplace_scratch_len()],
-            window: (0..FFT_SIZE).map(|i| hann(i, FFT_SIZE)).collect(),
-            fft,
-            bins,
-        }
-    }
-
-    /// RMS 保持原来的 f32 累加顺序；FFT 用窗内样本，不再临时复制时域帧或分配 scratch。
-    fn transform(&mut self, raw: &[f32]) -> f32 {
-        let mut sq = 0.0f32;
-        for ((z, &w), &s) in self.frame.iter_mut().zip(&self.window).zip(raw) {
-            sq += s * s;
-            *z = Complex { re: s * w, im: 0.0 };
-        }
-        self.fft.process_with_scratch(&mut self.frame, &mut self.scratch);
-        (sq / FFT_SIZE as f32).sqrt() * XSCALE
-    }
 }
 
 /// 频谱分析器 (单线程使用; 引擎线程独占)。
@@ -359,83 +316,33 @@ impl Analyzer {
 
     /// 处理全部可用 hop + 屏蔽层 + 映射 → 当前马达电平。
     pub fn process(&mut self, now_ms: u64, p: &EngineParams) -> FrameOut {
-        /* ── 逐 hop 频谱: 更新四个工作频带 RMS + 显示频带 ── */
-        let bass_hi = p.bass_high_hz.clamp(20, 4000) as f32;
-        let voc_lo = p.vocal_low_hz.clamp(20, 8000) as f32;
-        let voc_hi = (p.vocal_high_hz as f32).clamp(voc_lo + 100.0, 16000.0);
-        /* ★C 模式开关 (tick 级; 切模式即停/启 C 特征收集, 状态冷启动重暖机) */
-        let c_on = p.algorithm_mode == AUDIO_ALGO_C;
         let mut split = self.separator.as_mut()
             .filter(|_| matches!(p.algorithm_mode, AUDIO_ALGO_B | AUDIO_ALGO_C));
-        // 直接调用 new() 的离线/测试入口也能按需切进 C。
-        let mut c = c_on.then(|| self.c_mode.get_or_insert_with(|| Box::new(c_mode::CMode::new(self.rate))));
+        // 离线调用可直接从 A 切进 C，采集会话则只创建所选模式的资源。
+        let mut c = (p.algorithm_mode == AUDIO_ALGO_C).then(|| {
+            self.c_mode.get_or_insert_with(|| Box::new(c_mode::CMode::new(self.rate))).as_mut()
+        });
         let fft = self.spectrum.get_or_insert_with(|| Spectrum::new(self.rate));
         while self.buf.len() >= FFT_SIZE {
-            let raw = &self.buf.make_contiguous()[..FFT_SIZE];
-            self.total_rms = fft.transform(raw);
+            let frame = fft.analyze(&self.buf, p, c.as_deref_mut(), self.mode);
+            self.total_rms = frame.total;
+            self.bass_rms = frame.bass;
+            self.high_rms = frame.high;
+            self.voc_rms = frame.vocal;
             if let Some(split) = split.as_mut() {
+                // 只有实验分离器需要连续的中心半窗。普通模式直接借用环形队列的两段。
+                let raw = self.buf.make_contiguous();
                 split.mask.analyze(&raw[HOP / 2..HOP / 2 + HOP]);
             }
             self.smart.push_frame(self.total_rms);
-
-            let half = FFT_SIZE / 2;
-            let (mut bass_sq, mut high_sq, mut voc_sq) = (0f32, 0f32, 0f32);
-            let mut disp_sq = [0f32; NUM_BANDS];
-            /* 谱特征单遍暂存 (栈数组, 每帧复用; C 做 HPSS/REPET 背景分离) */
-            let mut power = [0f32; FFT_SIZE / 2];
-            let mut grp = [0f32; C_GROUPS];
-            for bin in 1..half {
-                let (freq, band, group) = fft.bins[bin];
-                let m2 = fft.frame[bin].norm_sqr();
-                if c_on {
-                    power[bin] = m2;
-                    if group != 255 {
-                        grp[group as usize] += m2;
-                    }
-                }
-                if freq < bass_hi {
-                    bass_sq += m2;
-                } else if freq < 16000.0 {
-                    high_sq += m2;
-                }
-                if freq >= voc_lo && freq < voc_hi {
-                    voc_sq += m2;
-                }
-                if band != 255 {
-                    disp_sq[band as usize] += m2;
-                }
-            }
-            self.bass_rms = bass_sq.sqrt() / RMS_NORM * XSCALE;
-            self.high_rms = high_sq.sqrt() / RMS_NORM * XSCALE;
-            self.voc_rms = voc_sq.sqrt() / RMS_NORM * XSCALE;
-
-            /* ── ★谱特征收集 (mode=C；A/B/D 零开销) ──
-             * 复用同一遍 FFT bin 循环的结果: 5 频带 RMS (int16 尺度) + 24 个
-             * 对数谱组功率 + 功率谱 (谱平坦度/谐波性)。不重算 FFT。 */
-            if let Some(layer) = c.as_mut() {
-                let mut c_band = [0f32; 5];
-                for (i, &sq) in disp_sq.iter().enumerate() {
-                    c_band[i] = sq.sqrt() / RMS_NORM * XSCALE;
-                }
-                layer.push_frame(&CFrameInput {
-                    band_rms: c_band,
-                    group_power: &grp,
-                    power: &power,
-                    total_rms: self.total_rms,
-                    vocal_rms: self.voc_rms,
-                    mode_b: self.mode,
-                });
-            }
-
-            for i in 0..NUM_BANDS {
-                let e = disp_sq[i].sqrt() / (FFT_SIZE / 4) as f32;
+            for (i, magnitude) in frame.display.into_iter().enumerate() {
+                let e = magnitude / (FFT_SIZE / 4) as f32;
                 let tau: f32 = if e > self.bands_smooth[i] { 80.0 } else { 300.0 };
                 let dt_ms: f32 = 10.0;
                 let alpha = 1.0 - (-dt_ms / tau).exp();
                 self.bands_smooth[i] += (e - self.bands_smooth[i]) * alpha;
                 self.band_peak[i] = self.bands_smooth[i].max(self.band_peak[i] * 0.93);
             }
-
             self.buf.drain(..HOP);
         }
 
@@ -763,7 +670,7 @@ mod tests {
     /// ★R2.19: 该档已从内置预设里下线 (预设精简为三档), 但**引擎行为测试需要一个
     /// 参数已知、覆盖面全的基准**, 所以把它的数值固化成测试常量 —— 不随 PRESETS 变化,
     /// 也不再依赖某个商品化预设的名字。改这里等于改测试基准, 请同步复核断言。
-    fn default_params() -> EngineParams {
+    pub(super) fn default_params() -> EngineParams {
         preset_params(&TEST_BASELINE_PRESET)
     }
 

@@ -21,9 +21,11 @@ impl SorahkGui {
         });
         let count = whitelist.len();
 
-        /* 卡1: 过滤总开关 + 一句话说明 */
-        th.card(ui, Some("进程过滤"), |ui| {
-            ui.horizontal(|ui| {
+        /* 卡1: 过滤总开关 + 匹配模式 + 内嵌提示 */
+        th.card_with_actions(
+            ui,
+            Some("进程过滤"),
+            |ui| {
                 if ui
                     .add(th.status_pill(
                         if enabled { "过滤 · 开启" } else { "过滤 · 关闭" },
@@ -38,45 +40,44 @@ impl SorahkGui {
                                 c.whitelist_enabled = !enabled;
                             });
                 }
-                ui.label(th.hint_text(if enabled {
-                    "只有列表内的进程会响应连发"
+            },
+            |ui| {
+                ui.label(th.weak(if enabled {
+                    "只有列表内的进程会响应连发；比如只添加 dnf.exe，切到浏览器时连发自动暂停。"
                 } else {
-                    "所有进程都会响应连发 (列表保留, 重开即恢复)"
+                    "当前所有进程都会响应连发（列表保留，重新开启即恢复过滤）。"
                 }));
-            });
-            ui.add_space(theme::SP_XS);
-            ui.label(th.hint_text(
-                "白名单防止连发热键在其他程序里误触: 比如只添加 dnf.exe, 切到浏览器时连发自动暂停。",
-            ));
-            ui.add_space(theme::SP_XS);
-            ui.label(th.hint_text(
-                "条目可以是进程名 (匹配任意位置的同名程序) 或完整路径 (只匹配该文件 ——\
-                 有两个同名但版本不同的 exe 时, 用「浏览…」分别登记各自的完整路径即可)。",
-            ));
-            ui.add_space(theme::SP_XS);
-            /* ★v24.40: 简易/精细模式切换 (点击即生效) */
-            ui.horizontal(|ui| {
-                if ui
-                    .add(th.status_pill(
-                        if simple { "匹配 · 简易" } else { "匹配 · 精细" },
-                        if simple { th.warn } else { th.good },
-                        if simple { th.warn_soft } else { th.good_soft },
-                    ))
-                    .clicked()
-                {
-                    let _ =
-                        self.backend
-                            .update_config(crate::ui_api::Commit::Reload, |c| {
-                                c.whitelist_simple_mode = !simple;
-                            });
-                }
-                ui.label(th.hint_text(if simple {
-                    "只认文件名 —— 条目与进程都按文件名比对, 换目录/换盘不失效 (旧版行为)"
-                } else {
-                    "路径条目精确到完整路径 —— 同名不同版本的 exe 各归各 (双版本场景)"
-                }));
-            });
-        });
+                ui.add_space(theme::SP_S);
+                th.panel(ui, None, |ui| {
+                    ui.label(th.hint_text(
+                        "条目可以是进程名（匹配任意位置的同名程序）或完整路径（同名但版本不同时用「浏览…」分别登记）。",
+                    ));
+                });
+                ui.add_space(theme::SP_S);
+                /* ★v24.40: 简易/精细模式切换 (点击即生效) */
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(th.status_pill(
+                            if simple { "匹配 · 简易" } else { "匹配 · 精细" },
+                            if simple { th.warn } else { th.good },
+                            if simple { th.warn_soft } else { th.good_soft },
+                        ))
+                        .clicked()
+                    {
+                        let _ =
+                            self.backend
+                                .update_config(crate::ui_api::Commit::Reload, |c| {
+                                    c.whitelist_simple_mode = !simple;
+                                });
+                    }
+                    ui.label(th.hint_text(if simple {
+                        "只认文件名 —— 条目与进程都按文件名比对，换目录/换盘不失效 (旧版行为)"
+                    } else {
+                        "路径条目精确到完整路径 —— 同名不同版本的 exe 各归各 (双版本场景)"
+                    }));
+                });
+            },
+        );
 
         /* 卡2: 进程列表 (标题行右侧计数徽章) */
         th.card_with_actions(
@@ -86,14 +87,15 @@ impl SorahkGui {
                 th.badge(ui, &format!("{} 个", count), th.accent_text, th.accent_soft);
             },
             |ui| {
-                /* 添加行: 输入 + 添加 + 浏览 */
+                /* 添加行: 输入框吃满剩余宽度 + 添加 + 浏览 */
                 ui.horizontal(|ui| {
                     /* ★v20.6: 显性输入框 (描边清晰, 一眼可见可输入) */
+                    let input_w = (ui.available_width() - 180.0).max(200.0);
                     th.text_input(
                         ui,
                         &mut self.new_whitelist_name,
-                        "进程名或完整路径",
-                        220.0,
+                        "输入进程名或完整路径（如 dnf.exe）",
+                        input_w,
                         egui::Id::new("new_whitelist_name"),
                     );
                     if ui.add(th.primary_button("＋ 添加")).clicked() {
@@ -140,11 +142,16 @@ impl SorahkGui {
 
                 /* 列表: 粗体进程名 + 右对齐移除按钮 */
                 if whitelist.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(theme::SP_S);
-                        widgets::status_dot(ui, th.hint, false, 4.5);
-                        ui.label(th.hint_text("列表为空 —— 当前所有进程都可以使用连发"));
-                        ui.add_space(theme::SP_S);
+                    th.panel(ui, None, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(theme::SP_M);
+                            let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                            widgets::Icon::Shield.paint(ui.painter(), icon_rect, th.hint);
+                            ui.add_space(theme::SP_XS);
+                            ui.label(egui::RichText::new("列表为空").size(13.5).strong().color(th.heading));
+                            ui.label(th.hint_text("当前所有进程都可以使用连发和震动"));
+                            ui.add_space(theme::SP_M);
+                        });
                     });
                 } else {
                     let mut remove: Option<usize> = None;
@@ -198,10 +205,11 @@ impl SorahkGui {
             },
         );
 
-        ui.add_space(theme::SP_XS);
-        ui.label(th.hint_text(
-            "修改实时保存并立即生效, 无需重启; 与「设置 → 白名单」编辑的是同一份列表。",
-        ));
+        th.panel(ui, None, |ui| {
+            ui.label(th.hint_text(
+                "修改实时保存并立即生效，无需重启；与「设置 → 白名单」编辑的是同一份列表。",
+            ));
+        });
 
         /* ★v24.19b: 手柄隐藏暂时下线 —— 卡片不渲染 (函数体已整体注释, 见下)。 */
         // self.render_hidhide_card(ui, &th);

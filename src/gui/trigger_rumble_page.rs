@@ -48,9 +48,25 @@ impl SorahkGui {
 
         let mut config = self.backend.with_config(|c| c.trigger_rumble);
 
-        let left_changed = motor_card(ui, &th, "左扳机 LT", &mut config.left);
-        ui.add_space(SP_M);
-        let right_changed = motor_card(ui, &th, "右扳机 RT", &mut config.right);
+        let left_changed;
+        let right_changed;
+        if ui.available_width() >= 900.0 {
+            let mut lc = false;
+            let mut rc = false;
+            widgets::split_cols(ui, 2, SP_M, |ui, i| {
+                if i == 0 {
+                    lc = motor_card(ui, &th, "左扳机 LT", th.motor_l, &mut config.left);
+                } else {
+                    rc = motor_card(ui, &th, "右扳机 RT", th.motor_r, &mut config.right);
+                }
+            });
+            left_changed = lc;
+            right_changed = rc;
+        } else {
+            left_changed = motor_card(ui, &th, "左扳机 LT", th.motor_l, &mut config.left);
+            ui.add_space(SP_M);
+            right_changed = motor_card(ui, &th, "右扳机 RT", th.motor_r, &mut config.right);
+        }
         if left_changed || right_changed {
             self.backend.update_trigger_rumble(config);
         }
@@ -257,11 +273,19 @@ impl SorahkGui {
     }
 }
 
-fn motor_card(ui: &mut egui::Ui, th: &Theme, title: &str, config: &mut TriggerMotorConfig) -> bool {
+fn motor_card(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    title: &str,
+    dot_color: egui::Color32,
+    config: &mut TriggerMotorConfig,
+) -> bool {
     let before = *config;
     ui.push_id(title, |ui| {
         th.card(ui, None, |ui| {
             ui.horizontal(|ui| {
+                let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot_rect.center(), 3.5, dot_color);
                 ui.label(th.h2(title));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     widgets::switch(ui, th, &mut config.enabled).on_hover_text(title);
@@ -274,10 +298,30 @@ fn motor_card(ui: &mut egui::Ui, th: &Theme, title: &str, config: &mut TriggerMo
             curve_editor(ui, th, config);
 
             ui.add_space(SP_S);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut config.mode, TriggerRumbleMode::Hold, "按住持续震");
-                ui.selectable_value(&mut config.mode, TriggerRumbleMode::Pulse, "单次震动");
-            });
+            let mode_idx = match config.mode {
+                TriggerRumbleMode::Hold => 0,
+                TriggerRumbleMode::Pulse => 1,
+            };
+            let mode_w = ui.available_width().min(280.0);
+            if let Some(pick) = widgets::mode_segment(
+                ui,
+                th,
+                mode_idx,
+                &["按住持续震", "单次震动"],
+                &[
+                    "扣过最右点后保持该点的力度，松手时沿曲线返回。",
+                    "扣到最右点后按设置延续震动，完全松开后可再触发。",
+                ],
+                if title.contains("LT") { "trigger_mode_lt" } else { "trigger_mode_rt" },
+                mode_w,
+            ) {
+                config.mode = if pick == 0 {
+                    TriggerRumbleMode::Hold
+                } else {
+                    TriggerRumbleMode::Pulse
+                };
+            }
+            ui.add_space(SP_XS);
             let (tail, hint) = match config.mode {
                 TriggerRumbleMode::Hold => (
                     &mut config.release_ms,

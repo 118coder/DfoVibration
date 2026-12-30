@@ -1,7 +1,7 @@
 //! Lite 音频震动页 —— 与主版**同一套卡片**，只按「详细程度」分级显示。
 //!
 //! ## 设计原则（R2.18 修正版）
-//! - **功能不削减**：A/B/C 智能模式、模式参数、手感调节、屏蔽、高级、预设管理、
+//! - **功能不削减**：音频模式、模式参数、手感调节、屏蔽、高级、预设管理、
 //!   备份分享 —— 主版音频页有的，简版一个不少。
 //! - **门槛降低**：页面顶部一个三档开关「简单 / 进阶 / 全部」，默认**简单**。
 //!   简单只显示"开 → 选场景 → 看效果"这条主链路；想调的人自己往下切一档，
@@ -21,7 +21,7 @@ use crate::config::AudioHapticsConfig;
 use crate::gui::SorahkGui;
 use crate::gui::theme::{SP_L, SP_M, SP_S, SP_XS, Theme};
 use crate::gui::widgets;
-use crate::state::audio_state::AudioTelemetry;
+use crate::state::audio_state::{AUDIO_ALGO_E, AudioTelemetry};
 
 use super::{Density, LitePage, LiteState, effective_whitelist_count, file_name};
 
@@ -36,26 +36,25 @@ impl SorahkGui {
         st: &mut LiteState,
     ) {
         let enabled = audio.enabled;
+        let mode = audio.resolved_mode();
+        let cinema = mode == AUDIO_ALGO_E;
         let calib = self.backend.audio_calibration_result();
 
-        // ── 门槛开关（本页唯一的新概念）──
-        density_bar(ui, th, st);
-        ui.add_space(SP_M);
+        // ── 门槛开关 + 右侧合并的生效范围入口（去重顶栏第二行）──
+        self.density_scope_bar(ui, th, audio, tele, st, cinema);
+        ui.add_space(SP_S);
 
         // ① 总开关 + 状态 + 自检/校准（主版原卡）
-        self.audio_hero(ui, th, tele, status, enabled);
+        self.audio_hero(ui, th, tele, status, audio);
 
-        // ①.5 生效范围（一行结论 + 跳转；完整管理在「白名单」页签）
-        self.scope_row(ui, th, audio, tele, st);
-
-        // ② A / B / C 智能模式（完整保留）
+        // ② 音频模式（完整保留）
         if self.audio_smart_card(ui, th, audio, tele, enabled && status == crate::state::audio_state::AUDIO_STATUS_RUNNING) {
             ui.ctx().request_repaint();
             return; // 下一帧使用恢复后的模式参数，不让旧快照继续参与交互。
         }
 
         // 校准建议条（引擎给出更合适的门槛时才出现）
-        self.audio_calib_strip(ui, th, calib);
+        self.audio_calib_strip(ui, th, calib, mode);
 
         // ③ 场景预设
         self.audio_presets_card(ui, th, audio);
@@ -65,8 +64,8 @@ impl SorahkGui {
 
         // ── 进阶：模式专属参数 + 手感调节 ──
         if st.density >= Density::Pro {
-            ui.add_space(SP_L);
-            section_head(ui, th, "进阶 · 模式参数与手感");
+            ui.add_space(SP_S);
+            section_head(ui, th, if cinema { "进阶 · 震动力度" } else { "进阶 · 模式参数与手感" });
             self.audio_mode_params_card(ui, th, audio, tele);
             self.audio_tuning_card(ui, th, audio);
         }
@@ -74,7 +73,7 @@ impl SorahkGui {
         // ── 全部：预设管理 + 备份 + 屏蔽 + 高级 ──
         if st.density == Density::All {
             ui.add_space(SP_L);
-            section_head(ui, th, "全部 · 预设管理 / 屏蔽 / 高级");
+            section_head(ui, th, if cinema { "全部 · 预设管理与备份" } else { "全部 · 预设管理 / 屏蔽 / 高级" });
             widgets::split_cols(ui, 2, SP_L, |ui, i| {
                 if i == 0 {
                     self.audio_user_presets_card(ui, th, audio);
@@ -91,6 +90,8 @@ impl SorahkGui {
         if st.density != Density::All {
             ui.horizontal(|ui| {
                 ui.label(th.hint_text(match st.density {
+                    Density::Simple if cinema => "还可以分别调节左右震动力度",
+                    _ if cinema => "还可以管理和备份预设",
                     Density::Simple => "还有模式参数、手感调节、屏蔽、高级等设置 ——",
                     _ => "还有预设管理、屏蔽、高级等设置 ——",
                 }));
@@ -104,20 +105,16 @@ impl SorahkGui {
         }
     }
 
-    /// 一行说清"现在对谁生效"，右侧给「管理名单」跳转。
-    ///
-    /// 为什么不做成卡片: 主版那张卡里有"名单来源（连发那份 / 单独一份）"这种
-    /// 简版不存在的概念；简版把完整管理放进独立页签，这里只留结论与入口，
-    /// 首屏因此少一张卡、少一次理解成本。
-    fn scope_row(
+    /// 合并显示档位开关与白名单生效范围，消除顶部重复状态条。
+    fn density_scope_bar(
         &self,
         ui: &mut egui::Ui,
         th: &Theme,
         audio: &AudioHapticsConfig,
         tele: &Option<AudioTelemetry>,
         st: &mut LiteState,
+        cinema: bool,
     ) {
-        // macro 来源时要读连发那份列表，必须走 backend 快照
         let entries = if audio.whitelist_source.eq_ignore_ascii_case("custom") {
             audio.whitelist_processes.len()
         } else {
@@ -128,93 +125,82 @@ impl SorahkGui {
             .as_ref()
             .map(|t| file_name(&t.wl_foreground))
             .filter(|s| !s.is_empty());
-
-        let (color, text) = if !filtering {
-            (
-                th.warn,
-                "对哪个游戏生效：听整个电脑（名单暂不生效）".to_string(),
-            )
+        let (dot_color, scope_text, badge_bg) = if !filtering {
+            (th.warn, "听整个电脑".to_string(), th.warn_soft)
         } else if entries == 0 {
-            (
-                th.hint,
-                "对哪个游戏生效：只听名单 —— 名单还是空的，现在所有程序都生效".to_string(),
-            )
+            (th.hint, "名单为空 · 全部生效".to_string(), th.faint)
         } else {
             let who = match fg {
-                Some(f) => format!("当前 {f}"),
-                None => "切到游戏即可生效".to_string(),
+                Some(f) => format!(" · {f}"),
+                None => String::new(),
             };
-            (
-                th.good,
-                format!("对哪个游戏生效：名单里的 {entries} 个 · {who}"),
-            )
+            (th.good, format!("名单 {entries} 个{who}"), th.good_soft)
         };
 
-        ui.add_space(SP_XS);
         ui.horizontal(|ui| {
-            widgets::status_dot(ui, color, false, 3.5);
+            ui.label(egui::RichText::new("显示").size(12.5).color(th.text_weak));
             ui.add_space(SP_XS);
-            ui.label(egui::RichText::new(text).size(12.0).color(th.text_weak));
+            let idx = match st.density {
+                Density::Simple => 0,
+                Density::Pro => 1,
+                Density::All => 2,
+            };
+            if let Some(pick) = widgets::mode_segment(
+                ui,
+                th,
+                idx,
+                &["简单", "进阶", "全部"],
+                &[
+                    "简单：只显示最常用的几块（开关 / 模式 / 预设 / 实时）",
+                    if cinema { "进阶：调节总强度和左右力度" } else { "进阶：再加模式参数与手感调节" },
+                    if cinema { "全部：再加预设管理与备份分享" } else { "全部：再加预设管理、备份分享、屏蔽与高级" },
+                ],
+                "lite_density_segment",
+                216.0,
+            ) {
+                st.density = match pick {
+                    0 => Density::Simple,
+                    1 => Density::Pro,
+                    _ => Density::All,
+                };
+            }
+            ui.add_space(SP_S);
+            ui.label(th.hint_text(match st.density {
+                Density::Simple => "默认只看常用的",
+                Density::Pro if cinema => "可分别调节左右震动力度",
+                Density::Pro => "模式参数与手感已展开",
+                Density::All => "完整参数已展开",
+            }));
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(th.ghost_button("管理名单 ›")).clicked() {
                     st.page = LitePage::Whitelist;
                 }
+                ui.add_space(SP_XS);
+                th.badge(ui, &scope_text, dot_color, badge_bg);
             });
         });
     }
 }
 
-/* ═══════════════════════ 门槛开关 ═══════════════════════ */
+/* ═══════════════════════ 分组标题 ═══════════════════════ */
 
-/// 三档详细程度。用主版同款分段控件（`widgets::mode_segment`），
-/// 视觉上与音频页的 A/B/C 选择器是同一套语言。
-fn density_bar(ui: &mut egui::Ui, th: &Theme, st: &mut LiteState) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("显示").size(12.5).color(th.text_weak));
-        ui.add_space(SP_XS);
-        let idx = match st.density {
-            Density::Simple => 0,
-            Density::Pro => 1,
-            Density::All => 2,
-        };
-        if let Some(pick) = widgets::mode_segment(
-            ui,
-            th,
-            idx,
-            &["简单", "进阶", "全部"],
-            &[
-                "简单：只显示最常用的几块（开关 / 模式 / 预设 / 实时）",
-                "进阶：再加模式参数与手感调节",
-                "全部：再加预设管理、备份分享、屏蔽与高级",
-            ],
-            "lite_density_segment",
-            216.0,
-        ) {
-            st.density = match pick {
-                0 => Density::Simple,
-                1 => Density::Pro,
-                _ => Density::All,
-            };
-        }
-        ui.add_space(SP_S);
-        ui.label(th.hint_text(match st.density {
-            Density::Simple => "默认只看常用的，功能一个没少",
-            Density::Pro => "模式专属参数 + 手感调节已展开",
-            Density::All => "与完整版音频页一致的完整参数",
-        }));
-    });
-}
-
-/// 分组小标题（比主版 `group_head` 轻一档，用于「进阶 / 全部」分隔）。
+/// 分组小标题（右侧延伸细线，与主版 `group_head` 同风格）。
 fn section_head(ui: &mut egui::Ui, th: &Theme, text: &str) {
-    ui.label(
-        egui::RichText::new(text)
-            .size(12.5)
-            .strong()
-            .family(Theme::font_bold())
-            .color(th.text_weak),
-    );
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(text)
+                .size(12.5)
+                .strong()
+                .family(Theme::font_bold())
+                .color(th.text_weak),
+        );
+        let rest = ui.available_width();
+        if rest > 8.0 {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(rest, 1.0), egui::Sense::hover());
+            ui.painter()
+                .hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, th.stroke));
+        }
+    });
     ui.add_space(SP_S);
-    widgets::hairline(ui, th);
-    ui.add_space(SP_M);
 }

@@ -245,15 +245,19 @@ impl SorahkGui {
             self.keyboard_texture_dark = self.dark_mode;
         }
 
-        egui::CollapsingHeader::new(
-            egui::RichText::new("⌨ 键盘 (点按键 = 批量添加同名连发)").size(15.0),
-        )
-        .id_source("keyboard_quick_card")
-        .default_open(true)
-        .show(ui, |ui| {
-            th.card(ui, None, |ui| {
+        th.card(ui, None, |ui| {
+            egui::CollapsingHeader::new(
+                egui::RichText::new("⌨ 键盘 (点按键 = 批量添加同名连发)")
+                    .size(15.0)
+                    .strong()
+                    .color(th.heading),
+            )
+            .id_source("keyboard_quick_card")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
                 ui.label(th.hint_text(
-                    "点键盘上的按键选中 (可多选) → 「确认修改连发」一次性生效: 添加已选键的同名连发 (如 S→S) + 移除标红键。\n                     已存在的同名映射标绿, 点击绿键 = 标记移除 (再点取消, 确认后才真删); 触发键已被其他映射占用 (如 S→X) 时, 确认会提示是否覆盖。",
+                    "点键盘上的按键选中 (可多选) → 「确认修改连发」一次性生效: 添加已选键的同名连发 (如 S→S) + 移除标红键。\n已存在的同名映射标绿, 点击绿键 = 标记移除 (再点取消, 确认后才真删); 触发键已被其他映射占用 (如 S→X) 时, 确认会提示是否覆盖。",
                 ));
                 ui.add_space(8.0);
 

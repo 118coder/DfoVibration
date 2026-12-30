@@ -141,39 +141,52 @@ fn head_stat(ui: &mut egui::Ui, th: &Theme, label: &str, value: &str, color: egu
     });
 }
 
-/// 实时电平条: 小标题 + 8px 轨道 + 百分比 (+可选原始读数)。
+/// 实时电平条: 上行圆点+标签+百分比(可选原始读数); 下行 10px 刻度轨（与音频页统一）。
 fn level_bar(
     ui: &mut egui::Ui,
     th: &Theme,
     label: &str,
     out: u32,
     color: egui::Color32,
-    width: f32,
+    _width: f32,
     raw: bool,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).size(11.5).color(color).strong());
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 10.0), egui::Sense::hover());
+    let pct = (out as f32 / 65535.0).clamp(0.0, 1.0);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot_rect.center(), 3.5, color);
+            ui.label(egui::RichText::new(label).size(12.0).color(th.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if raw {
+                    ui.label(
+                        egui::RichText::new(format!("{out:>5}"))
+                            .size(10.5)
+                            .monospace()
+                            .color(th.hint),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(format!("{}%", (pct * 100.0).round() as i32))
+                        .size(12.0)
+                        .strong()
+                        .family(Theme::font_bold())
+                        .color(color),
+                );
+            });
+        });
+        let bar_h = 10.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), bar_h), egui::Sense::hover());
         ui.painter().rect_filled(rect, 5.0, th.faint.gamma_multiply(if th.dark { 1.15 } else { 1.0 }));
-        let pct = (out as f32 / 65535.0).clamp(0.0, 1.0);
+        for q in [0.25_f32, 0.5, 0.75] {
+            let x = rect.left() + rect.width() * q;
+            ui.painter().vline(x, rect.y_range().shrink(2.0), egui::Stroke::new(1.0, th.stroke));
+        }
         if pct > 0.0 {
             let mut fill = rect;
             fill.set_width((rect.width() * pct).max(3.0));
             ui.painter().rect_filled(fill, 5.0, color);
-        }
-        ui.label(
-            egui::RichText::new(format!("{:>3}%", (pct * 100.0).round() as i32))
-                .size(11.0)
-                .monospace()
-                .color(th.text_weak),
-        );
-        if raw {
-            ui.label(
-                egui::RichText::new(format!("{out:>5}"))
-                    .size(10.5)
-                    .monospace()
-                    .color(th.hint),
-            );
         }
     });
 }
@@ -416,15 +429,13 @@ impl SorahkGui {
             ui.add_space(theme::SP_M);
             widgets::hairline(ui, &th);
             ui.add_space(theme::SP_M);
-            /* 实时遥测: 与状态同处一行区, 不再单独占一张卡 */
-            ui.horizontal(|ui| {
-                /* 预留宽度 = 两条标签(≈42) + 百分比(≈26) + 原始读数(≈30) + 3 段间距(24) ×2 + 中缝 24
-                 * ★v24.63: 旧值 230 算小了 —— 1080 窗口下这一行超出 40px, 把整页最小宽度顶大,
-                 * 右侧数值全被 ScrollArea 裁掉 (用户实测截图)。宁可留白, 也不许溢出。 */
-                let bar_w = ((ui.available_width() - 310.0) / 2.0).clamp(80.0, 420.0);
-                level_bar(ui, &th, "左马达", snap.out_l, th.motor_l, bar_w, true);
-                ui.add_space(theme::SP_2XL);
-                level_bar(ui, &th, "右马达", snap.out_r, th.motor_r, bar_w, true);
+            /* 实时遥测: 与状态同处一行区, 双列等宽对齐（与音频页统一） */
+            widgets::split_cols(ui, 2, theme::SP_2XL, |ui, i| {
+                if i == 0 {
+                    level_bar(ui, &th, "左马达", snap.out_l, th.motor_l, 0.0, true);
+                } else {
+                    level_bar(ui, &th, "右马达", snap.out_r, th.motor_r, 0.0, true);
+                }
             });
         });
     }
@@ -491,10 +502,12 @@ impl SorahkGui {
                 }
                 ui.add_space(theme::SP_M);
                 ui.label(egui::RichText::new("另存为").size(12.0).color(th.text_weak));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.vib_preset_name)
-                        .desired_width(96.0)
-                        .hint_text("名称"),
+                th.text_input(
+                    ui,
+                    &mut self.vib_preset_name,
+                    "输入预设名称",
+                    112.0,
+                    egui::Id::new("vib_preset_name_input"),
                 );
                 if ui.add(th.secondary_button("保存")).clicked() {
                     let name = self.vib_preset_name.trim().to_string();
@@ -730,7 +743,7 @@ impl SorahkGui {
                 if col == 0 {
                     widgets::group_head(ui, &th, "选择职业");
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("基础职业").size(12.0).color(th.text_weak));
+                        ui.add_sized([56.0, 22.0], egui::Label::new(egui::RichText::new("基础职业").size(12.0).color(th.text_weak)));
                         let base_names: Vec<String> =
                             jobs.iter().map(|j| j.base_job.to_string()).collect();
                         egui::ComboBox::from_id_salt("vib_job_base")
@@ -746,7 +759,7 @@ impl SorahkGui {
                             });
                     });
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("转职").size(12.0).color(th.text_weak));
+                        ui.add_sized([56.0, 22.0], egui::Label::new(egui::RichText::new("转职").size(12.0).color(th.text_weak)));
                         let class_names: Vec<String> =
                             classes.iter().map(|c| c.name.to_string()).collect();
                         egui::ComboBox::from_id_salt("vib_job_class")

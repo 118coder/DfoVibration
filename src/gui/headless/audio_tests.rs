@@ -1,7 +1,7 @@
 //! 只向 egui 离屏上下文发送事件，不移动系统鼠标、不开声卡、不启动设备线程。
 use super::*;
 use crate::gui::{
-    lite::{LitePage, LiteState},
+    lite::{Density, LitePage, LiteState},
     types::Page,
 };
 
@@ -37,6 +37,86 @@ fn click(app: &mut HeadlessGui, lite: &mut Option<LiteState>, pos: egui::Pos2) {
                 modifiers: egui::Modifiers::NONE,
             });
         frame(app, lite);
+    }
+}
+
+fn label_pos(out: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+    out.shapes.iter().find_map(|s| find_label(&s.shape, text))
+}
+
+fn click_text(app: &mut HeadlessGui, lite: &mut Option<LiteState>, text: &str) {
+    for _ in 0..3 {
+        frame(app, lite);
+    }
+    let out = frame(app, lite);
+    let pos = label_pos(&out, text).unwrap_or_else(|| panic!("找不到按钮 {text}"));
+    let opts = app.headless.options();
+    assert!(pos.x < opts.width && pos.y < opts.height, "按钮超出画面 {text} {pos:?}");
+    click(app, lite, pos);
+}
+
+#[test]
+fn cinema_selector_and_presets_work_across_full_lite_and_minimal() {
+    use crate::state::audio_state::{AUDIO_ALGO_B, AUDIO_ALGO_E};
+
+    for (is_lite, minimal, width, height) in [
+        (false, false, 1060.0, 1650.0),
+        (true, false, 740.0, 1650.0),
+        (false, true, 430.0, 700.0),
+    ] {
+        let mut cfg = AppConfig::default();
+        cfg.language = crate::i18n::Language::SimplifiedChinese;
+        cfg.dark_mode = !is_lite;
+        cfg.classic_mode = false;
+        cfg.minimal_mode = minimal;
+        cfg.dfo_player = !minimal;
+        cfg.audio_haptics.enabled = true;
+        cfg.audio_haptics.hybrid_enabled = true;
+        cfg.audio_haptics.whitelist_enabled = true;
+        cfg.audio_haptics.audio_algorithm_mode = Some("b".into());
+        let opts = HeadlessOptions { width, height, ..Default::default() };
+        let mut app = HeadlessGui::new(cfg, opts).unwrap();
+        let backend = app.gui.backend.clone();
+        assert!(backend.cfg.path().is_none());
+        app.gui.skip_first_run_for_shot();
+        app.gui.set_prewarmed_textures(None, None, !is_lite);
+        app.gui.set_page(Page::AudioHaptics);
+        let mut lite = is_lite.then(|| {
+            let mut st = LiteState::default();
+            st.page = LitePage::Audio;
+            st.density = Density::All;
+            st
+        });
+        click_text(&mut app, &mut lite, "E 影音");
+        let audio = backend.audio_frame();
+        assert_eq!(audio.resolved_mode(), AUDIO_ALGO_E);
+        assert_eq!(audio.preset, "影院标准");
+        assert!(audio.hybrid_enabled && audio.whitelist_enabled);
+        if !minimal {
+            for _ in 0..3 {
+                frame(&mut app, &mut lite);
+            }
+            let out = frame(&mut app, &mut lite);
+            for label in ["影院标准", "夜间轻柔", "动作增强", "左侧震动", "右侧震动"] {
+                assert!(label_pos(&out, label).is_some(), "缺少 {label}, lite={is_lite}");
+            }
+            for label in ["新算法测试", "启用混合震动", "屏蔽校准 (3 秒)", "屏蔽选项", "打击对比度"] {
+                assert!(label_pos(&out, label).is_none(), "多余选项 {label}, lite={is_lite}");
+            }
+            if is_lite {
+                for label in ["全局总强度", "左侧强度", "右侧强度"] {
+                    assert!(label_pos(&out, label).is_some(), "缺少 {label}");
+                }
+            }
+            click_text(&mut app, &mut lite, "夜间轻柔");
+            assert_eq!(backend.audio_frame().preset, "夜间轻柔");
+        }
+        click_text(&mut app, &mut lite, "B 智能");
+        assert_eq!(backend.audio_frame().resolved_mode(), AUDIO_ALGO_B);
+        click_text(&mut app, &mut lite, "E 影音");
+        let restored = backend.audio_frame();
+        assert_eq!(restored.resolved_mode(), AUDIO_ALGO_E);
+        assert_eq!(restored.preset, if minimal { "影院标准" } else { "夜间轻柔" });
     }
 }
 

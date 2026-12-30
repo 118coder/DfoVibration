@@ -10,7 +10,7 @@
 //! 只是把"匹配模式"这类连发专属控件去掉了。
 //!
 //! ## 两个关键简化（降低门槛）
-//! 1. **「添加游戏」= 3 秒后捕获前台窗口**。Lite 用户找不到 exe 路径是常态，
+//! 1. **「添加程序」= 3 秒后捕获前台窗口**。Lite 用户找不到 exe 路径是常态，
 //!    让他去资源管理器翻目录是最容易放弃的一步。点一下 → 切回游戏 → 自动入库。
 //!    (按钮在自己窗口里，直接读前台只会读到本程序，所以必须倒计时。)
 //! 2. **名单空 = 全部生效**，所以"我想全都震"不需要额外开关，清空即可。
@@ -73,10 +73,10 @@ impl SorahkGui {
                     if ui
                         .selectable_label(
                             filtering,
-                            egui::RichText::new("只听名单里的游戏").size(13.0).strong(),
+                            egui::RichText::new("只听名单里的程序").size(13.0).strong(),
                         )
                         .on_hover_text(
-                            "推荐：只有名单里的游戏在前台时才读它的声音，\nQQ 音乐 / 网页视频 / 语音一律不理。",
+                            "切到名单里的游戏、播放器或浏览器时生效。",
                         )
                         .clicked()
                         && !filtering
@@ -98,7 +98,7 @@ impl SorahkGui {
                 });
                 ui.add_space(SP_S);
                 ui.label(th.hint_text(if filtering {
-                    "只让名单里的游戏触发震动；名单是空的就先听整个电脑，不会没声音。"
+                    "只让名单里的程序触发震动。名单为空时听整个电脑。"
                 } else {
                     "现在听整个电脑的声音（音乐、视频、语音全算）—— 下面的名单暂不生效。"
                 }));
@@ -110,7 +110,7 @@ impl SorahkGui {
                 .backend
                 .update_audio_config(|a| a.whitelist_enabled = on);
             st.say(if on {
-                "已改为「只听名单里的游戏」"
+                "已改为「只听名单里的程序」"
             } else {
                 "已改为「听整个电脑」"
             });
@@ -127,9 +127,9 @@ impl SorahkGui {
                 /* 添加行: 捕获当前游戏 (主按钮) + 从文件选择 (兜底) */
                 ui.horizontal(|ui| {
                     let label = if capturing {
-                        format!("{} 秒后捕获…（现在切到游戏）", remaining_secs(st).max(1))
+                        format!("{} 秒后捕获…（请切换窗口）", remaining_secs(st).max(1))
                     } else {
-                        "＋ 添加游戏".to_string()
+                        "＋ 添加程序".to_string()
                     };
                     let btn = if capturing {
                         th.secondary_button(&label)
@@ -139,8 +139,7 @@ impl SorahkGui {
                     if ui
                         .add_sized([196.0, 34.0], btn)
                         .on_hover_text(
-                            "点一下，然后 3 秒内切到游戏窗口（Alt+Tab 或点任务栏）。\n\
-                             时间到了会自动把那个游戏的 exe 名字加进来 —— 不用你去翻安装目录。",
+                            "点击后，在 3 秒内切到游戏、播放器或浏览器的窗口，程序会自动加进名单。",
                         )
                         .clicked()
                     {
@@ -149,11 +148,11 @@ impl SorahkGui {
 
                     if ui
                         .add_sized([120.0, 34.0], th.secondary_button("从文件选择…"))
-                        .on_hover_text("知道游戏装在哪的话，直接选它的 exe。")
+                        .on_hover_text("也可以直接选择程序的 exe 文件。")
                         .clicked()
                         && let Some(path) = rfd::FileDialog::new()
                             .add_filter("Executable", &["exe"])
-                            .set_title("选择游戏的可执行文件")
+                            .set_title("选择程序的可执行文件")
                             .pick_file()
                     {
                         let name = file_name(&path.to_string_lossy());
@@ -177,10 +176,10 @@ impl SorahkGui {
                         ui,
                         th,
                         Icon::SoundWave,
-                        "还没有添加游戏",
+                        "还没有添加程序",
                         &[
                             "现在所有程序的声音都会让手柄震动。",
-                            "点上面的「＋ 添加游戏」，切回游戏等 3 秒就行。",
+                            "点「＋ 添加程序」，3 秒内切到游戏、播放器或浏览器窗口。",
                         ],
                     );
                     return;
@@ -249,7 +248,7 @@ impl SorahkGui {
         st.capture_at = None;
 
         let Some(probe) = AppState::foreground_probe() else {
-            st.say("没读到前台窗口，请先切到游戏再点一次");
+            st.say("没读到前台窗口，请重新添加并及时切换窗口");
             return;
         };
         let name = probe
@@ -258,12 +257,12 @@ impl SorahkGui {
             .or_else(|| probe.path.as_deref().map(file_name))
             .unwrap_or_default();
         if name.is_empty() {
-            st.say("读不到前台程序名（可能是管理员权限的游戏），请用「从文件选择…」");
+            st.say("读不到前台程序名，请用「从文件选择…」");
             return;
         }
         // 捕获到的还是自己 = 用户没切窗口
         if is_self_exe(&name) {
-            st.say("捕获到的还是本程序 —— 先切到游戏窗口，再点「添加游戏」");
+            st.say("捕获到的还是本程序。请点「添加程序」，再切到目标窗口");
             return;
         }
         self.lite_wl_add(&name, st);
@@ -279,7 +278,7 @@ impl SorahkGui {
         let mut next = list;
         next.push(entry.to_string());
         match self.backend.audio_whitelist_commit(next) {
-            Ok(()) => st.say(format!("已添加「{entry}」—— 只有它会在震动")),
+            Ok(()) => st.say(format!("已添加「{entry}」")),
             Err(e) => st.say(format!("添加失败：{e}")),
         }
     }

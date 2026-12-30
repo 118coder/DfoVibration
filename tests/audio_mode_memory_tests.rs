@@ -44,12 +44,12 @@ fn distinctive(a: &mut AudioHapticsConfig, mode: u8) {
 fn cycles_restore_every_parameter_without_reapplying_builtins() {
     let mut a = AudioHapticsConfig::default();
     let mut expected = Vec::new();
-    for mode in 0..4 {
+    for mode in 0..=4 {
         a.switch_mode(mode, initialize);
         distinctive(&mut a, mode);
         expected.push(AudioModeSnapshot::capture(&a));
     }
-    for mode in [0, 1, 2, 3, 2, 0, 3, 1] {
+    for mode in [0, 1, 2, 3, 4, 2, 0, 4, 3, 1] {
         assert!(a.switch_mode(mode, |_, _| panic!("已访问模式不应重新初始化")));
         assert_eq!(AudioModeSnapshot::capture(&a), expected[mode as usize]);
         assert_eq!(a.resolved_mode(), mode);
@@ -62,6 +62,7 @@ fn same_mode_and_invalid_mode_are_exact_noops() {
     let mut a = AudioHapticsConfig::default();
     let before = a.clone();
     assert!(!a.switch_mode(0, |_, _| panic!("same mode")));
+    assert!(!a.switch_mode(5, |_, _| panic!("invalid mode")));
     assert!(!a.switch_mode(255, |_, _| panic!("invalid mode")));
     assert_eq!(a, before);
 }
@@ -80,6 +81,7 @@ fn switch_preserves_global_settings_and_preset_library() {
     a.whitelist_processes = vec!["my-game.exe".into()];
     a.presets.push(AudioPresetConfig::from_audio(&a, "我的库"));
     let public = a.clone();
+    a.switch_mode(4, initialize);
     a.switch_mode(0, initialize);
     assert_eq!(a.enabled, public.enabled);
     assert_eq!(a.whitelist_filter, public.whitelist_filter);
@@ -222,7 +224,7 @@ fn separation_is_opt_in_and_independent_of_presets_and_other_modes() {
     use std::sync::atomic::Ordering::Relaxed;
     let state = AudioHapState::default();
     let mut a: AudioHapticsConfig = toml::from_str("smart_enabled = true").unwrap();
-    for mode in 0..=3 {
+    for mode in 0..=4 {
         assert!(!a.separation_test.enabled(mode));
     }
     a.separation_test.set(1, true);
@@ -234,9 +236,10 @@ fn separation_is_opt_in_and_independent_of_presets_and_other_modes() {
     a.switch_mode(3, initialize);
     a.separation_test.set(3, true);
     a.separation_test.set(0, true);
+    a.separation_test.set(4, true);
     a.separation_test.set(255, true);
     let mut a: AudioHapticsConfig = toml::from_str(&toml::to_string(&a).unwrap()).unwrap();
-    for (mode, expected) in [(0, false), (1, true), (2, false), (3, true)] {
+    for (mode, expected) in [(0, false), (1, true), (2, false), (3, true), (4, false)] {
         a.switch_mode(mode, initialize);
         AudioPresetConfig::default().apply_to(&mut a);
         state.apply_config(&a);
@@ -247,4 +250,31 @@ fn separation_is_opt_in_and_independent_of_presets_and_other_modes() {
     assert!(a.separation_test.enabled(1));
     assert!(!a.separation_test.enabled(3));
     assert!(!a.separation_test.enabled(255));
+}
+
+#[test]
+fn cinema_mode_roundtrips_and_old_configs_stay_sparse() {
+    use sorahk::state::audio_state::{AUDIO_ALGO_E, algorithm_mode_name, resolve_algorithm_mode};
+    let legacy = "audio_algorithm_mode = 'd'\npreset = '我的游戏'\nmaster_gain_pct = 67";
+    let mut a: AudioHapticsConfig = toml::from_str(legacy).unwrap();
+    a.capture_active_mode();
+    assert!(a.mode_snapshots.e.is_none());
+    assert!(!toml::to_string(&a).unwrap().contains("[mode_snapshots.e]"));
+    assert_eq!(AUDIO_ALGO_E, 4);
+    assert_eq!(resolve_algorithm_mode(Some("E"), false), AUDIO_ALGO_E);
+    assert_eq!(algorithm_mode_name(AUDIO_ALGO_E), "E");
+    assert!(a.switch_mode(AUDIO_ALGO_E, initialize));
+    distinctive(&mut a, AUDIO_ALGO_E);
+    a.capture_active_mode();
+    let expected = AudioModeSnapshot::capture(&a);
+    let text = toml::to_string(&a).unwrap();
+    assert!(text.contains("[mode_snapshots.e]"));
+    let mut restored: AudioHapticsConfig = toml::from_str(&text).unwrap();
+    assert_eq!(restored.audio_algorithm_mode.as_deref(), Some("e"));
+    assert_eq!(restored.mode_snapshots.e.as_ref(), Some(&expected));
+    assert!(restored.switch_mode(3, initialize));
+    assert_eq!(restored.preset, "我的游戏");
+    assert_eq!(restored.master_gain_pct, 67);
+    assert!(restored.switch_mode(AUDIO_ALGO_E, initialize));
+    assert_eq!(AudioModeSnapshot::capture(&restored), expected);
 }

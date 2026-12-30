@@ -97,6 +97,18 @@ fn is_mouse_scroll_target(target: &str) -> bool {
     )
 }
 
+/// 去除旧版标题中的波浪线装饰，文字间统一用 `·` 分隔（保留前置图标与空格）。
+pub(super) fn format_settings_title(raw: &str) -> String {
+    let cleaned = raw.replace('~', "");
+    let parts: Vec<&str> = cleaned.split_whitespace().collect();
+    match parts.as_slice() {
+        [icon, rest @ ..] if !rest.is_empty() && icon.chars().all(|c| !c.is_alphanumeric()) => {
+            format!("{icon} {}", rest.join(" · "))
+        }
+        _ => parts.join(" · "),
+    }
+}
+
 impl SorahkGui {
     /// Renders the settings dialog for configuration management.
     pub(super) fn render_settings_dialog(&mut self, ctx: &egui::Context) {
@@ -628,37 +640,27 @@ impl SorahkGui {
     /// settings_title_bar — 弹窗自绘标题栏 (原 277-305)
     fn settings_title_bar(&mut self, ui: &mut egui::Ui) -> bool {
         let t = &self.translations;
+        let th = Theme::new(self.dark_mode);
         let mut should_cancel = false;
-        let accent_color = Theme::new(self.dark_mode).accent_text;
-            // Custom title bar (matching main window style)
-            ui.horizontal(|ui| {
-                ui.add_space(15.0);
-
-                // Settings title - 统一紫色强调
-                ui.label(
-                    egui::RichText::new(t.settings_dialog_title())
-                        .size(18.0)
-                        .strong()
-                        .color(accent_color),
-                );
-
-                // Push close button to the right
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(10.0);
-
-                    // Close button (matching style)
-                    let close_btn =
-                        egui::Button::new(egui::RichText::new("x").size(16.0).color(
-                            accent_color,
-                        ))
-                        .corner_radius(8.0)
-                        .frame(false);
-
-                    if ui.add(close_btn).clicked() {
-                        should_cancel = true;
-                    }
-                });
+        let clean_title = format_settings_title(&t.settings_dialog_title());
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new(clean_title)
+                    .size(17.0)
+                    .strong()
+                    .family(Theme::font_bold())
+                    .color(th.title),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(6.0);
+                if crate::gui::widgets::icon_x(ui, &th).clicked() {
+                    should_cancel = true;
+                }
             });
+        });
+        ui.add_space(4.0);
+        crate::gui::widgets::hairline(ui, &th);
         should_cancel
     }
 
@@ -2578,66 +2580,31 @@ impl SorahkGui {
                                 });
     }
 
-    /// settings_action_buttons — 底部保存/取消按钮 + 提示 (原 2114-2168); 返回 (should_save, should_cancel)
+    /// settings_action_buttons — 底部左提示 + 右侧紧凑保存/取消按钮; 返回 (should_save, should_cancel)
     fn settings_action_buttons(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
         let t = &self.translations;
+        let th = Theme::new(self.dark_mode);
         let mut should_save = false;
         let mut should_cancel = false;
 
-            // Action buttons - centered (outside ScrollArea, fixed at bottom)
-            ui.vertical_centered(|ui| {
-                ui.horizontal(|ui| {
-                    // Calculate total width of buttons and spacing
-                    let button_width = 240.0;
-                    let spacing = 15.0;
-                    let total_buttons_width = button_width * 2.0 + spacing;
-                    let available_width = ui.available_width();
-
-                    // Add left padding to center the buttons
-                    if available_width > total_buttons_width {
-                        ui.add_space((available_width - total_buttons_width) / 2.0);
-                    }
-
-                    let save_btn = egui::Button::new(
-                        egui::RichText::new(t.save())
-                            .size(14.0)
-                            .color(egui::Color32::WHITE)
-                            .strong(),
-                    )
-                    .fill(Theme::new(self.dark_mode).btn_primary)
-                    .corner_radius(8.0);
-
-                    if ui.add_sized([button_width, 32.0], save_btn).clicked() {
-                        should_save = true;
-                    }
-
-                    ui.add_space(spacing);
-
-                    let cancel_btn = egui::Button::new(
-                        egui::RichText::new(t.cancel())
-                            .size(14.0)
-                            .color(Theme::new(self.dark_mode).btn_secondary_text),
-                    )
-                    .fill(Theme::new(self.dark_mode).btn_secondary)
-                    .corner_radius(8.0);
-
-                    if ui.add_sized([button_width, 32.0], cancel_btn).clicked() {
-                        should_cancel = true;
-                    }
-                });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(th.hint_text(t.changes_take_effect_hint()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
+                let save_btn = th.primary_button(t.save());
+                if ui.add_sized([112.0, 32.0], save_btn).clicked() {
+                    should_save = true;
+                }
+                ui.add_space(8.0);
+                let cancel_btn = th.secondary_button(t.cancel());
+                if ui.add_sized([92.0, 32.0], cancel_btn).clicked() {
+                    should_cancel = true;
+                }
             });
-
-            ui.add_space(2.0);
-
-            // Hint
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    egui::RichText::new(t.changes_take_effect_hint())
-                        .size(12.0)
-                        .color(Theme::new(self.dark_mode).accent_text)
-                        .italics(),
-                );
-            });
+        });
+        ui.add_space(4.0);
         (should_save, should_cancel)
     }
 }

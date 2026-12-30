@@ -9,8 +9,16 @@ fn speech(t: f32) -> f32 {
     0.24 * tone(141.0, t) + 0.11 * tone(282.0, t) + 0.07 * tone(705.0, t) + 0.035 * tone(1551.0, t)
 }
 fn render(rate: u32, chunk: usize, f: impl Fn(f32) -> [f32; 2]) -> Vec<[f32; 2]> {
+    render_seconds(rate, 0.5, chunk, f)
+}
+fn render_seconds(
+    rate: u32,
+    seconds: f32,
+    chunk: usize,
+    f: impl Fn(f32) -> [f32; 2],
+) -> Vec<[f32; 2]> {
     let mut engine = Cinema::new(rate, 2, 3);
-    let pcm: Vec<_> = (0..rate / 2)
+    let pcm: Vec<_> = (0..(rate as f32 * seconds) as usize)
         .flat_map(|i| f(i as f32 / rate as f32))
         .collect();
     let mut frames = vec![];
@@ -22,6 +30,27 @@ fn render(rate: u32, chunk: usize, f: impl Fn(f32) -> [f32; 2]) -> Vec<[f32; 2]>
 fn avg(v: &[[f32; 2]]) -> [f32; 2] {
     assert!(!v.is_empty());
     std::array::from_fn(|i| v.iter().map(|x| x[i]).sum::<f32>() / v.len() as f32)
+}
+
+#[test]
+fn standard_51_side_layout_keeps_the_dolby_side_channels() {
+    let layout = Layout::new(6, 0x60f);
+    let (left, _) = layout.read(&[0., 0., 0., 0., 1., 0.]);
+    let (right, _) = layout.read(&[0., 0., 0., 0., 0., 1.]);
+    assert!((left[0] - SIDE_SURROUND_GAIN).abs() < 1e-6 && left[1] == 0.);
+    assert!((right[1] - SIDE_SURROUND_GAIN).abs() < 1e-6 && right[0] == 0.);
+}
+
+#[test]
+fn continuous_side_effect_survives_speech_hold() {
+    let frames = render_seconds(48_000, 3.0, 193, |t| {
+        let fx = 0.18 * tone(1220., t);
+        let voice = speech(t);
+        [voice + fx, voice]
+    });
+    let tail = avg(&frames[160..]);
+    eprintln!("cinema continuous side effect={tail:?}");
+    assert!(tail[0] > 0.10 && tail[1] < 0.04);
 }
 
 #[test]

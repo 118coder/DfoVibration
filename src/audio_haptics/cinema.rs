@@ -13,6 +13,8 @@ const N: usize = 1024;
 const MAX_RATE: u32 = 24_000;
 const MAX_STEP: usize = (MAX_RATE / 100) as usize;
 const SCALE: f32 = 1.0 / (0.433_012_7 * N as f32);
+const SIDE_SURROUND_GAIN: f32 = 0.88;
+const BED_SURROUND_GAIN: f32 = std::f32::consts::FRAC_1_SQRT_2;
 type Bin = Complex<f32>;
 
 /// 根据 WAVEFORMATEXTENSIBLE 的置位顺序只在打开设备时决定路由。
@@ -39,8 +41,11 @@ impl Layout {
             match bit {
                 0 | 1 => sides.push((i, bit as usize, 1.)),
                 3 => lfe = Some(i),
-                4 | 6 | 9 | 12 | 15 => sides.push((i, 0, std::f32::consts::FRAC_1_SQRT_2)),
-                5 | 7 | 10 | 14 | 17 => sides.push((i, 1, std::f32::consts::FRAC_1_SQRT_2)),
+                // 5.1(side) 的 SL/SR 是杜比片中最主要的移动声道，保留更多侧向能量。
+                9 => sides.push((i, 0, SIDE_SURROUND_GAIN)),
+                10 => sides.push((i, 1, SIDE_SURROUND_GAIN)),
+                4 | 6 | 12 | 15 => sides.push((i, 0, BED_SURROUND_GAIN)),
+                5 | 7 | 14 | 17 => sides.push((i, 1, BED_SURROUND_GAIN)),
                 // 前中置多为对白，其他无左右归属的声道也不参与定位。
                 _ => {}
             }

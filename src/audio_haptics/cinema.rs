@@ -375,8 +375,10 @@ impl Cinema {
             let mut impact_gain = (if directional_low[k] > 1e-10 { low_gain } else { 0. })
                 .max(if directional_mid[k] > 1e-10 { mid_gain } else { 0. })
                 .max(if directional_high[k] > 1e-10 { high_gain } else { 0. });
-            if impact_gain == 0. && (sub > 0. || lfe > 0.) {
-                impact_gain = low_gain;
+            if impact_gain == 0. {
+                // 没有稳定频谱时，短促冲击按低/高两条效果轨保底。中频
+                // 仍不会单独把没有频谱归属的对白冲击重新放大。
+                impact_gain = low_gain.max(high_gain);
             }
             let energy = (low_energy + mid_energy + high_energy).max(impact[k] * impact_gain);
             let rms = energy.sqrt();
